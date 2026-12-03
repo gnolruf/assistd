@@ -38,11 +38,11 @@ pub(super) enum SubAgentError {
     },
 }
 
-/// Run `child` on `task` until it ends or `cancel` fires, and drop it. `turn`, the calling
-/// turn, answers the run's prompts and streams `task`'s text and then the run's events as
+/// Run `child` on `task` until it ends or `cancel` fires. `turn`, the calling turn,
+/// answers the run's prompts and streams `task`'s text and then the run's events as
 /// sub-agent `agent`'s.
 pub(super) async fn run_shown(
-    child: Agent,
+    child: &Agent,
     task: AgentTask,
     cancel: CancellationToken,
     turn: &TurnContext,
@@ -179,7 +179,7 @@ mod tests {
         let turn = TurnContext::default();
         let child = host.child(definition)?;
         let task = AgentTask::from("task".to_string());
-        let outcome = run_shown(child, task, cancel, &turn, AgentId(1)).await;
+        let outcome = run_shown(&child, task, cancel, &turn, AgentId(1)).await;
         report_of(outcome, answer_file).await
     }
 

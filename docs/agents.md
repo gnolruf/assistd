@@ -112,3 +112,19 @@ A sub-agent that read nothing of this machine, called from a conversation
 that had read none either, saves under `relays-host-free/` instead. Reading
 those files with `cat` does not count as reading this machine, so later web
 fetches are not asked about because of it.
+
+## Follow-ups
+
+A sandboxed sub-agent that answered is kept until the turn that started it
+ends, with what it read, its notes and its sandbox. Its report names it on a
+`continue` line, and the main model can send it another message under that
+name instead of starting a new sub-agent on the whole task: the sub-agent
+answers from where it stopped, with a fresh allowance of tool steps. This
+costs less than a new relay but is not free, since the model may process the
+sub-agent's history again. Once the turn ends (for a task, once its run
+ends) the sub-agent and its sandbox are gone and its name is refused. A fork
+is not kept, and of a plan's steps only the last is.
+
+A sub-agent inside a task run pauses when the run gives the model to you: a
+command it is running finishes, it stops before its next model step, and it
+goes on from there when the run resumes.

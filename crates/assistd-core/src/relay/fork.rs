@@ -71,7 +71,7 @@ impl RelayTool {
                 text: format!("{FORK_INTRO}{}", brief.task),
                 attachments,
             };
-            let mut outcome = run_shown(fork, task, CancellationToken::new(), turn, agent).await;
+            let mut outcome = run_shown(&fork, task, CancellationToken::new(), turn, agent).await;
             touched.append(&mut outcome.accesses);
             report_of(outcome, self.answer_file(true))
                 .await

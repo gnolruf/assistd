@@ -150,16 +150,22 @@ impl SlotStash {
         self.apply(Transition::SwitchTo(holder)).await;
     }
 
-    /// Run `group` of unkeyed requests between a save and a restore of the
-    /// slot's holder. If this future is dropped, that holder's next
-    /// [`Self::switch_to`] restores it. Hold the agent turn lock across the
-    /// call so no other holder lands in between. With more than one slot the
-    /// main holder keeps its slot, so `group` just runs.
-    pub async fn preserve_across<F: Future>(&self, group: F) -> F::Output {
+    /// Save the slot for whoever holds it and leave it to unkeyed requests, returning
+    /// that holder, whose next [`Self::switch_to`] restores it. With more than one slot
+    /// every holder keeps its own, so nothing is saved.
+    pub async fn set_aside(&self) -> Option<SlotHolder> {
         if self.slots.borrow().get() > 1 {
-            return group.await;
+            return None;
         }
-        let owner = self.apply(Transition::SetAside).await;
+        self.apply(Transition::SetAside).await
+    }
+
+    /// Run `group` of unkeyed requests between [`Self::set_aside`] and a restore of the
+    /// holder it returned. If this future is dropped, that holder's next
+    /// [`Self::switch_to`] restores it. Hold the agent turn lock across the
+    /// call so no other holder lands in between.
+    pub async fn preserve_across<F: Future>(&self, group: F) -> F::Output {
+        let owner = self.set_aside().await;
         let output = group.await;
         if let Some(owner) = owner {
             self.switch_to(owner).await;
