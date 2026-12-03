@@ -349,6 +349,23 @@ async fn nearest_chunks_keeps_the_best_top_k() {
     }
 }
 
+#[test]
+fn top_k_evicts_the_weakest_group_after_another_group_improves() {
+    let mut best = TopK::new(2);
+    best.offer("improved", 1, 0.1);
+    best.offer("weakest", 2, 0.2);
+    best.offer("improved", 3, 0.9);
+    best.offer("newcomer", 4, 0.5);
+    best.offer("below the floor", 5, 0.4);
+
+    let kept: Vec<_> = best
+        .into_ranked()
+        .into_iter()
+        .map(|ranked| (ranked.group, ranked.id))
+        .collect();
+    assert_eq!(kept, [("improved", 3), ("newcomer", 4)]);
+}
+
 #[tokio::test]
 async fn nearest_chunks_can_exclude_or_keep_one_session() {
     let (handle, store, _temp) = fresh().await;

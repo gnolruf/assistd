@@ -115,17 +115,20 @@ mod tests {
         symlink(root.path().join("gone"), first.join("dangling")).unwrap();
         fs::copy(first.join("runnable"), second.join("plain")).unwrap();
         fs::set_permissions(&locked, Permissions::from_mode(0o000)).unwrap();
+        let directory_modes_bind_this_user = fs::symlink_metadata(locked.join("runnable")).is_err();
         let path_env = std::env::join_paths([&first, &second]).unwrap();
         let find = |name: &str| find_program(Path::new(name), &path_env);
 
         assert_eq!(find("plain"), Ok(second.join("plain")));
-        assert_eq!(
-            find("locked"),
-            Err(ProgramError::TargetUnreachable {
-                link: first.join("locked"),
-                target: locked.join("runnable"),
-            })
-        );
+        if directory_modes_bind_this_user {
+            assert_eq!(
+                find("locked"),
+                Err(ProgramError::TargetUnreachable {
+                    link: first.join("locked"),
+                    target: locked.join("runnable"),
+                })
+            );
+        }
         assert_eq!(
             find("dangling"),
             Err(ProgramError::TargetMissing {
