@@ -49,15 +49,17 @@ const SESSION_MESSAGES: &str = "
     WHERE s.uuid = ?1";
 
 /// The ids of the messages of session `?1` in its live context: all but those its
-/// current branch's summary folded.
+/// current branch's summary folded, which are found from `?1` and not from `s`, so
+/// that they are listed once and not for each message.
 const SESSION_CONTEXT_MESSAGES: &str = "
     SELECT m.id FROM sessions s JOIN messages m ON m.session_id = s.id
     WHERE s.uuid = ?1
       AND m.id NOT IN (
           SELECT bm.message_id
-          FROM branch_messages bm
-          JOIN branch_summaries bs ON bs.branch_id = bm.branch_id
-          WHERE bm.branch_id = s.current_branch_id AND bm.seq < bs.kept_from_seq)";
+          FROM sessions cs
+          JOIN branch_summaries bs ON bs.branch_id = cs.current_branch_id
+          JOIN branch_messages bm ON bm.branch_id = bs.branch_id
+          WHERE cs.uuid = ?1 AND bm.seq < bs.kept_from_seq)";
 
 /// The message an access chunk `cc` is stored with.
 const ACCESS_CHUNK_MESSAGE: &str = "(SELECT a.message_id FROM accesses a WHERE a.id = cc.source)";
@@ -174,6 +176,15 @@ struct Candidate {
     chunk: ChunkId,
 }
 
+/// A source holding words of the query, through its best chunk there: a `chunks.kind`
+/// code and a `chunks.source`, and the text of that chunk.
+struct KeywordMatch {
+    kind: i64,
+    source: i64,
+    chunk: ChunkId,
+    text: TextHash,
+}
+
 /// A candidate of the vector ranking with its chunk's cosine to the query.
 struct Near {
     candidate: Candidate,
@@ -238,62 +249,106 @@ fn keyword_ranking(
     let Some(expression) = match_expression(query) else {
         return Ok(Vec::new());
     };
+    let sources = limit.saturating_mul(KEYWORD_SOURCES_PER_CANDIDATE);
+    let matches = keyword_matches(conn, searched, &expression, sources)?;
+    let access_texts = matches
+        .iter()
+        .filter(|matched| matched.kind == ACCESS_KIND)
+        .map(|matched| matched.text);
+    let first_access = first_accesses_holding(conn, searched, access_texts)?;
+    let mut texts: HashSet<TextHash> = HashSet::new();
+    let candidate = |matched: KeywordMatch| {
+        if matched.kind == ACCESS_KIND {
+            let chunk = *first_access.get(&matched.text)?;
+            Some(Candidate {
+                source: Source::Target(matched.text),
+                chunk,
+            })
+        } else if matched.kind == MEMORY_KIND || texts.insert(matched.text) {
+            Some(Candidate {
+                source: Source::Row {
+                    kind: matched.kind,
+                    id: matched.source,
+                },
+                chunk: matched.chunk,
+            })
+        } else {
+            None
+        }
+    };
+    Ok(matches
+        .into_iter()
+        .filter_map(candidate)
+        .take(limit)
+        .collect())
+}
+
+/// The first `sources` sources whose chunks match the FTS5 query `expression`, by their
+/// best chunk's BM25, the accesses to one target one source.
+fn keyword_matches(
+    conn: &Connection,
+    searched: &Searched,
+    expression: &str,
+    sources: usize,
+) -> rusqlite::Result<Vec<KeywordMatch>> {
     let searched_chunk = searched.chunk_test();
-    let mut ranked = conn.prepare_cached(&format!(
+    conn.prepare_cached(&format!(
         "SELECT cc.kind, cc.source, f.rowid AS chunk, cc.hash, min(f.rank) AS best
          FROM chunk_words f JOIN chunks cc ON cc.id = f.rowid
          WHERE chunk_words MATCH ?2 AND {searched_chunk}
          GROUP BY cc.kind, CASE cc.kind WHEN {ACCESS_KIND} THEN cc.hash ELSE cc.source END
          ORDER BY best, chunk
          LIMIT ?3"
-    ))?;
-    let sources = limit.saturating_mul(KEYWORD_SOURCES_PER_CANDIDATE);
-    let mut rows = ranked.query(rusqlite::params![
-        searched.session(),
-        expression,
-        sql_limit(sources)
-    ])?;
-    let mut texts: HashSet<TextHash> = HashSet::new();
-    let mut candidates = Vec::new();
-    while let Some(row) = rows.next()? {
-        if candidates.len() == limit {
-            break;
-        }
-        let kind: i64 = row.get(0)?;
-        let text: TextHash = row.get(3)?;
-        if kind == ACCESS_KIND {
-            if let Some(chunk) = first_access_holding(conn, searched, text)? {
-                candidates.push(Candidate {
-                    source: Source::Target(text),
-                    chunk,
-                });
-            }
-        } else if kind == MEMORY_KIND || texts.insert(text) {
-            candidates.push(Candidate {
-                source: Source::Row {
-                    kind,
-                    id: row.get(1)?,
-                },
+    ))?
+    .query_map(
+        rusqlite::params![searched.session(), expression, sql_limit(sources)],
+        |row| {
+            Ok(KeywordMatch {
+                kind: row.get(0)?,
+                source: row.get(1)?,
                 chunk: row.get(2)?,
-            });
-        }
-    }
-    Ok(candidates)
+                text: row.get(3)?,
+            })
+        },
+    )?
+    .collect()
 }
 
-/// The first-stored access chunk the search may return that holds `text`.
-fn first_access_holding(
+/// The first-stored access chunk the search may return holding each of `texts`, by
+/// text; a text no such chunk holds is left out. One statement reads them all, which
+/// lists the messages of the session the search is held to once.
+fn first_accesses_holding(
     conn: &Connection,
     searched: &Searched,
-    text: TextHash,
-) -> rusqlite::Result<Option<ChunkId>> {
+    texts: impl IntoIterator<Item = TextHash>,
+) -> rusqlite::Result<HashMap<TextHash, ChunkId>> {
     let searched_access = searched.kind_test(ChunkSource::Access);
-    conn.prepare_cached(&format!(
-        "SELECT min(cc.id) FROM chunks cc WHERE cc.hash = ?2 AND {searched_access}"
-    ))?
-    .query_row(rusqlite::params![searched.session(), text], |row| {
-        row.get(0)
-    })
+    let mut first_holders = conn.prepare_cached(&format!(
+        "SELECT unhex(wanted.value),
+                (SELECT min(cc.id) FROM chunks cc
+                 WHERE cc.hash = unhex(wanted.value) AND {searched_access})
+         FROM json_each(?2) wanted"
+    ))?;
+    let mut rows = first_holders.query(rusqlite::params![
+        searched.session(),
+        json_hash_array(texts)
+    ])?;
+    let mut first_access = HashMap::new();
+    while let Some(row) = rows.next()? {
+        if let Some(chunk) = row.get::<_, Option<ChunkId>>(1)? {
+            first_access.insert(row.get(0)?, chunk);
+        }
+    }
+    Ok(first_access)
+}
+
+/// `texts` as a JSON array of their hashes in hexadecimal.
+fn json_hash_array(texts: impl IntoIterator<Item = TextHash>) -> String {
+    let hashes: Vec<String> = texts
+        .into_iter()
+        .map(|text| format!("\"{:032x}\"", u128::from_be_bytes(text)))
+        .collect();
+    format!("[{}]", hashes.join(","))
 }
 
 /// `limit` as a `LIMIT` operand.
@@ -377,22 +432,18 @@ fn nearest_accesses(
 ) -> rusqlite::Result<Vec<Near>> {
     let texts = limit.saturating_mul(NEAREST_TEXTS_PER_CANDIDATE);
     let nearest = scan_top_k::<TextHash, TextHash>(conn, ACCESS_TEXT_VECTORS, [], query, texts)?;
-    let mut accesses = Vec::new();
-    for text in nearest {
-        if accesses.len() == limit {
-            break;
-        }
-        if let Some(chunk) = first_access_holding(conn, searched, text.id)? {
-            accesses.push(Near {
-                candidate: Candidate {
-                    source: Source::Target(text.id),
-                    chunk,
-                },
-                similarity: text.similarity,
-            });
-        }
-    }
-    Ok(accesses)
+    let texts = nearest.iter().map(|text| text.id);
+    let first_access = first_accesses_holding(conn, searched, texts)?;
+    let near = |text: super::Ranked<TextHash, TextHash>| {
+        Some(Near {
+            candidate: Candidate {
+                source: Source::Target(text.id),
+                chunk: *first_access.get(&text.id)?,
+            },
+            similarity: text.similarity,
+        })
+    };
+    Ok(nearest.into_iter().filter_map(near).take(limit).collect())
 }
 
 /// The `limit` documents nearest `query`.
