@@ -396,7 +396,7 @@ impl LlamaClient {
             let (history, mut events) = self.fit_budget(tools, tx).await?;
             events.push(context_size(&history));
             let mut payload = self.base_request(history.as_wire_messages());
-            offer_tools(&mut payload, tools.to_vec());
+            offer_tools(&mut payload, tools);
             let body = serde_json::to_vec(&payload)
                 .map_err(|e| LlmError::Client(LlamaClientError::Json(e)))?;
             (
@@ -902,7 +902,7 @@ impl ContinuationSummarizer<'_> {
     ) -> Result<String, LlamaClientError> {
         let client = self.client;
         let mut payload = client.base_request(messages);
-        offer_tools(&mut payload, tools.to_vec());
+        offer_tools(&mut payload, tools);
         payload.temperature = SUMMARY_TEMPERATURE;
         payload.max_tokens = client.chat.max_summary_tokens();
         payload.reasoning_budget_tokens = Some(0);
@@ -928,7 +928,7 @@ fn one_word_grammar(words: &[&str]) -> String {
 }
 
 /// Offer `tools` on `payload`, leaving it tool-free when there are none.
-fn offer_tools(payload: &mut wire::ChatRequest<'_>, tools: Vec<Value>) {
+fn offer_tools<'a>(payload: &mut wire::ChatRequest<'a>, tools: &'a [Value]) {
     if !tools.is_empty() {
         payload.tools = Some(tools);
         payload.tool_choice = Some("auto");
