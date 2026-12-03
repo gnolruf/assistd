@@ -86,13 +86,15 @@ impl Shortfall {
 }
 
 /// A sub-agent's last message, how its run ended, `artifacts`, the file the whole
-/// message was saved to after its working notes, and what was kept of its `out` directory.
+/// message was saved to after its working notes, what was kept of its `out` directory,
+/// and the name its sub-agent can be continued under, if it was kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RelayReport {
     status: RelayStatus,
     answer: String,
     artifacts: PathBuf,
     out: OutFiles,
+    continues: Option<String>,
 }
 
 impl RelayReport {
@@ -103,6 +105,15 @@ impl RelayReport {
             answer,
             artifacts,
             out: OutFiles::default(),
+            continues: None,
+        }
+    }
+
+    /// This report naming `name` as what its sub-agent is continued under.
+    pub(super) fn continued_as(self, name: String) -> Self {
+        Self {
+            continues: Some(name),
+            ..self
         }
     }
 
@@ -148,7 +159,8 @@ impl RelayReport {
     }
 
     /// The report as tool-result text: an untrusted-data header, every line quoted with
-    /// `> `, the kept files under the `artifacts` line, and an end marker. The answer is
+    /// `> `, the kept files under the `artifacts` line, a `continue` line when the
+    /// sub-agent was kept, and an end marker. The answer is
     /// sanitised and cut at a line near `budget_tokens`, then a line says what is left.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
         let answer = sanitised(&self.answer);
@@ -157,8 +169,12 @@ impl RelayReport {
             .saturating_mul(BYTES_PER_TOKEN);
         let shown = head_within(&answer, budget);
         let artifacts = self.artifacts.display();
+        let continues = self
+            .continues
+            .as_ref()
+            .map_or_else(String::new, |name| format!("\ncontinue: {name}"));
         let mut body = format!(
-            "{}\nartifacts: {artifacts}{}\n\n{shown}",
+            "{}\nartifacts: {artifacts}{}{continues}\n\n{shown}",
             self.status.lines(),
             self.out.lines()
         );

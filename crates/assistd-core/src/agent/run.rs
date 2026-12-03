@@ -20,6 +20,7 @@ use super::recovery::TRUNCATION_NOTE;
 use super::{Agent, AgentTask};
 use crate::recovery::{Component, StatusSeverity};
 use crate::recovery_event;
+use crate::relay::keeping_sub_agents;
 
 /// Ends the reply kept for a turn cut off before the model finished.
 const INTERRUPTED_MARKER: &str = "[interrupted]";
@@ -53,8 +54,7 @@ impl Agent {
             truncated_steps: 0,
             record: Mutex::default(),
         };
-        let end = self
-            .run_to_end(task.into(), &mut turn)
+        let end = keeping_sub_agents(self.run_to_end(task.into(), &mut turn))
             .await
             .unwrap_or_else(AgentEnd::Failed);
         turn.record.into_inner().ended(end)

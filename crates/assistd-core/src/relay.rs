@@ -1,7 +1,9 @@
 //! The `relay` tool: hand a task to a sub-agent working in a disposable quarantine, save
 //! its whole answer and the files it left, and return that answer up to a token budget.
+//! The sub-agent is kept until the calling turn ends, so a later relay can continue it.
 
 use std::borrow::Cow;
+use std::future::Future;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,16 +27,20 @@ use assistd_tools::{
     Approval, ApprovalGate, ConfirmSource, ConfirmationGate, ConfirmationRequest, Egress,
     HostReads, MCP_TOOL_NAME_PREFIX, MountedInput, OutputCap, PresentSpec, Quarantine,
     QuarantineError, Risk, RunTool, SandboxInfo, Summary, Tool, ToolError, ToolOutput,
-    ToolRegistry, TurnContext, Unattended, VisionGate, YieldableLane,
+    ToolRegistry, TurnContext, Unattended, VisionGate,
 };
 use assistd_utils::text::human_size;
 use assistd_utils::time::saturating_millis;
 
-use crate::agent::{AgentDefinition, AgentHost, AgentLimits, AgentTask, McpAccess, Permissions};
+use crate::agent::{
+    Agent, AgentDefinition, AgentEnd, AgentHost, AgentLimits, AgentTask, McpAccess, Permissions,
+};
 
 use answers::kept_out_dir;
 use artifacts::{MAX_KEPT_BYTES, MAX_KEPT_FILES, keep_out};
 use brief::{Brief, parse_inputs, show_also};
+use follow_up::FollowUp;
+use kept::{SubAgent, SubAgentLane};
 use report::RelayReport;
 use role::{Role, Roles};
 use subagent::{SubAgentError, report_of, run_shown};
@@ -42,23 +48,22 @@ use subagent::{SubAgentError, report_of, run_shown};
 mod answers;
 mod artifacts;
 mod brief;
+mod follow_up;
 mod fork;
+mod kept;
 mod report;
 mod role;
 mod sizing;
 mod subagent;
+#[cfg(test)]
+mod test_lane;
 
 pub use answers::AnswerDirs;
 pub(crate) use answers::delete_answer_files;
+pub(crate) use kept::keeping_sub_agents;
 
 const RELAY: &str = "relay";
 
-/// Ends a relay step cancelled because its task run gave the model to the user.
-const RELAY_YIELDED: &str =
-    "paused for the user's conversation; the relay reruns when the task resumes";
-/// The result of a relay whose task run was cancelled while it waited to rerun it.
-const RELAY_CANCELLED_WHILE_YIELDED: &str =
-    "[error] relay: the task run was cancelled before the relay could rerun";
 const DESCRIPTION_INTRO: &str = "Hand work to another agent and get its final message back, \
      so that what it reads and tries stays out of this conversation. A fresh sub-agent works \
      in a disposable sandbox and knows nothing of this conversation: `task` is all it has. \
@@ -105,8 +110,8 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      files by the absolute paths listed does not count as reading this machine when \
      neither you nor the sub-agent had read any of it. A partial report has a `stopped` \
      line saying why the agent did not finish (it ran out of tool calls, its answer was \
-     cut off, or the run failed) and holds the last text it wrote: build on that and on \
-     the file rather than relaying the same task again. An answer too long to return \
+     cut off, or the run failed) and holds the last text it wrote: continue the agent, or \
+     build on that and on the file, rather than relaying the same task again. An answer too long to return \
      whole is cut, with a line saying how much is left; read or search that file for \
      the rest.\n\
      For work that splits into stages, pass `steps` instead of `description`, `task`, \
@@ -115,6 +120,15 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      and only the last report comes back. A step on the web that follows a step that read \
      this machine's data asks the user before each page it fetches, so put the web steps \
      first when the order does not matter.";
+
+const DESCRIPTION_CONTINUE: &str = "A report with a `continue` line names its sub-agent, \
+     which is kept until this turn ends with what it read, its notes and its files. When a \
+     report leaves something out or stopped short, ask that sub-agent rather than starting \
+     over: pass `continue` with the name, `description`, and your follow-up as `task`, with \
+     `attachments` for any images it should see, and no `agent`, `inputs` or `sites`. It answers from the same sandbox with a fresh \
+     allowance of tool steps, and its new final message is the result. A follow-up costs \
+     less than a new relay but is not free: the sub-agent's history may be processed \
+     again. After this turn the name is refused; start a new relay then.";
 
 const SUBAGENT_PROMPT: &str = "You are a sub-agent of assistd, working alone on one task. \
      Use the `run` tool to do the work, then reply with your answer to the task. \
@@ -216,9 +230,9 @@ pub(crate) struct RelayPolicy {
     pub vision: Arc<VisionGate>,
 }
 
-/// Runs a sub-agent on a task in a fresh quarantine. A call is cancelled
-/// by dropping it, which removes the quarantine; the agent's tool deadline
-/// does not apply.
+/// Runs a sub-agent on a task in a fresh quarantine, or continues one the calling run
+/// kept. A call is cancelled by dropping it, which removes the quarantine; the agent's
+/// tool deadline does not apply.
 #[derive(Debug)]
 pub(crate) struct RelayTool {
     deps: RelayDeps,
@@ -242,6 +256,8 @@ enum RelayCall {
     Plan(RelayPlan),
     /// A copy of the calling agent, started on this brief.
     Fork(Brief),
+    /// The next message to a sub-agent the calling run kept.
+    Continue(FollowUp),
 }
 
 /// A plan step that ended without a report, which ends the whole plan.
@@ -289,13 +305,12 @@ struct StepPosition {
     steps: usize,
 }
 
-/// What a run of a plan has done so far, kept when the run is cut off.
-#[derive(Debug, Default)]
-struct PlanProgress {
-    /// What the sub-agents of the steps run so far touched.
-    touched: Vec<Access>,
-    /// The step whose sub-agent is running, counted from 1, and when it started.
-    running_step: Option<(u32, Instant)>,
+/// A run that reported: what it hands on, and its sub-agent when the run ended with the
+/// model's own answer, which is when its history can take another turn.
+#[derive(Debug)]
+struct StepRun {
+    handoff: Handoff,
+    sub_agent: Option<SubAgent>,
 }
 
 /// Labels every prompt a relay step's commands raise with the step's task.
@@ -325,58 +340,27 @@ impl RelayTool {
         }
     }
 
-    /// Relay `plan` within a task run on `lane`, cancelling it whenever the run yields to the
-    /// user's interaction and rerunning it from `args` once the run has the lane again,
-    /// since its effects stay inside its quarantine. `None` when the run was cancelled first;
-    /// `progress` is the last run's.
-    async fn relay_giving_way(
-        &self,
-        mut plan: RelayPlan,
-        args: &Value,
-        turn: &TurnContext,
-        lane: &dyn YieldableLane,
-        progress: &mut PlanProgress,
-    ) -> Result<Option<Result<RelayReport, StepFailed>>, ToolError> {
-        loop {
-            *progress = PlanProgress::default();
-            tokio::select! {
-                biased;
-                outcome = self.relay(plan, turn, progress) => return Ok(Some(outcome)),
-                () = lane.yield_requested() => {}
-            }
-            info!(target: "assistd::relay", "relay cancelled for the user's conversation");
-            if let Some((step, started_at)) = progress.running_step.take() {
-                let end = RelayStepEnd::Failed {
-                    message: RELAY_YIELDED.to_string(),
-                };
-                turn.emit(step_ended(step, end, started_at)).await;
-            }
-            if !lane.give_way().await {
-                return Ok(None);
-            }
-            plan = RelayPlan::parse(args, &self.roles)?;
-        }
-    }
-
     /// Runs every step inside one slot-stash guard, so the swap is paid once per plan,
-    /// keeping `progress` as the steps run.
+    /// adding what the sub-agents touched to `touched`.
     async fn relay(
         &self,
         plan: RelayPlan,
         turn: &TurnContext,
-        progress: &mut PlanProgress,
+        touched: &mut Vec<Access>,
     ) -> Result<RelayReport, StepFailed> {
         self.deps
             .slot_stash
-            .preserve_across(self.run_plan(plan, turn, progress))
+            .preserve_across(self.run_plan(plan, turn, touched))
             .await
     }
 
+    /// Runs the steps in order, each quarantine removed once its step has reported,
+    /// except the last step's, whose sub-agent is kept for the report to name.
     async fn run_plan(
         &self,
         plan: RelayPlan,
         turn: &TurnContext,
-        progress: &mut PlanProgress,
+        touched: &mut Vec<Access>,
     ) -> Result<RelayReport, StepFailed> {
         let steps = plan.rest.len() + 1;
         let at = |step| StepPosition { step, steps };
@@ -384,63 +368,24 @@ impl RelayTool {
             steps: plan.steps().map(RelayStep::plan).collect(),
         })
         .await;
-        let mut handoff = self
-            .run_step(plan.first, None, at(1), turn, progress)
-            .await?;
+        let role = Arc::clone(&plan.first.role);
+        let mut run = run_as_step(at(1), &role.name, turn, |agent| {
+            self.run_subagent(plan.first, None, agent, turn, touched)
+        })
+        .await?;
         for (index, step) in plan.rest.into_iter().enumerate() {
-            handoff = self
-                .run_step(step, Some(&handoff), at(index + 2), turn, progress)
-                .await?;
+            let StepRun { handoff, .. } = run;
+            let role = Arc::clone(&step.role);
+            run = run_as_step(at(index + 2), &role.name, turn, |agent| {
+                self.run_subagent(step, Some(&handoff), agent, turn, touched)
+            })
+            .await?;
         }
-        Ok(handoff.report)
+        Ok(run.into_report(None))
     }
 
-    /// Run one step under its own span as a new sub-agent of `turn`, telling `turn` when
-    /// it starts and how it ends.
-    async fn run_step(
-        &self,
-        step: RelayStep,
-        previous: Option<&Handoff>,
-        position: StepPosition,
-        turn: &TurnContext,
-        progress: &mut PlanProgress,
-    ) -> Result<Handoff, StepFailed> {
-        let span = info_span!(
-            "relay_step",
-            step = position.step,
-            steps = position.steps,
-            agent = step.role.name
-        );
-        let number = u32::try_from(position.step).unwrap_or(u32::MAX);
-        let agent = turn.next_agent_id();
-        turn.emit(LlmEvent::RelayStepStarted {
-            step: number,
-            agent,
-        })
-        .await;
-        let started_at = Instant::now();
-        progress.running_step = Some((number, started_at));
-        let outcome = self
-            .run_subagent(step, previous, agent, turn, &mut progress.touched)
-            .instrument(span)
-            .await;
-        progress.running_step = None;
-        let end = match &outcome {
-            Ok(handoff) => RelayStepEnd::Answered {
-                answer_file: handoff.report.artifacts().to_path_buf(),
-            },
-            Err(error) => RelayStepEnd::Failed {
-                message: error.to_string(),
-            },
-        };
-        turn.emit(step_ended(number, end, started_at)).await;
-        outcome.map_err(|source| StepFailed {
-            step: position.step,
-            total: position.steps,
-            source,
-        })
-    }
-
+    /// Start a sub-agent on `step` in a new quarantine as `turn`'s sub-agent `agent` and
+    /// report its run.
     async fn run_subagent(
         &self,
         step: RelayStep,
@@ -448,7 +393,7 @@ impl RelayTool {
         agent: AgentId,
         turn: &TurnContext,
         touched: &mut Vec<Access>,
-    ) -> Result<Handoff, RelayError> {
+    ) -> Result<StepRun, RelayError> {
         let gate: Arc<dyn ConfirmationGate> = Arc::new(RelayStepGate {
             inner: Arc::clone(&self.policy.gate),
             task: step.brief.task.clone(),
@@ -491,26 +436,86 @@ impl RelayTool {
             text,
             attachments: images,
         };
-        let quarantined = turn.quarantined(host_reads.clone());
         let child = self
             .deps
             .host
             .child(definition)
             .map_err(SubAgentError::from)?;
-        let mut outcome =
-            run_shown(child, task, CancellationToken::new(), &quarantined, agent).await;
+        let sub_agent = SubAgent {
+            agent: self.giving_way_with(child, turn),
+            role: step.role,
+            quarantine,
+            inputs,
+            host_reads,
+        };
+        self.report_from(sub_agent, task, agent, turn, touched)
+            .await
+    }
+
+    /// `child` with its model steps giving way on the lane `turn` holds, if it holds one:
+    /// a step in flight is redone once the lane is held again, and its finished steps stand.
+    fn giving_way_with(&self, child: Agent, turn: &TurnContext) -> Agent {
+        match turn.lane() {
+            Some(lane) => child.yielding_on(Arc::new(SubAgentLane {
+                lane: Arc::clone(lane),
+                slot_stash: Arc::clone(&self.deps.slot_stash),
+            })),
+            None => child,
+        }
+    }
+
+    /// Run `sub_agent` on `task` as its next turn, streamed as `turn`'s sub-agent `agent`,
+    /// and report it: its answer saved, what it left in `out` kept beside the answer, and
+    /// what it touched outside its quarantine added to `touched`.
+    async fn report_from(
+        &self,
+        sub_agent: SubAgent,
+        task: AgentTask,
+        agent: AgentId,
+        turn: &TurnContext,
+        touched: &mut Vec<Access>,
+    ) -> Result<StepRun, RelayError> {
+        let quarantined = turn.quarantined(sub_agent.host_reads.clone());
+        let cancel = CancellationToken::new();
+        let mut outcome = run_shown(&sub_agent.agent, task, cancel, &quarantined, agent).await;
+        let input_dir = sub_agent.quarantine.input_dir();
         touched.extend(
             mem::take(&mut outcome.accesses)
                 .into_iter()
-                .filter_map(|access| outside_quarantine(access, &input_dir, &inputs)),
+                .filter_map(|access| outside_quarantine(access, &input_dir, &sub_agent.inputs)),
         );
-        let read_host = host_reads.is_some_and(|host_reads| host_reads.seen());
+        let read_host = sub_agent.host_reads.as_ref().is_some_and(HostReads::seen);
+        let answered = matches!(outcome.end, AgentEnd::Answered | AgentEnd::ToolsWithdrawn);
         let answer_file = self.answer_file(read_host || turn.has_read_host());
         let report = report_of(outcome, answer_file).await?;
-        let left = keep_out(quarantine.out_dir(), kept_out_dir(report.artifacts())).await;
+        let out_dir = sub_agent.quarantine.out_dir();
+        let left = keep_out(out_dir, kept_out_dir(report.artifacts())).await;
         let mut report = report.leaving(left);
-        report.map_inputs(&input_dir, &inputs);
-        Ok(Handoff { report, read_host })
+        report.map_inputs(&input_dir, &sub_agent.inputs);
+        Ok(StepRun {
+            handoff: Handoff { report, read_host },
+            sub_agent: answered.then_some(sub_agent),
+        })
+    }
+
+    /// The tool result of a relay that ended with `outcome` after touching `touched`.
+    fn relay_output(
+        &self,
+        outcome: Result<RelayReport, StepFailed>,
+        touched: Vec<Access>,
+        start: Instant,
+    ) -> ToolOutput {
+        let output = match outcome {
+            Ok(report) => ToolOutput::text(report.render(self.result_tokens()), start.elapsed()),
+            Err(error) => {
+                info!(target: "assistd::relay", %error, "relay ended without a report");
+                ToolOutput::failed(format!("[error] relay: {error}"), start.elapsed())
+            }
+        };
+        ToolOutput {
+            accesses: touched,
+            ..output
+        }
     }
 
     /// What a sub-agent in `role` is: a prompt naming what `world` shows it, the tools its
@@ -585,14 +590,9 @@ impl RelayTool {
         .map_err(ToolError::InvalidArgs)
     }
 
-    /// Whether `plan` may send its tasks to the web: it has no step there, `turn`'s history
-    /// has not read this machine, or the user approves the tasks as shown.
-    async fn web_tasks_confirmed(&self, plan: &RelayPlan, turn: &TurnContext) -> bool {
-        let web_tasks: Vec<&str> = plan
-            .steps()
-            .filter(|step| step.role.permissions.web)
-            .map(|step| step.brief.task.as_str())
-            .collect();
+    /// Whether `web_tasks`, the tasks of the steps on the web, may be sent there: there is
+    /// none, `turn`'s history has not read this machine, or the user approves them as shown.
+    async fn web_tasks_confirmed(&self, web_tasks: &[&str], turn: &TurnContext) -> bool {
         if web_tasks.is_empty() || !turn.has_read_host() {
             return true;
         }
@@ -731,7 +731,7 @@ impl Tool for RelayTool {
     fn description(&self) -> Cow<'_, str> {
         let budget = u64::from(self.deps.subagent_context_tokens);
         format!(
-            "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}{DESCRIPTION_BRIEF}\n{DESCRIPTION_PLANS}\nEach sub-agent's context holds about {}k tokens (roughly {} KB of \
+            "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}{DESCRIPTION_BRIEF}\n{DESCRIPTION_PLANS}\n{DESCRIPTION_CONTINUE}\nEach sub-agent's context holds about {}k tokens (roughly {} KB of \
              text). It can read past that by compacting its history, but loses detail each \
              time, so give each relay about {}k tokens to read at most: check how big the \
              inputs are first (for example with `wc -c`), leave out build output and \
@@ -756,6 +756,12 @@ impl Tool for RelayTool {
         agents.push(FORK_AGENT_NAME);
         let single = step_schema(&agents);
         let mut properties = single["properties"].clone();
+        properties["continue"] = json!({
+            "type": "string",
+            "description": "The name a relay report of this turn gave its sub-agent, to send \
+                            it `task` as a follow-up; pass no `agent`, `inputs` or `sites` \
+                            with it."
+        });
         properties["steps"] = json!({
             "type": "array",
             "items": step,
@@ -783,13 +789,17 @@ impl Tool for RelayTool {
     }
 
     /// Only a step that reaches this machine's data or is sent an image brings it back,
-    /// as a fork may; a step on the web alone reports what the web returned.
+    /// as a fork may and a kept sub-agent that could; a step on the web alone reports
+    /// what the web returned.
     fn reads_host(&self, args: &Value) -> bool {
         match RelayCall::parse(args, &self.roles) {
             Ok(RelayCall::Plan(plan)) => plan
                 .steps()
                 .any(|step| step.role.permissions.reaches_host_data() || step.brief.has_images()),
             Ok(RelayCall::Fork(_)) => true,
+            Ok(RelayCall::Continue(follow_up)) => {
+                follow_up.has_images() || kept::brings_host_data(&follow_up.name)
+            }
             Err(_) => false,
         }
     }
@@ -804,38 +814,27 @@ impl Tool for RelayTool {
         let plan = match call {
             RelayCall::Plan(plan) => plan,
             RelayCall::Fork(brief) => return Ok(self.relay_to_fork(brief, turn, start).await),
+            RelayCall::Continue(follow_up) => {
+                return Ok(self.relay_follow_up(follow_up, turn, start).await);
+            }
         };
         self.check_inputs(&plan).await?;
         if let Some(refusal) = self.unplanned_web(&plan, turn) {
             return Ok(ToolOutput::failed(refusal, start.elapsed()));
         }
-        if !self.web_tasks_confirmed(&plan, turn).await {
+        let web_tasks: Vec<&str> = plan
+            .steps()
+            .filter(|step| step.role.permissions.web)
+            .map(|step| step.brief.task.as_str())
+            .collect();
+        if !self.web_tasks_confirmed(&web_tasks, turn).await {
             return Ok(ToolOutput::failed(WEB_RELAY_DECLINED, start.elapsed()));
         }
         tracing::Span::current().record("agents", plan.agents());
         info!(target: "assistd::relay", "relay started");
-        let mut progress = PlanProgress::default();
-        let outcome = match turn.lane() {
-            Some(lane) => {
-                self.relay_giving_way(plan, &args, turn, lane.as_ref(), &mut progress)
-                    .await?
-            }
-            None => Some(self.relay(plan, turn, &mut progress).await),
-        };
-        let output = match outcome {
-            Some(Ok(report)) => {
-                ToolOutput::text(report.render(self.result_tokens()), start.elapsed())
-            }
-            Some(Err(error)) => {
-                info!(target: "assistd::relay", %error, "relay ended without a report");
-                ToolOutput::failed(format!("[error] relay: {error}"), start.elapsed())
-            }
-            None => ToolOutput::failed(RELAY_CANCELLED_WHILE_YIELDED, start.elapsed()),
-        };
-        Ok(ToolOutput {
-            accesses: progress.touched,
-            ..output
-        })
+        let mut touched = Vec::new();
+        let outcome = self.relay(plan, turn, &mut touched).await;
+        Ok(self.relay_output(outcome, touched, start))
     }
 }
 
@@ -902,8 +901,14 @@ impl SubAgentWorld<'_> {
 }
 
 impl RelayCall {
-    /// Takes a fork's brief when a single task names the fork as its `agent`, else a plan.
+    /// Takes a follow-up when the call names a sub-agent to `continue`, a fork's brief when
+    /// a single task names the fork as its `agent`, else a plan.
     fn parse(args: &Value, roles: &Roles) -> Result<Self, ToolError> {
+        if has_field(args, "continue") {
+            return FollowUp::parse(args)
+                .map(Self::Continue)
+                .map_err(ToolError::InvalidArgs);
+        }
         let forks = args.get("agent").and_then(Value::as_str) == Some(FORK_AGENT_NAME);
         if forks && !has_field(args, "steps") {
             return fork_brief(args)
@@ -917,6 +922,7 @@ impl RelayCall {
         match self {
             Self::Plan(plan) => plan.steps().any(|step| step.brief.has_images()),
             Self::Fork(brief) => brief.has_images(),
+            Self::Continue(follow_up) => follow_up.has_images(),
         }
     }
 }
@@ -952,6 +958,21 @@ impl RelayPlan {
             .map(|step| step.role.name.as_str())
             .collect::<Vec<_>>()
             .join(">")
+    }
+}
+
+impl StepRun {
+    /// The run's report. Its sub-agent, if the run left one to continue, is kept by the
+    /// calling run under `name`, or a new name without one, which the report then gives.
+    fn into_report(self, name: Option<String>) -> RelayReport {
+        let report = self.handoff.report;
+        match self
+            .sub_agent
+            .and_then(|sub_agent| kept::keep(name, sub_agent))
+        {
+            Some(name) => report.continued_as(name),
+            None => report,
+        }
     }
 }
 
@@ -1143,6 +1164,50 @@ fn step_schema(agents: &[&str]) -> Value {
     })
 }
 
+/// Run `run` under its own span as step `position` of a relay of `turn`, handed to a new
+/// sub-agent of `turn` in the role named `role`, telling `turn` when it starts and how it
+/// ends.
+async fn run_as_step<F, Fut>(
+    position: StepPosition,
+    role: &str,
+    turn: &TurnContext,
+    run: F,
+) -> Result<StepRun, StepFailed>
+where
+    F: FnOnce(AgentId) -> Fut,
+    Fut: Future<Output = Result<StepRun, RelayError>>,
+{
+    let span = info_span!(
+        "relay_step",
+        step = position.step,
+        steps = position.steps,
+        agent = role
+    );
+    let number = u32::try_from(position.step).unwrap_or(u32::MAX);
+    let agent = turn.next_agent_id();
+    turn.emit(LlmEvent::RelayStepStarted {
+        step: number,
+        agent,
+    })
+    .await;
+    let started_at = Instant::now();
+    let outcome = Box::pin(run(agent)).instrument(span).await;
+    let end = match &outcome {
+        Ok(run) => RelayStepEnd::Answered {
+            answer_file: run.handoff.report.artifacts().to_path_buf(),
+        },
+        Err(error) => RelayStepEnd::Failed {
+            message: error.to_string(),
+        },
+    };
+    turn.emit(step_ended(number, end, started_at)).await;
+    outcome.map_err(|source| StepFailed {
+        step: position.step,
+        total: position.steps,
+        source,
+    })
+}
+
 /// The event that step `step`, started at `started_at`, has now ended with `end`.
 fn step_ended(step: u32, end: RelayStepEnd, started_at: Instant) -> LlmEvent {
     LlmEvent::RelayStepEnded {
@@ -1281,10 +1346,10 @@ pub(crate) mod tests {
     use assistd_llm::{Gate, LlmBackend, ScriptedBackend, SlotDir, Step, ToolCall};
     use assistd_memory::{SqliteHandle, SqliteTranscriptStore};
     use assistd_tools::test_support::{DenyAllGate, bash_policy, inert_sandbox};
-    use assistd_tools::{Approvals, SharedDirs};
+    use assistd_tools::{Approvals, SharedDirs, YieldableLane};
 
+    use super::test_lane::ScriptedLane;
     use super::*;
-    use crate::agent::AgentEnd;
     use crate::bus::EventSink;
     use crate::transcript::{SessionContext, TranscriptLog};
     use crate::turn_driver::TurnDriver;
@@ -1508,6 +1573,120 @@ pub(crate) mod tests {
             result.content.contains("> There are three files."),
             "{}",
             result.content
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sub_agent_that_yields_the_lane_after_two_steps_goes_on_at_its_third() {
+        let dir = tempfile::tempdir().unwrap();
+        let third_step = Gate::new();
+        let sub_agent = Arc::new(ScriptedBackend::new([
+            Step::tool_calls([call("c-1", "run", json!({"command": "echo one"}))]),
+            Step::tool_calls([call("c-2", "run", json!({"command": "echo two"}))]),
+            Step::default().waiting_at(&third_step),
+            Step::reply("Both commands ran."),
+        ]));
+        let handed_out = Arc::clone(&sub_agent) as Arc<dyn LlmBackend>;
+        let parent = Arc::new(ScriptedBackend::default().handing_out([handed_out]));
+        let relay = relay_tool(&parent, dir.path());
+        let step = json!({"description": "test", "task": "run both", "inputs": [], "agent": "file_review" });
+        let lane = Arc::new(ScriptedLane::default());
+        let turn = TurnContext::default().on_lane(Arc::clone(&lane) as Arc<dyn YieldableLane>);
+        let user_takes_the_lane = async {
+            third_step.reached().await;
+            lane.ask_for();
+            lane.given_up().await;
+            lane.hand_back();
+        };
+
+        let (output, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(relay.invoke(&turn, step), user_takes_the_lane)
+        })
+        .await
+        .expect("the relay goes on once the lane is handed back");
+
+        let output = output.unwrap();
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        assert!(
+            output.output.contains("> Both commands ran."),
+            "{}",
+            output.output
+        );
+        let seen = sub_agent.seen();
+        assert_eq!(seen.users, ["run both"]);
+        let calls_made: Vec<&str> = seen
+            .tool_results
+            .iter()
+            .flatten()
+            .map(|result| result.call_id.as_str())
+            .collect();
+        assert_eq!(calls_made, ["c-1", "c-2"]);
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_continues_the_kept_sub_agent_until_the_calling_turn_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub_agent = Arc::new(ScriptedBackend::new([
+            Step::reply("The cause is a missing lock."),
+            Step::reply("It is taken at cache.rs:12."),
+        ]));
+        let handed_out = Arc::clone(&sub_agent) as Arc<dyn LlmBackend>;
+        let first = json!({"description": "find it", "task": "find the cause", "inputs": [], "agent": "file_review" });
+        let follow_up = json!({"description": "where", "task": "which line?", "continue": "sub-1"});
+        let parent = Arc::new(
+            ScriptedBackend::new([
+                Step::tool_calls([call("c-1", RELAY, first)]),
+                Step::tool_calls([call("c-2", RELAY, follow_up.clone())]),
+                Step::reply("Line 12."),
+                Step::tool_calls([call("c-3", RELAY, follow_up)]),
+            ])
+            .then_replying("I cannot ask it again.")
+            .handing_out([handed_out]),
+        );
+        let mut tools = ToolRegistry::new();
+        tools.register(relay_tool(&parent, dir.path()));
+        let caller = AgentHost::new(
+            Arc::clone(&parent) as Arc<dyn LlmBackend>,
+            None,
+            Duration::from_secs(60),
+        )
+        .main(AgentDefinition::new(
+            "system".into(),
+            Arc::new(tools),
+            SlotAssignment::Unassigned,
+        ));
+        let turn = TurnContext::default();
+        let run_turn = async |text: &str| {
+            let (events, mut streamed) = mpsc::channel(64);
+            let run = caller.run(text.to_string(), &turn, events, CancellationToken::new());
+            let drain = async { while streamed.recv().await.is_some() {} };
+            tokio::join!(run, drain).0
+        };
+
+        let outcome = run_turn("why does it race?").await;
+
+        assert!(matches!(outcome.end, AgentEnd::Answered), "{outcome:?}");
+        assert_eq!(sub_agent.seen().users, ["find the cause", "which line?"]);
+        assert_eq!(quarantines(dir.path()), [] as [PathBuf; 0]);
+        let result_of = |step: usize| parent.seen().tool_results[step][0].content.clone();
+        let (reported, continued) = (result_of(0), result_of(1));
+        assert!(
+            reported.contains("> continue: sub-1\n")
+                && reported.contains("> The cause is a missing lock."),
+            "{reported}"
+        );
+        assert!(
+            continued.contains("> continue: sub-1\n")
+                && continued.contains("> It is taken at cache.rs:12."),
+            "{continued}"
+        );
+
+        run_turn("ask it again").await;
+
+        let refused = result_of(2);
+        assert!(
+            refused.starts_with("[error] relay: no sub-agent named \"sub-1\""),
+            "{refused}"
         );
     }
 

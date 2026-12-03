@@ -701,6 +701,26 @@ the same `ConfirmationGate` as the main agent's, with the prompt marked
 Cancelling the turn drops the call, which drops the run and removes the
 quarantine.
 
+A sub-agent outlives its relay. When the run behind the report that comes back
+ended with the model's own answer, the relay keeps the `SubAgent` (its `Agent`,
+so its history, its quarantine and its `HostReads`) in a registry scoped to the
+calling agent's run by a task-local that `Agent::run` sets, and the report
+names it on a `continue` line (`sub-1`, `sub-2`, ...). A later `relay` call of
+the same run that passes `continue` with that name, and `task` as its message,
+takes the sub-agent out of the registry and runs it again: the message is its
+next user turn, with a fresh allowance of tool steps, over the same history and
+in the same quarantine with the same tools. Its new final message is reported
+as any run's is and the sub-agent is kept again under the same name. A
+follow-up to a sub-agent on the web asks first when the calling turn has read
+this machine, as a new relay would, and takes no `agent`, `inputs` or `sites`.
+It may carry `attachments`: a sub-agent sent images is recorded as having read
+this machine from then on, given a `HostReads` if it had none, so its later
+fetches ask and its answers save among the relays that hold host data. A plan keeps only its last step's sub-agent, and a fork is
+never kept. The registry is dropped when the calling run ends (a task run's
+when the run does), which removes the quarantines; a `continue` after that is
+refused with a result saying to start a new relay. Nothing of a kept sub-agent
+is saved with the slot, so a follow-up may process its history again.
+
 A call whose `agent` is `fork` starts no quarantine. The fork's history is
 the caller's, less the unanswered step that holds the `relay` call, and its
 first message is the brief under a note saying what a fork is. Its backend
@@ -713,8 +733,8 @@ at the head of the prompt, so a fork is sent the caller's list unchanged;
 stand-ins with the same schema that refuse the call. It runs in the caller's
 own `TurnContext`: the same router and gate answer its prompts, its reads are
 recorded in the caller's `HostReads`, and in a task run each of its model
-steps gives way on the run's lane as the run's own do, where a quarantined
-relay is cancelled and rerun. The result is rendered as any report is, with
+steps gives way on the run's lane as the run's own do, as a quarantined
+sub-agent's also do. The result is rendered as any report is, with
 no files, and the call always counts as a host read. Its run is announced and
 stored like a one-step plan whose agent is `fork`.
 
@@ -846,8 +866,10 @@ With one lane, a user message that finds a run on it follows
 says whether the run must yield. Under `interrupt` the run's turn reads that
 rule through its `RunLane` and yields at its next model step. A step in flight is
 cancelled and announced as `StatusKind::YieldedToUser`, so its partial output is
-dropped. A tool call in flight finishes first. A relay in flight is cancelled and
-rerun from its arguments, since its effects stay in its quarantine. The yielded run
+dropped. A tool call in flight finishes first. A relay in flight pauses the same
+way: its sub-agent's model steps give way on the run's lane, so the step in flight
+is redone when the run has a lane again and the steps it finished are not, and
+the shared slot is set aside again for its unkeyed requests. The yielded run
 waits first in the queue as `Suspended(UserInteraction)`, its slot state stashed.
 Under `after_task` the turn takes the lane once the run ends, ahead of the queue.
 Under `after_queue` it joins the queue as a user-turn item, behind any turns already
