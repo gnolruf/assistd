@@ -27,7 +27,7 @@ pub struct ChatRequest<'a> {
     pub presence_penalty: Option<f32>,
     /// OpenAI-compatible tool schemas: `[{"type": "function", "function": {...}}]`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tools: Option<Vec<Value>>,
+    pub tools: Option<&'a [Value]>,
     /// `"auto"` lets the model decide whether to call tools; `"none"`
     /// forces a text reply.
     #[serde(skip_serializing_if = "Option::is_none")]
