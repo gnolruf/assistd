@@ -280,7 +280,10 @@ mod tests {
             .await
             .unwrap();
 
-        let proj = MountedInput::under_file_name(PathBuf::from("/home/me/proj")).unwrap();
+        let proj = MountedInput {
+            source: PathBuf::from("/home/me/proj"),
+            name: "proj".into(),
+        };
         report.map_inputs(Path::new("/q/input"), &[proj]);
 
         let rendered = report.render(1_000);

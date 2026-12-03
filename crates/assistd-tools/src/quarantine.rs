@@ -7,13 +7,14 @@ use std::ffi::OsString;
 use std::fs::{File, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustix::fs::{FileType, Mode, OFlags};
 use tracing::warn;
 
 use assistd_search::SearxngClient;
+use assistd_utils::path::is_plain_file_name;
 
 use crate::command::CommandRegistry;
 use crate::commands::{
@@ -57,14 +58,6 @@ pub enum QuarantineError {
 pub struct MountedInput {
     pub source: PathBuf,
     pub name: OsString,
-}
-
-impl MountedInput {
-    /// `source` shown under its own file name; `None` when it has none.
-    pub fn under_file_name(source: PathBuf) -> Option<Self> {
-        let name = source.file_name()?.to_os_string();
-        Some(Self { source, name })
-    }
 }
 
 /// How a quarantine's `web` reaches the web: asking `hosts` about each host,
@@ -292,12 +285,7 @@ fn mount_inputs(
 fn check_input_names(inputs: &[MountedInput]) -> Result<(), QuarantineError> {
     let mut seen = HashSet::new();
     inputs.iter().try_for_each(|input| {
-        let mut components = Path::new(&input.name).components();
-        let plain = matches!(
-            (components.next(), components.next()),
-            (Some(Component::Normal(only)), None) if only == input.name
-        );
-        if !plain {
+        if !is_plain_file_name(&input.name) {
             return Err(QuarantineError::InputName {
                 path: input.source.clone(),
                 name: input.name.clone(),

@@ -30,7 +30,7 @@ struct Tally {
 
 /// Refuse `inputs` when they hold more than `limit` tokens of files, with a
 /// message naming their largest parts so the caller can split them.
-pub(super) fn check_inputs(inputs: &[PathBuf], limit: u64, target: u64) -> Result<(), String> {
+pub(super) fn check_inputs(inputs: &[&Path], limit: u64, target: u64) -> Result<(), String> {
     let total = estimate(inputs, limit);
     if !total.capped && total.tokens <= limit {
         return Ok(());
@@ -109,7 +109,7 @@ impl Tally {
 }
 
 /// Tokens in all of `inputs`, counted up to just past `limit`.
-fn estimate(inputs: &[PathBuf], limit: u64) -> Estimate {
+fn estimate(inputs: &[&Path], limit: u64) -> Estimate {
     let mut tally = Tally::new(limit);
     for input in inputs {
         if let Ok(meta) = fs::metadata(input) {
@@ -121,11 +121,11 @@ fn estimate(inputs: &[PathBuf], limit: u64) -> Estimate {
 
 /// Each input, or each entry of an input directory, with its estimate,
 /// largest first.
-fn largest_parts(inputs: &[PathBuf], limit: u64) -> Vec<(String, Estimate)> {
+fn largest_parts(inputs: &[&Path], limit: u64) -> Vec<(String, Estimate)> {
     let mut parts: Vec<(String, Estimate)> = inputs
         .iter()
         .flat_map(|input| parts_of(input))
-        .map(|(name, path)| (name, estimate(&[path], limit)))
+        .map(|(name, path)| (name, estimate(&[&path], limit)))
         .collect();
     parts.sort_by_key(|(_, size)| std::cmp::Reverse(size.tokens));
     parts.truncate(LARGEST_PARTS);

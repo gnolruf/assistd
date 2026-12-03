@@ -4,14 +4,14 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::num::NonZeroUsize;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use assistd_ipc::attachment::load_image_attachment;
 use assistd_ipc::{Access, Attachment};
 use assistd_tools::{MountedInput, TurnContext};
-use assistd_utils::path::expand_tilde_from_env;
+use assistd_utils::path::{expand_tilde_from_env, is_plain_file_name};
 
 /// Leads the `attachments` entry that names an image the user sent with the turn.
 const USER_IMAGE_PREFIX: &str = "user:";
@@ -112,8 +112,8 @@ impl RequestedInput {
         let shown_as = shown_as
             .map(|name| {
                 name.as_str()
-                    .filter(|name| is_plain_file_name(name))
                     .map(OsString::from)
+                    .filter(|name| is_plain_file_name(name))
                     .ok_or_else(|| {
                         format!("`as` of input {raw:?} must be a plain file name (got {name})")
                     })
@@ -147,15 +147,6 @@ pub(super) fn show_also(inputs: &mut Vec<MountedInput>, source: PathBuf) {
     let taken: HashSet<&OsStr> = inputs.iter().map(|input| input.name.as_os_str()).collect();
     let name = free_name(name.to_os_string(), |name| taken.contains(name));
     inputs.push(MountedInput { source, name });
-}
-
-/// Whether `name` is one normal path component.
-fn is_plain_file_name(name: &str) -> bool {
-    let mut components = Path::new(name).components();
-    matches!(
-        (components.next(), components.next()),
-        (Some(Component::Normal(only)), None) if only == name
-    )
 }
 
 /// Every one of `requested` under a name no other has. Refuses two inputs given one `as`

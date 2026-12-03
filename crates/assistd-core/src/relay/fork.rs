@@ -73,8 +73,9 @@ impl RelayTool {
             };
             let mut outcome = run_shown(fork, task, CancellationToken::new(), turn, agent).await;
             touched.append(&mut outcome.accesses);
-            let report = report_of(outcome, self.answer_file(true)).await?;
-            Ok::<_, RelayError>(report)
+            report_of(outcome, self.answer_file(true))
+                .await
+                .map_err(RelayError::from)
         }
         .await;
         let end = match &report {
@@ -100,10 +101,9 @@ impl RelayTool {
     }
 }
 
-/// A fork of the agent whose tool call `turn` is, each model step giving way on the lane
-/// `turn` holds. It is sent that agent's tool list unchanged, so its requests start with
-/// the prompt the server has cached, but `relay` and the tools that move the turn in or
-/// out of plan mode refuse it.
+/// A fork of the agent whose tool call `turn` is, yielding on the lane `turn` holds. Its
+/// tool list is the caller's unchanged, so its requests start with the prompt the server
+/// has cached; `relay` and the plan-mode tools refuse it.
 async fn fork_of_caller(turn: &TurnContext) -> LlmResult<Agent> {
     let offered = turn
         .offered_tools()

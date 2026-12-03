@@ -574,8 +574,8 @@ impl RelayTool {
                         if *search_only {
                             return Ok(());
                         }
-                        let sources: Vec<PathBuf> =
-                            inputs.iter().map(|input| input.source.clone()).collect();
+                        let sources: Vec<&Path> =
+                            inputs.iter().map(|input| input.source.as_path()).collect();
                         sizing::check_inputs(&sources, limit, target)
                     })
                     .map_err(|reason| format!("step {step}: {reason}"))
@@ -1173,8 +1173,8 @@ fn subagent_prompt(role: &Role, reach: &str, quarantine: &Quarantine) -> String 
 }
 
 /// Where a sub-agent's reads of this machine are recorded. A history sent images or handed
-/// what an earlier step read starts as having read it, and one whose quarantine holds nothing of
-/// this machine's records none, so reading its own notes never counts.
+/// what an earlier step read starts as having read it, and one whose quarantine holds
+/// nothing of this machine's records none, so reading its own notes never counts.
 fn subagent_host_reads(
     permissions: &Permissions,
     inputs: &[MountedInput],
@@ -1402,10 +1402,9 @@ pub(crate) mod tests {
             std::fs::write(&notes, "buy milk").unwrap();
             notes
         });
-        let read = |id: &str, shown: &str| ToolCall {
-            id: id.into(),
-            name: "run".into(),
-            arguments: json!({"command": format!("cat ../input/{shown} | write {id}.txt")}),
+        let read = |id: &str, shown: &str| {
+            let command = format!("cat ../input/{shown} | write {id}.txt");
+            call(id, "run", json!({ "command": command }))
         };
         let sub_agent = ScriptedBackend::new([
             Step::tool_calls([read("c-1", "alpha-notes.txt")]),

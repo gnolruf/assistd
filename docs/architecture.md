@@ -467,7 +467,7 @@ A fork is the third kind: `Agent::fork_of_caller` builds a child of the agent
 whose tool call is in flight, which the dispatch of every call records in a
 task-local, over the copy of that agent's history its backend's
 `forked_backend` makes.
-Its history budget is the main backend's
+A sub-agent's history budget is the main backend's
 `chat.max_history_tokens`, and it compacts the same way: the summary is
 written inside the sub-agent's own history, which keeps its task, and
 never leaves it. The summary request continues the history with its
@@ -716,7 +716,9 @@ recorded in the caller's `HostReads`, and in a task run each of its model
 steps gives way on the run's lane as the run's own do, where a quarantined
 relay is cancelled and rerun. The result is rendered as any report is, with
 no files, and the call always counts as a host read. Its run is announced and
-stored like a one-step plan whose agent is `fork`. A tool whose `bounded_by_tool_deadline` is `false` is exempt from
+stored like a one-step plan whose agent is `fork`.
+
+A tool whose `bounded_by_tool_deadline` is `false` is exempt from
 `timeouts.tool_call_secs`; `relay` is the only one, since its run is bounded by
 the sub-agent's step budget, each of its tool calls by that same deadline, and
 each step by the first-token and stream-inactivity timeouts and the

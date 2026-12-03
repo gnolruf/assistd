@@ -32,7 +32,10 @@ fn bwrap_sandbox() -> Option<Arc<SandboxInfo>> {
 }
 
 fn shown(input: &Path) -> MountedInput {
-    MountedInput::under_file_name(input.to_path_buf()).expect("the input has a file name")
+    MountedInput {
+        source: input.to_path_buf(),
+        name: input.file_name().expect("the input has a file name").into(),
+    }
 }
 
 fn run_tool(quarantine: &Quarantine) -> RunTool {
