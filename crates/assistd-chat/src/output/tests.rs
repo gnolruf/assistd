@@ -474,6 +474,7 @@ fn sub_agent_events_draw_in_its_own_transcript_and_a_discard_drops_the_step_in_f
     });
     p.apply_agent_event(EventBody::RelayPlanned {
         steps: vec![RelayStepPlan {
+            description: "find it".into(),
             task: "find it".into(),
             agent: "file_review".into(),
         }],
@@ -535,6 +536,7 @@ fn a_replayed_relay_draws_its_sub_agent_under_the_row_it_follows() {
     p.push_history_entry(stored(Role::Tool, "report", Some("relay it")));
     p.apply_agent_event(EventBody::RelayPlanned {
         steps: vec![RelayStepPlan {
+            description: "find it".into(),
             task: "find it".into(),
             agent: "file_review".into(),
         }],

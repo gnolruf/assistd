@@ -625,6 +625,7 @@ async fn replay_agent_runs(id: &str, runs: Vec<PersistedAgentRun>, tx: &EventSin
     let steps = runs
         .iter()
         .map(|run| RelayStepPlan {
+            description: run.description.clone(),
             task: run.task.clone(),
             agent: run.agent.clone(),
         })

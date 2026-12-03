@@ -421,6 +421,7 @@ impl TurnService {
         llm_tx: mpsc::Sender<LlmEvent>,
         cancel: CancellationToken,
     ) -> AbortOnDropHandle<Result<(), LlmError>> {
+        let turn = turn.with_user_images(&attachments);
         let agent = self.query_agent(&turn, plan);
         if plan == PlanMode::Planning
             && let Some(router) = turn.router()

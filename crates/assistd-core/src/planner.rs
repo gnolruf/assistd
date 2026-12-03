@@ -35,9 +35,12 @@ mod switch;
 use draft::RefinementDraft;
 use recommend::recommended_mode;
 use spoken::{EnterSpokenPlanTool, ProposeSpokenPlanTool};
-use switch::{EnterPlanModeTool, ExitPlanModeTool};
+use switch::{ENTER_PLAN_MODE, EXIT_PLAN_MODE, EnterPlanModeTool, ExitPlanModeTool};
 
 /// Opens the note rendered at the tail of the history on every step of a planning turn.
+/// The tools that move a turn into and out of plan mode.
+pub(crate) const PLAN_MODE_TOOLS: [&str; 2] = [ENTER_PLAN_MODE, EXIT_PLAN_MODE];
+
 const PLAN_MODE_RULES: &str = "Plan mode: do not do the work yet. Find out what it needs \
      using only commands that change nothing. Anything that would ask for confirmation is \
      refused while planning; when a command is refused, note that the step needs approval \

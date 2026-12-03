@@ -1046,6 +1046,7 @@ mod tests {
             duration_ms: 1,
         };
         let step = PersistedAgentRun {
+            description: "look".into(),
             task: "look".into(),
             agent: "web_research".into(),
             record: Some(AgentRunRecord {

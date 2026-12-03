@@ -297,6 +297,15 @@ pub trait LlmBackend: TurnBackend {
         ))
     }
 
+    /// A backend whose history is a copy of this one's, less a step at its end whose tool
+    /// calls have no results yet, on this backend's server, model, limits and slot, which it
+    /// follows when this backend moves. Neither history changes with the other afterwards.
+    async fn forked_backend(&self) -> LlmResult<Arc<dyn LlmBackend>> {
+        Err(LlmError::Unavailable(
+            "forked backends not supported by this backend".into(),
+        ))
+    }
+
     /// Send this backend's later requests to the server slot `slot` names; call only
     /// between requests. A backend without slots ignores it.
     fn move_to_slot(&self, _slot: SlotAssignment) {}

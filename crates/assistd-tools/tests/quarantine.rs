@@ -11,8 +11,8 @@ use serde_json::json;
 use assistd_tools::policy::{ToolSandbox, probe_sandbox};
 use assistd_tools::test_support::{AlwaysAllowGate, DenyAllGate, bash_policy};
 use assistd_tools::{
-    ApprovalGate, Approvals, Egress, OutputCap, PresentSpec, Protected, Quarantine, RunTool,
-    SandboxInfo, SandboxRequest, SharedDirs, Tool, TurnContext,
+    ApprovalGate, Approvals, Egress, MountedInput, OutputCap, PresentSpec, Protected, Quarantine,
+    RunTool, SandboxInfo, SandboxRequest, SharedDirs, Tool, TurnContext,
 };
 
 const HOST_ONLY: &str = "host-home-only";
@@ -29,6 +29,10 @@ fn bwrap_sandbox() -> Option<Arc<SandboxInfo>> {
         Ok(ToolSandbox::Bwrap(sandbox)) => Some(sandbox),
         _ => None,
     }
+}
+
+fn shown(input: &Path) -> MountedInput {
+    MountedInput::under_file_name(input.to_path_buf()).expect("the input has a file name")
 }
 
 fn run_tool(quarantine: &Quarantine) -> RunTool {
@@ -60,14 +64,9 @@ async fn input_dirs_are_read_in_place_but_their_sockets_are_out_of_reach() {
     socket.set_nonblocking(true).expect("nonblocking socket");
     let relays = tempfile::tempdir().expect("relay parent");
 
-    let quarantine = Quarantine::create(
-        relays.path(),
-        &sandbox,
-        vec![project.path().to_path_buf()],
-        None,
-    )
-    .await
-    .expect("quarantine");
+    let quarantine = Quarantine::create(relays.path(), &sandbox, vec![shown(project.path())], None)
+        .await
+        .expect("quarantine");
     let tool = run_tool(&quarantine);
     let name = project.path().file_name().unwrap().to_string_lossy();
     let mounted = quarantine.input_dir().join(&*name);
@@ -120,7 +119,7 @@ async fn an_input_replaced_on_the_host_after_handover_stays_the_one_handed_over(
     std::fs::write(project.join("notes.txt"), INPUT).expect("input");
     let relays = tempfile::tempdir().expect("relay parent");
 
-    let quarantine = Quarantine::create(relays.path(), &sandbox, vec![project.clone()], None)
+    let quarantine = Quarantine::create(relays.path(), &sandbox, vec![shown(&project)], None)
         .await
         .expect("quarantine");
     std::fs::rename(&project, parent.path().join("moved")).expect("move the input away");
@@ -154,7 +153,7 @@ async fn quarantined_bash_and_cat_read_inputs_but_not_the_host_home() {
     std::fs::write(&input, INPUT).expect("input");
     let relays = tempfile::tempdir().expect("relay parent");
 
-    let quarantine = Quarantine::create(relays.path(), &sandbox, vec![input], None)
+    let quarantine = Quarantine::create(relays.path(), &sandbox, vec![shown(&input)], None)
         .await
         .expect("quarantine");
     let tool = run_tool(&quarantine);

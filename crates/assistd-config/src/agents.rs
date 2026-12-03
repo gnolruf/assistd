@@ -21,6 +21,9 @@ pub const MAX_TOOL_STEPS: u32 = 200;
 /// Longest agent name, in bytes.
 pub const MAX_AGENT_NAME_BYTES: usize = 48;
 
+/// The `agent` a relay passes to fork the calling agent, which no definition may take.
+pub const FORK_AGENT_NAME: &str = "fork";
+
 /// Largest agent file read, in bytes.
 pub const MAX_AGENT_FILE_BYTES: u64 = 64 * 1024;
 
@@ -416,10 +419,10 @@ fn agent_name(path: &Path) -> Result<AgentName, AgentFileIssue> {
         .map_or_default(|stem| stem.to_string_lossy().into_owned());
     let name = AgentName::parse(&stem)
         .ok_or_else(|| AgentFileIssue::InvalidName { name: stem.clone() })?;
-    if AgentSpec::built_ins()
+    let built_in = AgentSpec::built_ins()
         .iter()
-        .any(|built_in| built_in.name == name)
-    {
+        .any(|built_in| built_in.name == name);
+    if built_in || name.as_str() == FORK_AGENT_NAME {
         return Err(AgentFileIssue::BuiltInName(stem));
     }
     Ok(name)

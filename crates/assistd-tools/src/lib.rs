@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use assistd_ipc::DefinitionHash;
 use async_trait::async_trait;
@@ -48,7 +49,7 @@ pub use policy::{
     WatchedPath, WatchedPaths, probe_sandbox,
 };
 pub use presentation::{OutputCap, PresentSpec};
-pub use quarantine::{Egress, Quarantine, QuarantineError};
+pub use quarantine::{Egress, MountedInput, Quarantine, QuarantineError};
 pub use run::RunTool;
 pub use tool_output::{RawStreams, ToolOutput};
 pub use turn::{HostReads, TurnContext, YieldableLane};
@@ -164,6 +165,28 @@ impl ToolRegistry {
         self.tools.retain(|tool| keep(tool.name()));
     }
 
+    /// This registry with every tool `withheld` names described to the model as it is here
+    /// but answering each call with `refusal`, so the tool list the model is sent stays
+    /// the same.
+    pub fn withholding(&self, withheld: impl Fn(&str) -> bool, refusal: &'static str) -> Self {
+        let tools = self
+            .tools
+            .iter()
+            .map(|tool| {
+                if withheld(tool.name()) {
+                    let described = Arc::clone(tool);
+                    Arc::new(WithheldTool { described, refusal }) as Arc<dyn Tool>
+                } else {
+                    Arc::clone(tool)
+                }
+            })
+            .collect();
+        Self {
+            tools,
+            output_cap: Arc::clone(&self.output_cap),
+        }
+    }
+
     /// Look up a registered tool by its `name()`.
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
         self.tools
@@ -204,6 +227,37 @@ impl ToolRegistry {
                 })
             })
             .collect()
+    }
+}
+
+/// A tool the model is still shown as `described` is, every call to which fails with
+/// `refusal`.
+#[derive(Debug)]
+struct WithheldTool {
+    described: Arc<dyn Tool>,
+    refusal: &'static str,
+}
+
+#[async_trait]
+impl Tool for WithheldTool {
+    fn name(&self) -> &str {
+        self.described.name()
+    }
+
+    fn description(&self) -> Cow<'_, str> {
+        self.described.description()
+    }
+
+    fn parameters_schema(&self) -> Value {
+        self.described.parameters_schema()
+    }
+
+    fn reads_host(&self, _args: &Value) -> bool {
+        false
+    }
+
+    async fn invoke(&self, _turn: &TurnContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::failed(self.refusal, Duration::ZERO))
     }
 }
 

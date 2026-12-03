@@ -495,6 +495,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
     };
     vec![
         PersistedAgentRun {
+            description: "fetch notes".into(),
             task: "fetch the notes".into(),
             agent: "web_research".into(),
             record: Some(AgentRunRecord {
@@ -508,6 +509,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             }),
         },
         PersistedAgentRun {
+            description: "compare".into(),
             task: "compare them".into(),
             agent: "file_review".into(),
             record: Some(AgentRunRecord {
@@ -521,6 +523,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             }),
         },
         PersistedAgentRun {
+            description: "summarise".into(),
             task: "summarise".into(),
             agent: "file_review".into(),
             record: None,

@@ -1,30 +1,21 @@
 //! `RunLane`: the model lane a task run holds while its turn may decode, given up
-//! while it waits on the user or yields to the user's interaction, and the backend
-//! that makes each model step yield.
+//! while it waits on the user or yields to the user's interaction.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde_json::Value;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use assistd_ipc::{Attachment, StatusKind, TaskId, TaskRunId};
-use assistd_llm::{
-    LlmBackend, LlmError, LlmEvent, LlmResult, SlotHolder, StepOutcome, ToolResultPayload,
-    TurnBackend,
-};
+use assistd_ipc::{TaskId, TaskRunId};
+use assistd_llm::{LlmBackend, SlotHolder};
 use assistd_tools::YieldableLane;
 
 use super::TaskService;
 use crate::admission::activity::Activity;
 use crate::admission::lanes::LaneLease;
 use crate::presence::RequestGuard;
-use crate::recovery::{Component, StatusSeverity};
-
-/// Why a yielded run's step ended without running.
-const CANCELLED_WHILE_YIELDED: &str = "the task run was cancelled while it waited for the model";
 
 /// A task run's hold on a model lane and on the daemon staying awake.
 #[derive(Debug)]
@@ -130,57 +121,4 @@ impl YieldableLane for RunLane {
         }
         regained
     }
-}
-
-/// A task run's backend whose model steps give way to the user's interaction:
-/// before each step, and mid-step by discarding what streamed so far.
-#[derive(Debug)]
-pub(super) struct YieldingBackend {
-    pub(super) inner: Arc<dyn TurnBackend>,
-    pub(super) lane: Arc<RunLane>,
-}
-
-#[async_trait]
-impl TurnBackend for YieldingBackend {
-    async fn push_user(&self, text: String, attachments: Vec<Attachment>) -> LlmResult<()> {
-        self.inner.push_user(text, attachments).await
-    }
-
-    async fn push_tool_results(&self, results: Vec<ToolResultPayload>) -> LlmResult<()> {
-        self.inner.push_tool_results(results).await
-    }
-
-    async fn step(&self, tools: Vec<Value>, tx: mpsc::Sender<LlmEvent>) -> LlmResult<StepOutcome> {
-        loop {
-            if !self.lane.give_way().await {
-                return Err(LlmError::Unavailable(CANCELLED_WHILE_YIELDED.into()));
-            }
-            tokio::select! {
-                biased;
-                outcome = self.inner.step(tools.clone(), tx.clone()) => return outcome,
-                () = self.lane.yield_requested() => announce_discarded_step(&tx).await,
-            }
-        }
-    }
-
-    async fn push_interrupted_reply(&self, reply: String) -> LlmResult<()> {
-        self.inner.push_interrupted_reply(reply).await
-    }
-
-    async fn set_transient_note(&self, text: String) -> LlmResult<()> {
-        self.inner.set_transient_note(text).await
-    }
-}
-
-async fn announce_discarded_step(tx: &mpsc::Sender<LlmEvent>) {
-    let _ = tx.send(LlmEvent::StepDiscarded).await;
-    let _ = tx
-        .send(LlmEvent::Status {
-            severity: StatusSeverity::Info,
-            component: Component::Llm,
-            event: StatusKind::YieldedToUser,
-            message: "paused for the user's conversation; this step reruns when the task resumes"
-                .into(),
-        })
-        .await;
 }

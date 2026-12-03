@@ -125,6 +125,7 @@ CREATE TABLE agent_runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     step        INTEGER NOT NULL CHECK (step >= 1),
+    description TEXT NOT NULL,
     task        TEXT NOT NULL,
     agent       TEXT NOT NULL CHECK (agent <> ''),
     outcome     INTEGER CHECK (outcome BETWEEN 0 AND 1),

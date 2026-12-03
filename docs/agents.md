@@ -66,6 +66,37 @@ agent (name, where it comes from, what it reaches, description), and on
 stderr each file it would refuse with the reason. The settings panel shows
 the same list, read-only, under **Sub-agents** on its Tools tab.
 
+## What a sub-agent is handed
+
+A sub-agent knows nothing of the conversation that started it. The model
+writes it a brief: `description`, a few words the chat window shows for the
+run, and `task`, which says what the work is for, what is already known,
+where to start, what is out of scope, and what the answer should look like.
+
+- **Files.** Each of `inputs` is shown read-only under its file name. Two
+  inputs with one file name are told apart by their directory's name
+  (`app-src` and `lib-src`), and the model may choose a name with
+  `{"path": ..., "as": ...}`. The sub-agent is told which path each name
+  came from.
+- **Images.** `attachments` puts images in the sub-agent's first message: the
+  path of an image file, or `user:1` for the first image you sent with the
+  turn. It needs a model that sees images. A sub-agent sent an image counts
+  as having read this machine, so one on the web asks before each fetch.
+
+## A fork
+
+`agent: "fork"` starts a copy of the calling agent instead: it has the whole
+conversation so far and the same tools, does the task, and only its last
+message comes back. The model uses it when a job would fill the conversation
+with tool output but needs what the conversation already holds.
+
+A fork is not sandboxed. Its commands run as the main agent's do and ask you
+as the main agent's do, and what it reads counts as read by the conversation.
+It cannot start sub-agents or move the turn into or out of plan mode, takes
+no `inputs`, and cannot be a step of a plan. For web pages and other content
+you did not write, the model is told to pick a sandboxed sub-agent. No agent
+file may be named `fork`.
+
 ## What comes back
 
 A sub-agent's answer is its last message. The whole of it is saved to a
