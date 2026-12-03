@@ -82,6 +82,12 @@ name = "notify"
 allow = ["CC0-1.0"]
 
 [[licenses.exceptions]]
+# xxhash-rust (via notify, which hashes file contents in its poll watcher)
+# is BSL-1.0: permissive, and asks for its notice only in source copies.
+name = "xxhash-rust"
+allow = ["BSL-1.0"]
+
+[[licenses.exceptions]]
 # arrayref (via tiny-skia, which pdf_oxide renders PDF pages with) is
 # BSD-2-Clause: permissive, asking only that its notice be kept.
 name = "arrayref"
@@ -177,9 +183,6 @@ skip = [
     # rand 0.10.
     { name = "rand", version = "0.9" },
     { name = "rand_core", version = "0.9" },
-    # croner is on strum 0.27; ratatui is on 0.28.
-    { name = "strum", version = "0.27" },
-    { name = "strum_macros", version = "0.27" },
     # image's tiff decoder is on fax 0.2 and weezl 0.1; pdf_oxide uses the
     # newer release of each directly.
     { name = "fax", version = "0.2" },
