@@ -82,8 +82,8 @@ impl PipeWorker for VoiceWorker {
         Ok(command)
     }
 
-    fn connect(&self, outgoing: mpsc::UnboundedSender<ToWorker>) -> oneshot::Receiver<()> {
-        let _ = outgoing.send(ToWorker::Configure {
+    fn connect(&self, outgoing: mpsc::Sender<ToWorker>) -> oneshot::Receiver<()> {
+        let _ = outgoing.try_send(ToWorker::Configure {
             config: Box::new(self.spec.config.clone()),
         });
         self.link.connect(outgoing)

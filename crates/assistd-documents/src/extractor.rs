@@ -174,7 +174,9 @@ impl Extractor {
         match answered {
             Ok(answered) => Ok(Some(answered)),
             Err(CallError::Unresponsive { .. }) => Ok(None),
-            Err(CallError::NotRunning | CallError::Exited) => Err(ExtractorError::Exited),
+            Err(CallError::NotRunning | CallError::Exited | CallError::Stalled) => {
+                Err(ExtractorError::Exited)
+            }
         }
     }
 
@@ -188,10 +190,7 @@ impl Extractor {
 
     /// Route requests to a newly spawned worker through `outgoing`; the returned
     /// receiver resolves once that worker misses a request's deadline.
-    pub(crate) fn connect(
-        &self,
-        outgoing: mpsc::UnboundedSender<Request>,
-    ) -> oneshot::Receiver<()> {
+    pub(crate) fn connect(&self, outgoing: mpsc::Sender<Request>) -> oneshot::Receiver<()> {
         self.replies.connect(outgoing)
     }
 
@@ -250,7 +249,7 @@ mod tests {
     /// What the exit of a worker that dies as soon as it is asked for `path` is
     /// held against.
     async fn exit_while_reading(extractor: &Extractor, path: &str) -> ExitBlame {
-        let (outgoing, mut requests) = mpsc::unbounded_channel();
+        let (outgoing, mut requests) = mpsc::channel(1);
         let _unresponsive = extractor.connect(outgoing);
         extractor.set_readiness(Ok(()));
         let dying = async {

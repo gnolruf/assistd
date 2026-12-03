@@ -52,11 +52,9 @@ impl Link {
     }
 
     /// Route calls to a newly spawned worker through `outgoing`; the returned
-    /// receiver resolves once that worker misses a call's deadline.
-    pub(super) fn connect(
-        &self,
-        outgoing: mpsc::UnboundedSender<ToWorker>,
-    ) -> oneshot::Receiver<()> {
+    /// receiver resolves once that worker misses a call's deadline or stops
+    /// reading its input.
+    pub(super) fn connect(&self, outgoing: mpsc::Sender<ToWorker>) -> oneshot::Receiver<()> {
         self.replies.connect(outgoing)
     }
 
@@ -78,7 +76,8 @@ impl Link {
         Ok(self.replies.call(call, answer, reply, deadline).await?)
     }
 
-    /// Send a message that has no reply; dropped while no worker runs.
+    /// Send a message that has no reply; dropped while no worker runs or
+    /// the running one has stopped reading its input.
     pub(super) fn notify(&self, message: ToWorker) {
         self.replies.notify(message);
     }
