@@ -544,14 +544,17 @@ fn distinct_texts(
     Ok(shown)
 }
 
-/// How many searched messages and documents hold `text`.
+/// How many searched messages and documents hold `text`. Its chunks are named through
+/// the index on their hash: with no statistics the planner takes the one on their
+/// kind, which reads every chunk of a kind in the order `DISTINCT` wants.
 fn sources_holding(
     conn: &Connection,
     searched: &Searched,
     text: TextHash,
 ) -> rusqlite::Result<usize> {
     conn.prepare_cached(&format!(
-        "SELECT count(*) FROM (SELECT DISTINCT cc.kind, cc.source FROM chunks cc
+        "SELECT count(*) FROM (SELECT DISTINCT cc.kind, cc.source
+                               FROM chunks cc INDEXED BY idx_chunks_hash
                                WHERE cc.hash = ?2
                                  AND cc.kind NOT IN ({MEMORY_KIND}, {ACCESS_KIND})
                                  AND {})",
