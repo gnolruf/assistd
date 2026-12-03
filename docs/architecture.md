@@ -1380,7 +1380,9 @@ only CPU and disk time nothing else wants. There is no unwrapped mode:
 without a sandbox (tools disabled, bwrap missing) or without `chrt` and
 `ionice`, document indexing is `Unavailable` with the reason.
 
-The supervisor is `assistd-utils`'s `pipe_worker`, shared with the voice worker. The `Extractor` is `Starting`
+The supervisor is `assistd-utils`'s `pipe_worker`, shared with the voice worker. It queues at most 64
+messages for a worker's stdin; a worker that leaves that many unread is killed and restarted like one
+that missed a deadline, and the call that found the queue full fails. The `Extractor` is `Starting`
 until the worker's first line says it is ready, and appears in `GetReadiness`
 as document indexing; a worker that writes no line within 30 seconds of its spawn is killed and counts as a failed start. A request has two minutes; a worker that misses that
 is killed, the file is skipped (or the page failed) as timed out, and the worker restarts under

@@ -44,7 +44,8 @@ impl WorkerListener {
             Err(ListenError::VoiceWorker(
                 VoiceWorkerError::NotRunning
                 | VoiceWorkerError::Exited
-                | VoiceWorkerError::Unresponsive { .. },
+                | VoiceWorkerError::Unresponsive { .. }
+                | VoiceWorkerError::Stalled,
             )) => Ok(()),
             stopped => stopped,
         }

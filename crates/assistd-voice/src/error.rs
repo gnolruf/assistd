@@ -47,6 +47,9 @@ pub enum VoiceWorkerError {
     /// The worker missed the call's deadline and is being restarted.
     #[error("the voice worker did not answer within {deadline:?}; restarting it")]
     Unresponsive { deadline: Duration },
+    /// The worker left its input unread and is being restarted.
+    #[error("the voice worker stopped reading its input; restarting it")]
+    Stalled,
     /// The worker answered with this failure.
     #[error("{0}")]
     Failed(String),
@@ -58,6 +61,7 @@ impl From<CallError> for VoiceWorkerError {
             CallError::NotRunning => Self::NotRunning,
             CallError::Exited => Self::Exited,
             CallError::Unresponsive { deadline } => Self::Unresponsive { deadline },
+            CallError::Stalled => Self::Stalled,
         }
     }
 }

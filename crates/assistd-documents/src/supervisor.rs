@@ -39,7 +39,7 @@ impl PipeWorker for ExtractionWorker {
         (self.command)()
     }
 
-    fn connect(&self, outgoing: mpsc::UnboundedSender<Request>) -> oneshot::Receiver<()> {
+    fn connect(&self, outgoing: mpsc::Sender<Request>) -> oneshot::Receiver<()> {
         self.extractor.connect(outgoing)
     }
 

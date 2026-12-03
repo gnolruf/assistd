@@ -13,6 +13,7 @@ use rustix::process::Signal;
 use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{info, warn};
 
@@ -23,6 +24,10 @@ use crate::readiness::NotReady;
 /// How long a worker whose stdin closed has to exit before SIGTERM, and
 /// again before SIGKILL.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
+
+/// Most messages that may wait for a worker to read its stdin; a worker that
+/// leaves this many unread is killed as unresponsive.
+const OUTGOING_CAPACITY: usize = 64;
 
 /// What a worker's exit is held against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +60,7 @@ pub trait PipeWorker: Send + Sync + 'static {
 
     /// Route messages to a newly spawned worker through `outgoing`; the returned
     /// receiver resolves once that worker is to be killed as unresponsive.
-    fn connect(&self, outgoing: mpsc::UnboundedSender<Self::Outgoing>) -> oneshot::Receiver<()>;
+    fn connect(&self, outgoing: mpsc::Sender<Self::Outgoing>) -> oneshot::Receiver<()>;
 
     /// `message` as one line, newline included.
     fn encode(message: &Self::Outgoing) -> String;
@@ -81,14 +86,39 @@ pub enum CallError {
     /// The worker missed the call's deadline and is being restarted.
     #[error("the worker did not answer within {deadline:?}")]
     Unresponsive { deadline: Duration },
+    /// The worker left its input queue full and is being restarted.
+    #[error("the worker stopped reading its input")]
+    Stalled,
 }
 
 /// The running worker's input queue and its calls awaiting a reply.
 #[derive(Debug)]
 struct Connection<M, P> {
-    outgoing: mpsc::UnboundedSender<M>,
+    outgoing: mpsc::Sender<M>,
     pending: HashMap<u64, P>,
     unresponsive: Option<oneshot::Sender<()>>,
+}
+
+impl<M, P> Connection<M, P> {
+    /// Queue `message` for the worker's stdin. A worker whose queue is full
+    /// has stopped reading it and is flagged unresponsive.
+    fn send(&mut self, message: M, name: &str) -> Result<(), CallError> {
+        match self.outgoing.try_send(message) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Closed(_)) => Err(CallError::Exited),
+            Err(TrySendError::Full(_)) => {
+                warn!(target: "assistd::pipe_worker", "{name} stopped reading its input");
+                self.flag_unresponsive();
+                Err(CallError::Stalled)
+            }
+        }
+    }
+
+    fn flag_unresponsive(&mut self) {
+        if let Some(unresponsive) = self.unresponsive.take() {
+            let _ = unresponsive.send(());
+        }
+    }
 }
 
 /// The calls sent to a worker as messages `M`, each holding a `P` until its
@@ -111,8 +141,9 @@ impl<M, P> PendingReplies<M, P> {
     }
 
     /// Route calls to a newly spawned worker through `outgoing`; the returned
-    /// receiver resolves once that worker misses a call's deadline.
-    pub fn connect(&self, outgoing: mpsc::UnboundedSender<M>) -> oneshot::Receiver<()> {
+    /// receiver resolves once that worker misses a call's deadline or leaves
+    /// `outgoing` full.
+    pub fn connect(&self, outgoing: mpsc::Sender<M>) -> oneshot::Receiver<()> {
         let (unresponsive_tx, unresponsive_rx) = oneshot::channel();
         *self.connection.lock() = Some(Connection {
             outgoing,
@@ -129,7 +160,8 @@ impl<M, P> PendingReplies<M, P> {
 
     /// Send the message `message` builds from a new call id, hold `awaiting`
     /// under that id, and wait for `reply`, which whoever takes `awaiting`
-    /// resolves. A worker that misses `deadline` is flagged unresponsive.
+    /// resolves. A worker that misses `deadline`, or whose input queue is
+    /// full, is flagged unresponsive.
     pub async fn call<T>(
         &self,
         message: impl FnOnce(u64) -> M,
@@ -150,10 +182,11 @@ impl<M, P> PendingReplies<M, P> {
         reply.await.map_err(|_| CallError::Exited)
     }
 
-    /// Send a message that has no reply; dropped while no worker runs.
+    /// Send a message that has no reply; dropped while no worker runs. A
+    /// worker whose input queue is full is flagged unresponsive.
     pub fn notify(&self, message: M) {
-        if let Some(connection) = &*self.connection.lock() {
-            let _ = connection.outgoing.send(message);
+        if let Some(connection) = &mut *self.connection.lock() {
+            let _ = connection.send(message, self.name);
         }
     }
 
@@ -177,11 +210,8 @@ impl<M, P> PendingReplies<M, P> {
         let mut connection = self.connection.lock();
         let connection = connection.as_mut().ok_or(CallError::NotRunning)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        connection.send(message(id), self.name)?;
         connection.pending.insert(id, awaiting);
-        connection
-            .outgoing
-            .send(message(id))
-            .map_err(|_| CallError::Exited)?;
         Ok(id)
     }
 
@@ -196,9 +226,7 @@ impl<M, P> PendingReplies<M, P> {
             return false;
         }
         warn!(target: "assistd::pipe_worker", "{} missed a call's deadline", self.name);
-        if let Some(unresponsive) = connection.unresponsive.take() {
-            let _ = unresponsive.send(());
-        }
+        connection.flag_unresponsive();
         true
     }
 }
@@ -258,7 +286,7 @@ impl RunningWorker {
             stdin,
             mut stdout,
         } = self;
-        let (outgoing, messages) = mpsc::unbounded_channel();
+        let (outgoing, messages) = mpsc::channel(OUTGOING_CAPACITY);
         let unresponsive = worker.connect(outgoing);
         let ended = tokio::select! {
             Ok(()) = unresponsive => {
@@ -378,7 +406,7 @@ async fn wait_to_restart<W: PipeWorker>(
 /// Write each message to the worker's stdin; returns once the pipe fails.
 async fn write_messages<W: PipeWorker>(
     mut stdin: ChildStdin,
-    mut messages: mpsc::UnboundedReceiver<W::Outgoing>,
+    mut messages: mpsc::Receiver<W::Outgoing>,
 ) {
     while let Some(message) = messages.recv().await {
         let line = W::encode(&message);
@@ -480,7 +508,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_missed_deadline_fails_the_call_and_flags_the_worker_unresponsive() {
         let replies = PendingReplies::<u64, oneshot::Sender<()>>::new("test worker");
-        let (outgoing, mut sent) = mpsc::unbounded_channel();
+        let (outgoing, mut sent) = mpsc::channel(OUTGOING_CAPACITY);
         let mut unresponsive = replies.connect(outgoing);
         let deadline = Duration::from_secs(5);
 
@@ -498,5 +526,22 @@ mod tests {
         let missed = replies.call(|id| id, held, reply, Some(deadline)).await;
         assert_eq!(missed, Err(CallError::Unresponsive { deadline }));
         assert_eq!(unresponsive.try_recv(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_full_input_queue_fails_the_call_and_flags_the_worker_unresponsive() {
+        let replies = PendingReplies::<u64, oneshot::Sender<()>>::new("test worker");
+        let (outgoing, mut sent) = mpsc::channel(1);
+        let mut unresponsive = replies.connect(outgoing);
+
+        replies.notify(u64::MAX);
+        assert!(unresponsive.try_recv().is_err());
+
+        let (answer, reply) = oneshot::channel::<()>();
+        let refused = replies.call(|id| id, answer, reply, None).await;
+        assert_eq!(refused, Err(CallError::Stalled));
+        assert_eq!(unresponsive.try_recv(), Ok(()));
+        assert_eq!(sent.recv().await, Some(u64::MAX));
+        assert!(sent.try_recv().is_err());
     }
 }
