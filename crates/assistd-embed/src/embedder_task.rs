@@ -153,52 +153,86 @@ enum InputOutcome {
     Unsettled,
 }
 
-/// The inputs of a page sent one request each, telling an input that fails alone from
-/// a server that is away.
-struct SingleInputs<'a> {
+/// The inputs of a page sent in batches halved on each failure, telling an input that
+/// fails alone from a server that is away.
+struct SplitPage<'a> {
     embedder: &'a dyn Embedder,
     outcomes: Vec<InputOutcome>,
-    /// The last input to fail for a reason other than its content, by its place in
-    /// `outcomes`, while no later request has succeeded.
+    /// The last input to fail alone for a reason other than its content, by its place
+    /// in `outcomes`, while no later request has succeeded.
     unconfirmed: Option<(usize, EmbedError)>,
 }
 
-impl SingleInputs<'_> {
-    /// Take in the result of sending the next input alone; errors when the server is away.
-    async fn record(&mut self, result: Result<Vec<f32>, EmbedError>) -> Result<(), EmbedError> {
-        let outcome = match result {
-            Ok(vector) => {
-                if let Some((failed, err)) = self.unconfirmed.take() {
-                    self.outcomes[failed] = InputOutcome::FailedAlone(err);
+impl SplitPage<'_> {
+    /// Embed `texts` in one request, then each batch that fails as two halves, in input
+    /// order; errors when the server is away. A page that fails whole for a reason other
+    /// than its content is split only once the server shows that it works.
+    async fn embed_by_halves(&mut self, texts: &[&str]) -> Result<(), EmbedError> {
+        let mut batches = vec![texts];
+        while let Some(batch) = batches.pop() {
+            match self.embedder.embed_documents(batch).await {
+                Ok(vectors) => self.record_embedded(vectors),
+                Err(EmbedError::NotReady) => return Err(EmbedError::NotReady),
+                Err(err) if batch.len() < 2 => self.record_single_failure(err).await?,
+                Err(err) => {
+                    let is_whole_page = batch.len() == texts.len();
+                    if is_whole_page && !err.is_input_caused() && !self.server_works().await {
+                        return Err(err);
+                    }
+                    tracing::debug!(
+                        target: "assistd::embed",
+                        batch = batch.len(),
+                        error = %err,
+                        "batch embed failed; retrying it as two halves"
+                    );
+                    let (first_half, second_half) = batch.split_at(batch.len() / 2);
+                    batches.extend([second_half, first_half]);
                 }
-                InputOutcome::Embedded(vector)
             }
-            Err(err) if err.is_input_caused() => InputOutcome::Refused(err),
-            Err(EmbedError::NotReady) => return Err(EmbedError::NotReady),
-            Err(err) => {
-                self.confirm_server_works().await?;
-                self.unconfirmed = Some((self.outcomes.len(), err));
-                InputOutcome::Unsettled
-            }
+        }
+        Ok(())
+    }
+
+    fn record_embedded(&mut self, vectors: Vec<Vec<f32>>) {
+        if let Some((failed, err)) = self.unconfirmed.take() {
+            self.outcomes[failed] = InputOutcome::FailedAlone(err);
+        }
+        self.outcomes
+            .extend(vectors.into_iter().map(InputOutcome::Embedded));
+    }
+
+    /// Take in the failure of the next input, sent alone; errors when the server is away.
+    async fn record_single_failure(&mut self, err: EmbedError) -> Result<(), EmbedError> {
+        let outcome = if err.is_input_caused() {
+            InputOutcome::Refused(err)
+        } else {
+            self.confirm_server_works().await?;
+            self.unconfirmed = Some((self.outcomes.len(), err));
+            InputOutcome::Unsettled
         };
         self.outcomes.push(outcome);
         Ok(())
     }
 
-    /// Settle the unconfirmed failure, when there is one, by having the server embed
-    /// [`SERVER_CHECK_TEXT`]; errors with that failure when the server cannot.
+    /// Settle the unconfirmed failure, when there is one, by checking that the server
+    /// works; errors with that failure when it does not.
     async fn confirm_server_works(&mut self) -> Result<(), EmbedError> {
         let Some((failed, err)) = self.unconfirmed.take() else {
             return Ok(());
         };
-        if embed_document(self.embedder, SERVER_CHECK_TEXT)
-            .await
-            .is_err()
-        {
+        if !self.server_works().await {
             return Err(err);
         }
         self.outcomes[failed] = InputOutcome::FailedAlone(err);
         Ok(())
+    }
+
+    /// Whether the server embeds [`SERVER_CHECK_TEXT`].
+    async fn server_works(&self) -> bool {
+        self.embedder
+            .embed_documents(&[SERVER_CHECK_TEXT])
+            .await
+            .is_ok()
     }
 }
 
@@ -241,65 +275,22 @@ pub fn spawn_embedder_task(
     })
 }
 
-/// Embed `texts` in one request, or one input at a time when that fails. Returns an
-/// outcome for each input reached, in order, and why the server is taken to be away
-/// when it is.
+/// Embed `texts` in as few requests as isolate the inputs that fail. Returns an outcome
+/// for each input reached, in order, and why the server is taken to be away when it is.
 async fn embed_page(
     embedder: &dyn Embedder,
     texts: &[&str],
 ) -> (Vec<InputOutcome>, Option<EmbedError>) {
-    let batch_failure = match embedder.embed_documents(texts).await {
-        Ok(vectors) => {
-            let outcomes = vectors.into_iter().map(InputOutcome::Embedded).collect();
-            return (outcomes, None);
-        }
-        Err(EmbedError::NotReady) => return (Vec::new(), Some(EmbedError::NotReady)),
-        Err(err) => err,
-    };
-    let mut singles = SingleInputs {
+    let mut page = SplitPage {
         embedder,
         outcomes: Vec::with_capacity(texts.len()),
         unconfirmed: None,
     };
-    let server_away = match texts {
-        [_] => singles.record(Err(batch_failure)).await,
-        _ => {
-            tracing::debug!(
-                target: "assistd::embed",
-                batch = texts.len(),
-                error = %batch_failure,
-                "batch embed failed; retrying inputs individually"
-            );
-            record_each_alone(&mut singles, texts).await
-        }
-    };
-    let server_away = match server_away {
-        Ok(()) => singles.confirm_server_works().await.err(),
+    let server_away = match page.embed_by_halves(texts).await {
+        Ok(()) => page.confirm_server_works().await.err(),
         Err(err) => Some(err),
     };
-    (singles.outcomes, server_away)
-}
-
-async fn record_each_alone(
-    singles: &mut SingleInputs<'_>,
-    texts: &[&str],
-) -> Result<(), EmbedError> {
-    for &text in texts {
-        let result = embed_document(singles.embedder, text).await;
-        singles.record(result).await?;
-    }
-    Ok(())
-}
-
-async fn embed_document(embedder: &dyn Embedder, text: &str) -> Result<Vec<f32>, EmbedError> {
-    embedder
-        .embed_documents(&[text])
-        .await?
-        .pop()
-        .ok_or(EmbedError::CountMismatch {
-            got: 0,
-            expected: 1,
-        })
+    (page.outcomes, server_away)
 }
 
 fn log_refused_chunk(source: ChunkSource, id: ChunkId, err: &EmbedError) {
@@ -626,7 +617,13 @@ mod tests {
         );
         assert_eq!(
             harness.shut_down().await,
-            [vec!["a", "bad", "c"], vec!["a"], vec!["bad"], vec!["c"]]
+            [
+                vec!["a", "bad", "c"],
+                vec!["a"],
+                vec!["bad", "c"],
+                vec!["bad"],
+                vec!["c"]
+            ]
         );
     }
 
@@ -646,7 +643,9 @@ mod tests {
             harness.shut_down().await,
             [
                 vec!["a", "crowded", "c"],
+                vec![SERVER_CHECK_TEXT],
                 vec!["a"],
+                vec!["crowded", "c"],
                 vec!["crowded"],
                 vec!["c"]
             ]
@@ -678,11 +677,17 @@ mod tests {
         assert_eq!(settled.last(), Some(&stored("stuck", None)));
         assert_eq!(settled.len(), BATCH_SIZE + 1);
         let calls = harness.shut_down().await;
-        let attempts = calls
+        let batch_sizes_holding_stuck: Vec<usize> = calls
             .iter()
             .filter(|texts| texts.iter().any(|text| text == "stuck"))
-            .count();
-        assert_eq!(attempts, 1 + FAILURES_BEFORE_REFUSAL as usize);
+            .map(Vec::len)
+            .collect();
+        assert_eq!(
+            batch_sizes_holding_stuck,
+            [32, 16, 8, 4, 2, 1, 1, 1],
+            "the page was not halved down to the failing row, or the row was not sent \
+             alone {FAILURES_BEFORE_REFUSAL} times"
+        );
     }
 
     #[tokio::test(start_paused = true)]

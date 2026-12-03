@@ -1252,11 +1252,15 @@ that is stored and `embedding.query_prefix` before a query; callers
 say which of the two a text is and never build a prefix. A pass cut short by the server or the database is retried with
 backoff, so nothing is dropped. A row the server rejects for its own
 content is marked and skipped until `assistd memory reindex` retries
-it. A batch that fails for any other reason (a server error, a timeout,
-a response that does not decode) is sent again one input at a time. An
-input that then fails alone counts against its row only when the server
-shows that it still works, by embedding a later input of the batch or,
-failing that, a short fixed text; at three counts the row is marked
+it. A batch that fails is sent again as two halves, and a half that
+fails is halved in turn, so one failing input among 32 is found in
+eleven requests and the inputs beside it still go out in batches. When
+the first batch fails for a reason other than its content (a server
+error, a timeout, a response that does not decode), it is split only
+after the server embeds a short fixed text. An
+input that fails alone for such a reason counts against its row only when the server
+shows that it still works, by embedding a later batch or,
+failing that, the fixed text; at three counts the row is marked
 like one the server rejects. The counts are kept in memory and a restart
 forgets them. When the server answers nothing, no row is counted and
 the pass stops for a retry. A pass moves past each batch whatever became

@@ -64,7 +64,7 @@ pub enum EmbedError {
 }
 
 impl EmbedError {
-    /// Whether retrying the inputs one at a time could isolate the failure to one of them.
+    /// Whether an input caused the failure, so sending it alone would fail the same way.
     pub fn is_input_caused(&self) -> bool {
         match self {
             Self::Status { status, .. } => status.is_client_error(),
