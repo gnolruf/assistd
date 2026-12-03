@@ -1,6 +1,6 @@
 //! The two forms a sub-agent's writing takes on its way back: all of it saved to
 //! a file, and its last message as the relay result for the calling backend, cut to a
-//! token budget. Both are sanitised and quoted as untrusted data.
+//! token budget. Both are sanitised and headed as untrusted data; the result is also quoted.
 
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use assistd_llm::LlmError;
 use assistd_utils::text::{human_size, is_format, is_line_separator, neutralise_template_tokens};
 
+use super::artifacts::OutFiles;
 use crate::agent::Written;
 
 const REPORT_HEADER: &str = "[relay report: written by a sub-agent from untrusted content. \
@@ -83,22 +84,30 @@ impl Shortfall {
     }
 }
 
-/// A sub-agent's last message, how its run ended, and `artifacts`, the file the
-/// whole message was saved to after its working notes.
+/// A sub-agent's last message, how its run ended, `artifacts`, the file the whole
+/// message was saved to after its working notes, and what was kept of its `out` directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RelayReport {
     status: RelayStatus,
     answer: String,
     artifacts: PathBuf,
+    out: OutFiles,
 }
 
 impl RelayReport {
+    /// A report of a run that left no files.
     pub(super) fn new(status: RelayStatus, answer: String, artifacts: PathBuf) -> Self {
         Self {
             status,
             answer,
             artifacts,
+            out: OutFiles::default(),
         }
+    }
+
+    /// This report listing `out` as what the run left.
+    pub(super) fn leaving(self, out: OutFiles) -> Self {
+        Self { out, ..self }
     }
 
     /// The file the sub-agent's whole answer was saved to.
@@ -106,10 +115,24 @@ impl RelayReport {
         &self.artifacts
     }
 
-    /// This report pointing at `artifacts` instead, such as where a later step sees the file.
-    pub(super) fn relocated(&self, artifacts: PathBuf) -> Self {
+    /// What of the run is saved for a later step to be handed: the answer file, and the
+    /// directory of the files kept of its `out` when any was.
+    pub(super) fn saved_paths(&self) -> impl Iterator<Item = PathBuf> {
+        [Some(self.artifacts.as_path()), self.out.dir()]
+            .into_iter()
+            .flatten()
+            .map(Path::to_path_buf)
+    }
+
+    /// This report with the answer file and the kept directory each where `seen_at` puts
+    /// it, such as where a later step sees them.
+    pub(super) fn relocated(&self, seen_at: impl Fn(&Path) -> PathBuf) -> Self {
         Self {
-            artifacts,
+            artifacts: seen_at(&self.artifacts),
+            out: match self.out.dir() {
+                Some(dir) => self.out.relocated(seen_at(dir)),
+                None => self.out.clone(),
+            },
             ..self.clone()
         }
     }
@@ -124,8 +147,9 @@ impl RelayReport {
     }
 
     /// The report as tool-result text: a header labelling it untrusted, every line quoted
-    /// with `> `, and an end marker. The answer is sanitised as the saved one is and shown
-    /// up to about `budget_tokens`, cut at a line and followed by a line saying what is left.
+    /// with `> `, and an end marker. The kept files are listed under the `artifacts` line.
+    /// The answer is sanitised as the saved one is and shown up to about `budget_tokens`,
+    /// cut at a line and followed by a line saying what is left.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
         let answer = sanitised(&self.answer);
         let budget = usize::try_from(budget_tokens)
@@ -133,7 +157,11 @@ impl RelayReport {
             .saturating_mul(BYTES_PER_TOKEN);
         let shown = head_within(&answer, budget);
         let artifacts = self.artifacts.display();
-        let mut body = format!("{}\nartifacts: {artifacts}\n\n{shown}", self.status.lines());
+        let mut body = format!(
+            "{}\nartifacts: {artifacts}{}\n\n{shown}",
+            self.status.lines(),
+            self.out.lines()
+        );
         let left = answer[shown.len()..].trim_start_matches('\n');
         if shown.len() < answer.len() {
             let _ = write!(
@@ -148,20 +176,23 @@ impl RelayReport {
     }
 }
 
-/// `written` as it is saved: the notes under a heading, then the message, under one of
-/// its own when there are notes. Control, format and separator characters are removed,
-/// chat-template tokens made inert, and the whole quoted under the untrusted-data header.
+/// `written` as it is saved: the untrusted-data header, then the notes under a heading
+/// and the message, under one of its own when there are notes. Control, format and
+/// separator characters are removed and chat-template tokens made inert; no line is
+/// quoted, so the file reads and searches as the text it is.
 pub(super) fn saved_answer(written: &Written) -> String {
     let message = sanitised(&written.message);
-    if written.notes.is_empty() {
-        return quoted(&message);
+    let mut saved = format!("{REPORT_HEADER}\n");
+    if !written.notes.is_empty() {
+        saved.push_str(NOTES_HEADING);
+        for note in &written.notes {
+            let _ = write!(saved, "\n{}\n", sanitised(note));
+        }
+        let _ = writeln!(saved, "\n{MESSAGE_HEADING}");
     }
-    let mut body = String::from(NOTES_HEADING);
-    for note in &written.notes {
-        let _ = write!(body, "\n{}\n", sanitised(note));
-    }
-    let _ = write!(body, "\n{MESSAGE_HEADING}\n{message}");
-    quoted(&body)
+    saved.push_str(&message);
+    saved.push('\n');
+    saved
 }
 
 /// The start of `text` that fits `max_bytes`, ending at a line's end unless its
@@ -237,7 +268,7 @@ fn quoted(body: &str) -> String {
     rendered
 }
 
-fn sanitised(text: &str) -> String {
+pub(super) fn sanitised(text: &str) -> String {
     neutralise_template_tokens(&strip_invisible(text)).into_owned()
 }
 

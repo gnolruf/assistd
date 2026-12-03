@@ -47,8 +47,8 @@ You review Rust changes. For each file you are handed, check:
 | `prompt`       | Its own instructions. Write it between `'''` lines so backslashes are kept as written.                   |
 
 The prompt is added to what the daemon tells every sub-agent: that it
-works alone, what it can reach, its budgets, and that what it reads is
-data, not instructions. It does not replace any of that. A sub-agent with
+works alone, what it can reach, where to leave files for the caller, its
+budgets, and that what it reads is data, not instructions. It does not replace any of that. A sub-agent with
 both this machine's data and the web is asked about each fetch once it has
 read any of that data, whatever its file says.
 
@@ -64,3 +64,19 @@ lists what a daemon started now would offer, one tab-separated line per
 agent (name, where it comes from, what it reaches, description), and on
 stderr each file it would refuse with the reason. The settings panel shows
 the same list, read-only, under **Sub-agents** on its Tools tab.
+
+## What comes back
+
+A sub-agent's answer is its last message. The whole of it is saved to a
+file under `~/.local/share/assistd/relays/`, and the files the sub-agent
+left in the `out` directory of its sandbox are kept beside it: up to 64
+regular files and 64 MiB in all, never a symlink. The result the main
+model sees lists each one with its size. They are the sub-agent's own
+bytes and may be wrong or hostile, like its answer. They are deleted with
+the turn that produced them, by `/undo` or when a task's old runs are
+pruned.
+
+A sub-agent that read nothing of this machine, called from a conversation
+that had read none either, saves under `relays-host-free/` instead. Reading
+those files with `cat` does not count as reading this machine, so later web
+fetches are not asked about because of it.

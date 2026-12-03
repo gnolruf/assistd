@@ -647,6 +647,7 @@ mod tests {
         std::fs::write(&socket, b"").expect("socket stand-in");
         let protected = Protected {
             dirs: vec![config.clone(), scratch.path().join("missing")],
+            host_free: Vec::new(),
             sockets: vec![socket.clone(), PathBuf::from("/nonexistent/assistd.sock")],
         };
         let writable = [scratch.path().to_path_buf()];
@@ -827,6 +828,7 @@ mod tests {
         let info = SandboxInfo {
             protected: Protected {
                 dirs: vec![home.join("projects/tools/conf")],
+                host_free: Vec::new(),
                 sockets: Vec::new(),
             },
             shared: SharedDirs {

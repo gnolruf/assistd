@@ -61,7 +61,8 @@ pub(super) fn init(
     config_path: &Path,
     deps: ToolDeps<'_>,
 ) -> Result<ToolsSubsystem> {
-    let sandbox = match assistd_core::probe_tool_sandbox(config, config_path)? {
+    let sandbox = match assistd_core::probe_tool_sandbox(config, config_path, &deps.relay.answers)?
+    {
         ToolSandbox::Bwrap(sandbox) => sandbox,
         ToolSandbox::Disabled(reason) => {
             return Ok(ToolsSubsystem {

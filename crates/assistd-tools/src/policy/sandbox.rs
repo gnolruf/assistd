@@ -166,8 +166,12 @@ pub(crate) struct InputBind {
 /// binds.
 #[derive(Debug, Clone, Default)]
 pub struct Protected {
-    /// Directories mounted read-only: assistd's own configuration.
+    /// Directories mounted read-only: assistd's own configuration and the files relays
+    /// saved.
     pub dirs: Vec<PathBuf>,
+    /// The canonical directories among `dirs` that hold nothing read from this machine,
+    /// so that a `cat` of files in them alone is no host read.
+    pub host_free: Vec<PathBuf>,
     /// Sockets hidden from sandboxed commands, such as the daemon's IPC
     /// socket, through which a command could answer its own prompts.
     pub sockets: Vec<PathBuf>,

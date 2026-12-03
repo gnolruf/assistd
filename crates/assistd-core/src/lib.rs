@@ -43,7 +43,7 @@ pub use documents::{
 pub use recovery::{
     Component, StatusSeverity, drain_join_set, install_panic_hook, spawn_supervised,
 };
-pub use relay::{RelayDeps, sweep_relay_answers};
+pub use relay::{AnswerDirs, RelayDeps};
 
 pub use presence::{
     BorrowedModel, PresenceError, PresenceManager, RequestGuard, SleepCause, VramShortfall,

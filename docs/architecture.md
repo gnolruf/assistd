@@ -527,11 +527,12 @@ message under its own. A run with no such notes saves the message alone.
 It is sanitised first: control, bidi and format characters are stripped,
 chat-template tokens (`<|im_start|>`, `<tool_call>`, `[INST]`) are broken with
 a space, from the same token list the history uses for every other piece
-of untrusted text, and it is quoted under a header that labels it untrusted
-data. The last message is also the relay's result: the run generates nothing
+of untrusted text, and it is saved under a header that labels it untrusted
+data. Its lines are not quoted, so the file reads and greps as text. The
+last message is also the relay's result: the run generates nothing
 further. It comes back as a `RelayReport`, the restricted return channel:
-sanitised and quoted the same way, under a `status` line and an `artifacts`
-line naming the saved file. `status` is the harness's own reading of the run:
+sanitised the same way and every line quoted with `> `, under a `status` line
+and an `artifacts` line naming the saved file. `status` is the harness's own reading of the run:
 `done` when it answered, and `partial`, with a `stopped` line saying why,
 when it reported less than a finished answer. That is a run whose tools were
 withdrawn first (a repeated call or the step ceiling), one whose last step
@@ -552,10 +553,36 @@ output and reasoning never leave it. Each answered step's file is recorded in
 deletes (a fork still holding the turn keeps them), and daemon start deletes
 every saved answer no stored run names.
 
+A sub-agent hands back files by leaving them in `home/out/`, which its prompt
+names. When the run has reported, the runner copies that directory to
+`relay-<uuid>.out/` beside the saved answer: regular files only, opened
+without following a symlink (`out` itself included), at most 64 files and
+64 MiB together, 16 directories deep, as owner-only copies. A file whose name
+is not plain text, or holds a control character or a chat-template token, is
+not kept, since its name would have to be shown. The report lists each kept
+file's path and size under the `artifacts` line, and a `left behind` line
+names what was not kept and why; both are written by the runner. The copies
+are the sub-agent's bytes, unsanitised and unquoted: untrusted, as the
+report's header says of everything a relay produced. A plan's next step is
+handed the kept directory as an input beside the saved answer. The directory
+lives and dies with its answer file: `/undo`, task-run pruning and the
+start-up sweep delete both.
+
+Relays save under one of two directories. A relay holds nothing of this
+machine when the history that called it had read none of it and neither had
+the sub-agent, nor a step before it; it saves under
+`~/.local/share/assistd/relays-host-free/`, and every other relay under
+`relays/`. Both are read-only to the model's own commands: `write` refuses
+them and the sandbox mounts them read-only, so only the runner puts files
+there. A `cat` whose every file is written as an absolute path below
+`relays-host-free/`, with no `..`, is not a host read; every other command
+over those files still is, the text programs included.
+
 A sub-agent's commands run in a `Quarantine`, which starts from an empty world:
 a fresh `relay-*` directory whose `input/` shows the inputs it was handed,
 read-only and in place, a writable `home/` that is `$HOME` and the working
-directory, and `output/` for spilled output. Each input is opened once with
+directory, with `home/out/` for the files it hands back, and `output/` for
+spilled output. Each input is opened once with
 `O_PATH`, and an empty file or directory is made under its name in `input/` as
 its mount point. `cat` and `ls` resolve paths under `input/<name>`
 beneath that descriptor, and each sandboxed command gets a duplicate of it, inherited by
@@ -648,8 +675,8 @@ creates a fresh `Quarantine` under `~/.cache/assistd/relays` (emptied at daemon
 start), gives the sub-agent a registry holding `run` over the quarantine's
 commands and whatever its permissions add, and runs it inside `SlotStash::preserve_across`. A plan's steps run
 back to back inside one `preserve_across`, each in its own quarantine and
-handed only the previous step's rendered `RelayReport` beneath its task and
-its saved answer as an extra input. A report carries what its sub-agent
+handed only the previous step's rendered `RelayReport` beneath its task, and
+its saved answer and kept files as extra inputs. A report carries what its sub-agent
 read, so a step that follows one whose history read this machine starts as
 having read it too: a web step after a file step is allowed, and asks before
 each fetch.
@@ -992,8 +1019,9 @@ has read. Once a tool call has read this machine into a history, `web fetch`
 asks about every URL, approved host or not, with no "always allow", and `relay`
 asks before a plan with a web step starts, showing those steps' tasks: either
 could carry what was read. `Tool::reads_host` decides what counts: every tool
-and `run` command does except `web`, a `relay` of web steps only, `remember`,
-and the plan-mode tools. The record (`HostReads`) travels in the `TurnContext`. The
+and `run` command does except `web`, a `cat` of nothing but the saved files of
+relays that held none of this machine's data, a `relay` of web steps only,
+`remember`, and the plan-mode tools. The record (`HostReads`) travels in the `TurnContext`. The
 user's turns keep one between them. Each tool result is saved with whether its
 call read this machine (`messages.tool_read_host`), decided by the tools the
 call ran on, and when another branch becomes active the record is read back

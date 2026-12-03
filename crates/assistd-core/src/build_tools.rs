@@ -34,7 +34,7 @@ use assistd_utils::readiness::ReadinessCell;
 use assistd_wm::WindowManager;
 
 use crate::planner::{PlanModeTool, PlanningTools};
-use crate::relay::{RelayDeps, RelayPolicy, RelayTool};
+use crate::relay::{AnswerDirs, RelayDeps, RelayPolicy, RelayTool};
 use crate::scratch;
 
 /// Mode for the spill and scratch directories and any parents created for
@@ -122,12 +122,14 @@ pub struct BuiltTools {
     pub planning: PlanningTools,
 }
 
-/// The tool sandbox for `config` (config dir read-only, scratch and spill dirs shared), or
-/// why the model gets no tools. Creates the scratch dir; errors if it or the config dir
-/// cannot be set up, or a required `bwrap` is missing.
+/// The tool sandbox for `config` (config dir and the files relays saved in `answers`
+/// read-only, scratch and spill dirs shared), or why the model gets no tools. Creates the
+/// scratch dir; errors if it or the config dir cannot be set up, or a required `bwrap` is
+/// missing.
 pub fn probe_tool_sandbox(
     config: &Config,
     config_path: &Path,
+    answers: &AnswerDirs,
 ) -> Result<ToolSandbox, BuildToolsError> {
     let config_dir = canonical_config_dir(config_path)?;
     let scratch = scratch::prepare(&config.tools.scratch)?;
@@ -135,7 +137,12 @@ pub fn probe_tool_sandbox(
         sandbox_request(config.tools.bash.sandbox),
         config.tools.bash.bwrap_extra_args.clone(),
         Protected {
-            dirs: vec![config_dir],
+            dirs: vec![
+                config_dir,
+                answers.read_host.clone(),
+                answers.host_free.clone(),
+            ],
+            host_free: vec![answers.host_free.clone()],
             sockets: vec![assistd_ipc::socket_path()],
         },
         SharedDirs {
@@ -328,8 +335,8 @@ fn action_checks(
     ))
 }
 
-/// The `bash` and `write` policies: `config_dir` protected, and the
-/// sandbox's scratch directory writable.
+/// The `bash` and `write` policies: `config_dir` protected, `write` refusing every
+/// directory the sandbox protects, and the sandbox's scratch directory writable.
 fn file_policies(
     config: &Config,
     config_dir: &Path,
@@ -353,7 +360,7 @@ fn file_policies(
     let write_cfg = Arc::new(
         WritePolicyCfg::new(writable_paths)
             .ok_or(BuildToolsError::NoWritablePaths)?
-            .protecting(protected_dirs),
+            .protecting([protected_dirs, sandbox.protected.dirs.clone()].concat()),
     );
     Ok((bash_cfg, write_cfg))
 }

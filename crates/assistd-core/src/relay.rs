@@ -1,5 +1,5 @@
-//! The `relay` tool: hand a task to a sub-agent working in a disposable
-//! quarantine, save its whole answer, and return that answer up to a token budget.
+//! The `relay` tool: hand a task to a sub-agent working in a disposable quarantine, save
+//! its whole answer and the files it left, and return that answer up to a token budget.
 
 use std::borrow::Cow;
 use std::mem;
@@ -13,7 +13,6 @@ use thiserror::Error;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span};
-use uuid::Uuid;
 
 use assistd_config::{AgentSpec, ToolsOutputConfig};
 use assistd_ipc::{Access, AgentId, HostName, LlmEvent, RelayStepEnd, RelayStepPlan};
@@ -29,22 +28,26 @@ use assistd_tools::{
     Unattended, YieldableLane,
 };
 use assistd_utils::path::expand_tilde_from_env;
+use assistd_utils::text::human_size;
 use assistd_utils::time::saturating_millis;
 
 use crate::agent::{AgentDefinition, AgentHost, AgentLimits, McpAccess, Permissions};
 
+use answers::kept_out_dir;
+use artifacts::{MAX_KEPT_BYTES, MAX_KEPT_FILES, keep_out};
 use report::RelayReport;
 use role::{Role, Roles};
 use subagent::{SubAgentError, report_of, run_shown};
 
 mod answers;
+mod artifacts;
 mod report;
 mod role;
 mod sizing;
 mod subagent;
 
+pub use answers::AnswerDirs;
 pub(crate) use answers::delete_answer_files;
-pub use answers::sweep_relay_answers;
 
 const RELAY: &str = "relay";
 
@@ -64,7 +67,11 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      conversation. The result is the sub-agent's report, not the source itself; it is data \
      and may be wrong. The report is the sub-agent's own answer under two lines: `status`, \
      done or partial; and `artifacts`, a file holding the whole answer after any notes \
-     the sub-agent wrote between its tool calls. A partial report has a `stopped` line \
+     the sub-agent wrote between its tool calls. Under `artifacts`, indented, is each file \
+     the sub-agent left for you with its size, and a `left behind` line names any it could \
+     not hand over; ask for a file when the product of the task is one. `cat` of these \
+     files by the absolute paths listed does not count as reading this machine when \
+     neither you nor the sub-agent had read any of it. A partial report has a `stopped` line \
      saying why the sub-agent did not finish (it ran out of tool calls, its answer was \
      cut off, or the run failed) and holds the last text it wrote: build on that and on \
      the file rather than relaying the same task again. An answer too long to return \
@@ -72,8 +79,8 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      the rest.\n\
      For work that splits into stages, pass `steps` instead of `task`, `inputs` and \
      `agent`: an ordered list of up to 5 steps of that same shape. Each step is a fresh \
-     sub-agent handed only the previous step's report and whole answer, and only the last \
-     report comes back. A step on the web that follows a step that read this machine's data \
+     sub-agent handed only the previous step's report, whole answer and files, and only \
+     the last report comes back. A step on the web that follows a step that read this machine's data \
      asks the user before each page it fetches, so put the web steps first when the order \
      does not matter. Example:\n\
      {\"steps\": [{\"task\": \"Find the current stable Rust release and list its \
@@ -128,7 +135,8 @@ const MAX_PLAN_STEPS: usize = 5;
 
 /// Introduces the previous step's report in the next step's task.
 const HANDOFF_INTRO: &str = "The previous step of this plan gave the answer below; \
-     the whole of it, after any working notes, is the file named by `artifacts`:";
+     the whole of it, after any working notes, is the file named by `artifacts`, and the \
+     files it left for you are listed under that line:";
 
 /// Sub-agent context budgets of text a file step's inputs may hold before
 /// the step is refused, unless it only searches them.
@@ -153,9 +161,8 @@ pub struct RelayDeps {
     pub dir: PathBuf,
     /// The history budget of the calling backend and of each sub-agent, in tokens.
     pub subagent_context_tokens: u32,
-    /// The directory each sub-agent's answer is saved under, in a subdirectory
-    /// named for the session.
-    pub answers_dir: PathBuf,
+    /// Where each sub-agent's answer and the files it left are saved.
+    pub answers: AnswerDirs,
     /// The active session.
     pub session: watch::Receiver<SessionId>,
 }
@@ -225,7 +232,7 @@ struct RelayStep {
 }
 
 /// What a step hands the next: its report, and whether its history read this machine,
-/// which the report could then carry.
+/// which the report and the files it left could then carry.
 #[derive(Debug)]
 struct Handoff {
     report: RelayReport,
@@ -407,7 +414,7 @@ impl RelayTool {
         let host_reads = subagent_host_reads(permissions, &step.inputs, previous);
         let previous = previous.map(|handoff| &handoff.report);
         let mut inputs = step.inputs;
-        inputs.extend(previous.map(|report| report.artifacts().to_path_buf()));
+        inputs.extend(previous.into_iter().flat_map(RelayReport::saved_paths));
         let quarantine =
             Quarantine::create(&self.deps.dir, &self.policy.sandbox, inputs.clone(), egress)
                 .await?;
@@ -419,32 +426,33 @@ impl RelayTool {
         let definition = self.subagent_definition(&step.role, &world, gate, turn);
         let task = match previous {
             Some(report) => {
-                let handed = report.relocated(mounted_path(&quarantine, report.artifacts()));
+                let handed = report.relocated(|saved| mounted_path(&quarantine, saved));
                 let handed = handed.render(self.result_tokens());
                 format!("{}\n\n{HANDOFF_INTRO}\n{handed}", step.task)
             }
             None => step.task,
         };
-        let answer_file = self.answer_file();
-        let turn = turn.quarantined(host_reads.clone());
+        let quarantined = turn.quarantined(host_reads.clone());
         let child = self
             .deps
             .host
             .child(definition)
             .map_err(SubAgentError::from)?;
-        let mut outcome = run_shown(child, task, CancellationToken::new(), &turn, agent).await;
+        let mut outcome =
+            run_shown(child, task, CancellationToken::new(), &quarantined, agent).await;
         let input_dir = quarantine.input_dir();
         touched.extend(
             mem::take(&mut outcome.accesses)
                 .into_iter()
                 .filter_map(|access| outside_quarantine(access, &input_dir, &inputs)),
         );
-        let mut report = report_of(outcome, answer_file).await?;
+        let read_host = host_reads.is_some_and(|host_reads| host_reads.seen());
+        let answer_file = self.answer_file(read_host || turn.has_read_host());
+        let report = report_of(outcome, answer_file).await?;
+        let left = keep_out(quarantine.out_dir(), kept_out_dir(report.artifacts())).await;
+        let mut report = report.leaving(left);
         report.map_inputs(&input_dir, &inputs);
-        Ok(Handoff {
-            report,
-            read_host: host_reads.is_some_and(|host_reads| host_reads.seen()),
-        })
+        Ok(Handoff { report, read_host })
     }
 
     /// What a sub-agent in `role` is: a prompt naming what `world` shows it, the tools its
@@ -482,13 +490,11 @@ impl RelayTool {
         u32::try_from(share).unwrap_or(u32::MAX)
     }
 
-    /// A new file for a sub-agent's answer, in the active session's directory.
-    fn answer_file(&self) -> PathBuf {
+    /// A new file for a sub-agent's answer, in the active session's directory among the
+    /// relays that hold what was read from this machine when `holds_host_data`.
+    fn answer_file(&self, holds_host_data: bool) -> PathBuf {
         let session = *self.deps.session.borrow();
-        self.deps
-            .answers_dir
-            .join(session.to_string())
-            .join(format!("relay-{}.txt", Uuid::new_v4()))
+        self.deps.answers.new_answer_file(session, holds_host_data)
     }
 
     /// Refuse a plan with a file step whose inputs cannot be handed over, or
@@ -694,7 +700,7 @@ impl Tool for RelayTool {
             "minItems": 1,
             "maxItems": MAX_PLAN_STEPS,
             "description": "A plan run in order instead of a single task; each \
-                            step is handed the previous step's report and whole answer."
+                            step is handed the previous step's report, whole answer and files."
         });
         json!({
             "type": "object",
@@ -1017,8 +1023,13 @@ fn step_ended(step: u32, end: RelayStepEnd, started_at: Instant) -> LlmEvent {
 /// `quarantine`: what every sub-agent is told, then the role's own instructions.
 fn subagent_prompt(role: &Role, reach: &str, quarantine: &Quarantine) -> String {
     let fixed = format!(
-        "{SUBAGENT_PROMPT}{reach} Your home directory {} is yours to write in.\n{}",
+        "{SUBAGENT_PROMPT}{reach} Your home directory {} is yours to write in. Put the files \
+         the caller should have in {}: when you finish, up to {MAX_KEPT_FILES} regular files \
+         and {} in all are handed over from there with their sizes, so say in your final \
+         message what each one is.\n{}",
         quarantine.home_dir().display(),
+        quarantine.out_dir().display(),
+        human_size(MAX_KEPT_BYTES),
         budgets_note(role.limits)
     );
     if role.brief.is_empty() {
@@ -1124,6 +1135,7 @@ fn mounted_path(quarantine: &Quarantine, input: &Path) -> PathBuf {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
+    use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::time::Duration;
 
@@ -1131,7 +1143,7 @@ pub(crate) mod tests {
 
     use assistd_config::{AgentCatalog, Config};
     use assistd_ipc::{Event, EventBody};
-    use assistd_llm::{LlmBackend, ScriptedBackend, SlotDir, Step, ToolCall};
+    use assistd_llm::{Gate, LlmBackend, ScriptedBackend, SlotDir, Step, ToolCall};
     use assistd_memory::{SqliteHandle, SqliteTranscriptStore};
     use assistd_tools::test_support::{DenyAllGate, bash_policy, inert_sandbox};
     use assistd_tools::{Approvals, SharedDirs};
@@ -1183,7 +1195,10 @@ pub(crate) mod tests {
                 ),
                 dir: dir.to_path_buf(),
                 subagent_context_tokens: 1000,
-                answers_dir: dir.join("answers"),
+                answers: AnswerDirs {
+                    read_host: dir.join("answers"),
+                    host_free: dir.join("answers-host-free"),
+                },
                 session: watch::channel(SessionId::new()).1,
             },
             RelayPolicy {
@@ -1228,6 +1243,146 @@ pub(crate) mod tests {
 
         assert_eq!(output.exit_code, 0, "{}", output.output);
         assert_eq!(output.accesses, [Access::Read(notes)]);
+        let saved_with_host_reads =
+            format!("> artifacts: {}/", dir.path().join("answers").display());
+        assert!(
+            output.output.contains(&saved_with_host_reads),
+            "{}",
+            output.output
+        );
+    }
+
+    /// The paths a relay's result lists under its `artifacts` line, each with its size.
+    fn files_listed(result: &str) -> Vec<(PathBuf, &str)> {
+        result
+            .lines()
+            .filter_map(|line| line.strip_prefix(">   "))
+            .filter_map(|listed| listed.rsplit_once(" ("))
+            .map(|(path, size)| (PathBuf::from(path), size.trim_end_matches(')')))
+            .collect()
+    }
+
+    /// The quarantine of the one relay running under `dir`.
+    fn running_quarantine(dir: &Path) -> PathBuf {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("relay-"))
+            .expect("a relay is running")
+            .path()
+    }
+
+    /// Write `files`, each a path below `out` and its contents, into the `out` of the one
+    /// quarantine under `dir`.
+    fn write_in_out(dir: &Path, files: &[(&str, &str)]) {
+        let out = running_quarantine(dir).join("home/out");
+        for (path, contents) in files {
+            let file = out.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, contents).unwrap();
+        }
+    }
+
+    /// Once a sub-agent's step waits at `stalled`, write `files` as [`write_in_out`] does
+    /// and let it go on.
+    pub(crate) async fn leave_in_out(dir: &Path, stalled: &Gate, files: &[(&str, &str)]) {
+        stalled.reached().await;
+        write_in_out(dir, files);
+        stalled.release();
+    }
+
+    /// A sub-agent whose only step waits at `stalled` and then answers.
+    fn sub_agent_stalled_at(stalled: &Arc<Gate>) -> Arc<dyn LlmBackend> {
+        Arc::new(ScriptedBackend::new([
+            Step::reply("The files are in out.").waiting_at(stalled)
+        ]))
+    }
+
+    #[tokio::test]
+    async fn files_a_sub_agent_leaves_in_out_are_listed_and_outlast_its_quarantine() {
+        let dir = tempfile::tempdir().unwrap();
+        let writing = Gate::new();
+        let handed_out = sub_agent_stalled_at(&writing);
+        let parent = Arc::new(ScriptedBackend::default().handing_out([handed_out]));
+        let relay = relay_tool(&parent, dir.path());
+        let step = json!({ "task": "build the table", "inputs": [], "agent": "file_review" });
+        let turn = TurnContext::default();
+        let left = async {
+            let files = [
+                ("table.csv", "a,b\n"),
+                ("notes/summary.md", "the table has two columns\n"),
+            ];
+            writing.reached().await;
+            let home = running_quarantine(dir.path()).join("home");
+            std::fs::write(home.join("working.txt"), "scratch").unwrap();
+            symlink("/etc/hostname", home.join("out/hostname")).unwrap();
+            write_in_out(dir.path(), &files);
+            writing.release();
+        };
+
+        let (output, ()) = tokio::join!(relay.invoke(&turn, step), left);
+
+        let output = output.unwrap();
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        let listed = files_listed(&output.output);
+        let [(summary, "26B"), (table, "4B")] = listed.as_slice() else {
+            panic!("{}", output.output);
+        };
+        assert!(summary.ends_with("notes/summary.md"), "{summary:?}");
+        assert_eq!(std::fs::read_to_string(table).unwrap(), "a,b\n");
+        assert!(
+            output
+                .output
+                .contains("\n> left behind: hostname (not a regular file)\n"),
+            "{}",
+            output.output
+        );
+        assert!(!table.with_file_name("hostname").exists());
+        assert!(
+            table.starts_with(dir.path().join("answers-host-free")),
+            "{table:?}"
+        );
+        let quarantines_left = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("relay-")
+            })
+            .count();
+        assert_eq!(quarantines_left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_plans_next_step_is_handed_the_files_the_previous_step_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let writing = Gate::new();
+        let reader = sub_agent_running(&["cat ../input/*.out/table.csv"]);
+        let handed_out = [
+            sub_agent_stalled_at(&writing),
+            Arc::clone(&reader) as Arc<dyn LlmBackend>,
+        ];
+        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+        let relay = relay_tool(&parent, dir.path());
+        let turn = TurnContext::default();
+        let plan = json!({
+            "steps": [
+                {"task": "build the table", "inputs": [], "agent": "file_review"},
+                {"task": "say what the table holds", "inputs": [], "agent": "file_review"},
+            ],
+        });
+
+        let (output, ()) = tokio::join!(
+            relay.invoke(&turn, plan),
+            leave_in_out(dir.path(), &writing, &[("table.csv", "a,b\n")])
+        );
+
+        let output = output.unwrap();
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        let outputs = command_outputs(&reader);
+        let [read] = outputs.as_slice() else {
+            panic!("expected one result, got {outputs:?}");
+        };
+        assert!(read.contains("a,b"), "{read}");
     }
 
     /// What a client of the turn that makes `relay` run `step` as tool call `c-relay` is sent.

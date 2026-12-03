@@ -1,5 +1,6 @@
 //! `cat`: print text files or stdin, refusing binary files and asking before sensitive ones.
 
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use assistd_utils::binary::{SNIFF_LEN, sniff_binary};
@@ -60,6 +61,17 @@ impl Command for CatCommand {
          \n\
          For image files, use `see PATH` to attach them as a vision input.\n",
         )
+    }
+
+    /// Reading the piped input, or only files written as absolute paths below a
+    /// directory the sandbox keeps free of this machine's data, reads none of it.
+    fn reads_host(&self, args: &[Word]) -> bool {
+        let host_free = &self.policy.sandbox.protected.host_free;
+        parse_flags(args).map_or(true, |(_, files)| {
+            !files
+                .iter()
+                .all(|file| written_below(file.as_str(), host_free))
+        })
     }
 
     async fn run(&self, input: CommandInput) -> Result<CommandOutput, CommandError> {
@@ -165,6 +177,14 @@ fn parse_flags(argv: &[Word]) -> Result<(Flags, Vec<&Word>), String> {
     Ok((flags, files))
 }
 
+/// Whether `file` is, as written, an absolute path below one of `dirs` with no `..` to
+/// leave it by.
+fn written_below(file: &str, dirs: &[PathBuf]) -> bool {
+    let path = Path::new(file);
+    !path.components().any(|part| part == Component::ParentDir)
+        && dirs.iter().any(|dir| path.starts_with(dir))
+}
+
 fn describe(head: &[u8], size: u64, path: Option<&str>) -> Vec<u8> {
     let mime = infer::get(head).map_or_else(
         || {
@@ -216,6 +236,20 @@ mod tests {
         let path = dir.path().join(name);
         std::fs::write(&path, bytes).unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn only_an_absolute_path_that_stays_below_a_host_free_directory_is_written_below_it() {
+        let host_free = [PathBuf::from("/data/relays-host-free")];
+        let below = |file: &str| written_below(file, &host_free);
+
+        assert!(below("/data/relays-host-free/s/relay-1.txt"));
+        assert!(below("/data/relays-host-free/s/relay-1.out/*.csv"));
+        assert!(!below("/data/relays-host-free/../relays/s/relay-1.txt"));
+        assert!(!below("/data/relays-host-free-of-mine/notes.txt"));
+        assert!(!below("/data/relays/s/relay-1.txt"));
+        assert!(!below("relays-host-free/s/relay-1.txt"));
+        assert!(!below("~/relays-host-free/s/relay-1.txt"));
     }
 
     #[tokio::test]

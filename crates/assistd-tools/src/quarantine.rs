@@ -27,6 +27,8 @@ use crate::policy::{
 const INPUT_DIR: &str = "input";
 const HOME_DIR: &str = "home";
 const OUTPUT_DIR: &str = "output";
+/// Inside the home, so that every command that may write may write there.
+const OUT_DIR: &str = "out";
 
 /// Why a quarantine could not be set up.
 #[derive(Debug, thiserror::Error)]
@@ -58,8 +60,8 @@ pub struct Egress {
 }
 
 /// A relay's directory and the sandbox over it: its inputs read-only, a
-/// writable home, and a directory for spilled output, all at their host
-/// paths. Its commands have no network; with egress, its in-process `web`
+/// writable home holding an `out` directory for what the caller should be
+/// handed, and a directory for spilled output, all at their host paths. Its commands have no network; with egress, its in-process `web`
 /// does. Dropping it, on cancel or panic too, removes it all.
 #[derive(Debug)]
 pub struct Quarantine {
@@ -131,6 +133,11 @@ impl Quarantine {
         self.dir.path.join(HOME_DIR)
     }
 
+    /// Where the sub-agent leaves the files its caller should have, inside the home.
+    pub fn out_dir(&self) -> PathBuf {
+        self.dir.path.join(HOME_DIR).join(OUT_DIR)
+    }
+
     /// Where truncated output is spilled to, readable by every command.
     pub fn output_dir(&self) -> PathBuf {
         self.dir.path.join(OUTPUT_DIR)
@@ -193,7 +200,8 @@ struct RelayDir {
 
 impl RelayDir {
     /// A new directory under `parent` with empty input, home and output
-    /// subdirectories, and the root that confines paths to it.
+    /// subdirectories and an empty `out` in the home, and the root that confines
+    /// paths to it.
     fn create(parent: &Path) -> Result<(Self, ConfinedRoot), QuarantineError> {
         let create_error = |source| QuarantineError::Create {
             parent: parent.to_path_buf(),
@@ -210,6 +218,7 @@ impl RelayDir {
         for name in [INPUT_DIR, HOME_DIR, OUTPUT_DIR] {
             std::fs::create_dir(dir.path.join(name)).map_err(create_error)?;
         }
+        std::fs::create_dir(dir.path.join(HOME_DIR).join(OUT_DIR)).map_err(create_error)?;
         let root =
             ConfinedRoot::open(dir.path.clone(), dir.path.join(HOME_DIR)).map_err(create_error)?;
         Ok((dir, root))
