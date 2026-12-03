@@ -8,8 +8,8 @@ use tokio::sync::watch;
 use super::*;
 use crate::sqlite::{MessageChunker, SqliteTranscriptStore};
 use crate::{
-    BranchId, FileHash, MemoryId, MemoryStore, PersistedMessage, PersistedRole, SearchRanking,
-    SessionId, SessionScope, ToolOutcome, ToolTrace, TranscriptStore,
+    BranchId, BranchSummary, FileHash, MemoryId, MemoryStore, PersistedMessage, PersistedRole,
+    SearchRanking, Seq, SessionId, SessionScope, ToolOutcome, ToolTrace, TranscriptStore,
 };
 
 /// The stamp of a file no test has touched since it was indexed.
@@ -410,6 +410,41 @@ async fn nearest_chunks_can_exclude_or_keep_one_session() {
         .unwrap();
     let only_past_ids: Vec<ChunkId> = only_past.iter().map(|h| h.chunk_id).collect();
     assert_eq!(only_past_ids, [past_chunk]);
+}
+
+#[tokio::test]
+async fn a_search_outside_a_sessions_context_finds_what_its_summary_folded() {
+    let (handle, store, _temp) = fresh().await;
+    let past = Transcript::new(&handle).await;
+    let current = Transcript::new(&handle).await;
+    let past_chunk = past.embedded_chunk(&store, "past", &unit_vec(0.4)).await;
+    let folded = current
+        .embedded_chunk(&store, "early", &unit_vec(0.0))
+        .await;
+    current.embedded_chunk(&store, "late", &unit_vec(0.1)).await;
+    let outside_context = async || {
+        let scope = SessionScope::AllExceptInContext(current.session);
+        let hits = nearest_chunks(&store, unit_vec(0.0), 5, scope).await;
+        let hits = hits.unwrap();
+        hits.iter().map(|hit| hit.chunk_id).collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        outside_context().await,
+        [past_chunk],
+        "with no summary, every message of the session is in its context"
+    );
+
+    let summary = BranchSummary {
+        kept_from_seq: Seq(1),
+        steps_folded_through: None,
+        compacted_after_seq: Seq(1),
+        content: "early".into(),
+        duration_ms: 1,
+    };
+    let recorded = current.store.record_branch_summary(current.branch, summary);
+    recorded.await.unwrap();
+    assert_eq!(outside_context().await, [folded, past_chunk]);
 }
 
 #[tokio::test]
