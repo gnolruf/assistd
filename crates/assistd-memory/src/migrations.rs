@@ -202,6 +202,7 @@ CREATE TABLE task_runs (
 ) STRICT;
 CREATE INDEX idx_task_runs_task ON task_runs(task_id);
 CREATE INDEX idx_task_runs_queue_pos ON task_runs(queue_pos);
+CREATE INDEX idx_task_runs_state_queue_pos ON task_runs(state, queue_pos);
 
 -- Whether the task queue is paused; a missing row means it is not.
 CREATE TABLE task_queue (
