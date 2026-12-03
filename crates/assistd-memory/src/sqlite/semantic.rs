@@ -2,6 +2,8 @@
 //! memories, documents and accesses: one keyword index of them all in `index.db`, and
 //! one vector table for the texts of each kind in `vectors.db`.
 
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 use std::ffi::OsString;
 use std::fmt;
 use std::hash::Hash;
@@ -574,22 +576,20 @@ impl ChunkKind {
 /// The `capacity` best-scoring ids seen, at most one per group.
 struct TopK<Group, Id> {
     capacity: usize,
-    entries: Vec<Ranked<Group, Id>>,
+    entries: HashMap<Group, Scored<Id>>,
+    /// One rank per entry, the weakest on top. A group's better id leaves its rank
+    /// behind until that rank reaches the top; once full, the top rank is current.
+    eviction_order: BinaryHeap<EvictionRank<Group>>,
     /// The weakest kept similarity once full; `NEG_INFINITY` until then.
     floor: f32,
 }
 
-struct Ranked<Group, Id> {
-    group: Group,
-    id: Id,
-    similarity: f32,
-}
-
-impl<Group: PartialEq, Id> TopK<Group, Id> {
+impl<Group: Copy + Eq + Hash, Id> TopK<Group, Id> {
     fn new(capacity: usize) -> Self {
         Self {
             capacity,
-            entries: Vec::new(),
+            entries: HashMap::new(),
+            eviction_order: BinaryHeap::new(),
             floor: f32::NEG_INFINITY,
         }
     }
@@ -600,53 +600,101 @@ impl<Group: PartialEq, Id> TopK<Group, Id> {
         if similarity <= self.floor {
             return;
         }
-        let candidate = Ranked {
-            group,
-            id,
-            similarity,
-        };
-        let same_group = self.entries.iter().position(|e| e.group == candidate.group);
-        match same_group {
-            Some(index) if similarity <= self.entries[index].similarity => return,
-            Some(index) => self.entries[index] = candidate,
-            None if self.entries.len() < self.capacity => self.entries.push(candidate),
+        let candidate = Scored { id, similarity };
+        match self.entries.get_mut(&group) {
+            Some(best) if similarity <= best.similarity => return,
+            Some(best) => *best = candidate,
             None => {
-                let weakest = self.weakest_index();
-                self.entries[weakest] = candidate;
+                if self.entries.len() == self.capacity {
+                    self.evict_weakest();
+                }
+                self.entries.insert(group, candidate);
+                self.eviction_order.push(EvictionRank { group, similarity });
             }
         }
         self.refresh_floor();
     }
 
-    fn weakest_index(&self) -> usize {
-        self.entries
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| a.similarity.total_cmp(&b.similarity))
-            .map_or(0, |(index, _)| index)
+    fn evict_weakest(&mut self) {
+        if let Some(weakest) = self.eviction_order.pop() {
+            self.entries.remove(&weakest.group);
+        }
     }
 
     fn refresh_floor(&mut self) {
-        if self.entries.len() == self.capacity {
-            self.floor = self
-                .entries
-                .iter()
-                .map(|e| e.similarity)
-                .fold(f32::INFINITY, f32::min);
+        if self.entries.len() < self.capacity {
+            return;
+        }
+        while let Some(mut weakest) = self.eviction_order.peek_mut() {
+            let best = self.entries[&weakest.group].similarity;
+            if weakest.similarity.total_cmp(&best).is_eq() {
+                self.floor = best;
+                return;
+            }
+            weakest.similarity = best;
         }
     }
 
     /// The kept entries, best first.
     fn into_ranked(mut self) -> Vec<Ranked<Group, Id>> {
-        self.entries
-            .sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
-        self.entries
+        let mut ranked: Vec<_> = self
+            .eviction_order
+            .into_iter()
+            .filter_map(|EvictionRank { group, .. }| {
+                let Scored { id, similarity } = self.entries.remove(&group)?;
+                Some(Ranked {
+                    group,
+                    id,
+                    similarity,
+                })
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
+        ranked
     }
+}
+
+struct Scored<Id> {
+    id: Id,
+    similarity: f32,
+}
+
+/// A kept group under a similarity its best id has reached; the greatest rank is
+/// the weakest.
+struct EvictionRank<Group> {
+    group: Group,
+    similarity: f32,
+}
+
+impl<Group> Ord for EvictionRank<Group> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.similarity.total_cmp(&self.similarity)
+    }
+}
+
+impl<Group> PartialOrd for EvictionRank<Group> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<Group> PartialEq for EvictionRank<Group> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl<Group> Eq for EvictionRank<Group> {}
+
+struct Ranked<Group, Id> {
+    group: Group,
+    id: Id,
+    similarity: f32,
 }
 
 /// The `top_k` best `(group, id, vector)` rows of `sql` bound to `params`, their
 /// quantised vectors scored against `query`, one per group, best first.
-fn scan_top_k<Group: FromSql + Eq + Hash, Id: FromSql>(
+fn scan_top_k<Group: FromSql + Copy + Eq + Hash, Id: FromSql>(
     conn: &rusqlite::Connection,
     sql: &str,
     params: impl Params,
