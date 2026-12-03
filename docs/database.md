@@ -156,6 +156,7 @@ erDiagram
         int id PK
         int message_id FK
         int step "from 1, unique per message"
+        text description "a few words naming the work"
         text task
         text agent "the kind of sub-agent, as web_research"
         int outcome "0 answered, 1 failed, NULL never ran"
@@ -273,7 +274,8 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
 - **`agent_runs`**: the sub-agent runs behind a `relay` tool result,
   hung off that result's `messages` row so forks share them and undo
   deletes them with the message. Each planned run gets a row, one that
-  never started with a NULL `outcome`. A run's history is `messages`
+  never started with a NULL `outcome`, and each holds the few words the
+  call named the work with. A run's history is `messages`
   rows of its own, the ones whose `run_id` names it: the task as it
   was handed over as a user message, each step as an assistant message
   with its reasoning and tool calls, each result as a tool message

@@ -1,5 +1,6 @@
 //! Home-directory expansion, lexical cleaning and symlink resolution for user-supplied paths.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -29,6 +30,15 @@ pub fn expand_tilde_from_env(raw: &str) -> PathBuf {
         Some(home) => expand_tilde(raw, Path::new(&home)),
         None => PathBuf::from(raw),
     }
+}
+
+/// Whether `name` is one normal path component: not empty, `.` or `..`, and with no separator.
+pub fn is_plain_file_name(name: &OsStr) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(only)), None) if only == name
+    )
 }
 
 /// Collapse `.` and `..` components without touching disk. A leading

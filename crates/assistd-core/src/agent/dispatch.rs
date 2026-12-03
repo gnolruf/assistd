@@ -76,7 +76,7 @@ impl Agent {
         let dispatched = tokio::select! {
             biased;
             () = turn.cancel.cancelled() => None,
-            r = dispatch_tool_call(turn, call, self.host.tool_deadline) => Some(r),
+            r = self.as_caller(dispatch_tool_call(turn, call, self.host.tool_deadline)) => Some(r),
         };
         let (result, read_host) = dispatched.unwrap_or_else(|| {
             warn!(

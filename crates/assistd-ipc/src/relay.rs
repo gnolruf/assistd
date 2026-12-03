@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 /// One step of a relay's plan, as announced before any step runs.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelayStepPlan {
+    /// A few words naming the work, for a client to show.
+    pub description: String,
     pub task: String,
     /// The name of the kind of sub-agent the step runs, such as `web_research`.
     pub agent: String,

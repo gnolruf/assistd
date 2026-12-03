@@ -65,8 +65,9 @@ pub struct LlamaClient {
     /// child, and a failure coinciding with a supervisor restart becomes
     /// [`LlmError::ServerRestarting`] instead of a transport fault.
     health: Option<Arc<dyn LlmHealthProbe>>,
-    /// Changes only between requests, when the client moves to another slot.
-    slot: parking_lot::Mutex<SlotBinding>,
+    /// Changes only between requests, when the client moves to another slot. Shared with
+    /// the client's forks.
+    slot: Arc<parking_lot::Mutex<SlotBinding>>,
 }
 
 impl LlamaClient {
@@ -94,17 +95,17 @@ impl LlamaClient {
             timeouts: timeouts.clone(),
             history: Mutex::new(history),
             health,
-            slot: parking_lot::Mutex::new(SlotBinding::Unassigned),
+            slot: Arc::new(parking_lot::Mutex::new(SlotBinding::Unassigned)),
         })
     }
 
     /// Keep this, the main backend, on the shared slot in `stash`,
     /// switching the slot to it before each request.
     pub fn with_slot_stash(mut self, stash: Arc<SlotStash>) -> Self {
-        *self.slot.get_mut() = SlotBinding::Shared {
+        self.slot = Arc::new(parking_lot::Mutex::new(SlotBinding::Shared {
             stash,
             holder: SlotHolder::Main,
-        };
+        }));
         self
     }
 
@@ -796,7 +797,21 @@ impl LlmBackend for LlamaClient {
             timeouts: self.timeouts.clone(),
             history: Mutex::new(History::new(system_prompt)),
             health: self.health.clone(),
-            slot: parking_lot::Mutex::new(self.slot.lock().assign(slot)),
+            slot: Arc::new(parking_lot::Mutex::new(self.slot.lock().assign(slot))),
+        }))
+    }
+
+    async fn forked_backend(&self) -> LlmResult<Arc<dyn LlmBackend>> {
+        let history = self.history.lock().await.forked();
+        Ok(Arc::new(Self {
+            client: self.client.clone(),
+            base_url: self.base_url.clone(),
+            chat: self.chat.clone(),
+            model: self.model.clone(),
+            timeouts: self.timeouts.clone(),
+            history: Mutex::new(history),
+            health: self.health.clone(),
+            slot: Arc::clone(&self.slot),
         }))
     }
 

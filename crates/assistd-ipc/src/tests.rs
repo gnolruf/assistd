@@ -472,11 +472,12 @@ fn relay_and_sub_agent_event_cases() -> Vec<(Event, &'static str)> {
         (
             event(EventBody::RelayPlanned {
                 steps: vec![RelayStepPlan {
+                    description: "latest release".into(),
                     task: "find the release".into(),
                     agent: "web_research".into(),
                 }],
             }),
-            r#"{"id":"r","type":"relay_planned","steps":[{"task":"find the release","agent":"web_research"}]}"#,
+            r#"{"id":"r","type":"relay_planned","steps":[{"description":"latest release","task":"find the release","agent":"web_research"}]}"#,
         ),
         (
             event(EventBody::RelayStepStarted {

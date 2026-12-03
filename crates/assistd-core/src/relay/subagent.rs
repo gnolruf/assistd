@@ -16,7 +16,7 @@ use assistd_tools::policy::on_blocking_pool;
 
 use super::answers::create_saved_file;
 use super::report::{RelayReport, RelayStatus, Shortfall, saved_answer};
-use crate::agent::{Agent, AgentEnd, AgentOutcome};
+use crate::agent::{Agent, AgentEnd, AgentOutcome, AgentTask};
 
 const EVENT_BUFFER: usize = 32;
 
@@ -39,16 +39,18 @@ pub(super) enum SubAgentError {
 }
 
 /// Run `child` on `task` until it ends or `cancel` fires, and drop it. `turn`, the calling
-/// turn, answers the run's prompts and streams `task` and then the run's events as
+/// turn, answers the run's prompts and streams `task`'s text and then the run's events as
 /// sub-agent `agent`'s.
 pub(super) async fn run_shown(
     child: Agent,
-    task: String,
+    task: AgentTask,
     cancel: CancellationToken,
     turn: &TurnContext,
     agent: AgentId,
 ) -> AgentOutcome {
-    let handed = LlmEvent::Task { text: task.clone() };
+    let handed = LlmEvent::Task {
+        text: task.text.clone(),
+    };
     turn.emit_from(agent, handed).await;
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     let (outcome, ()) = tokio::join!(
@@ -125,7 +127,7 @@ mod tests {
     use std::time::Duration;
 
     use assistd_llm::{Gate, LlmBackend, ScriptedBackend, SlotAssignment, Step, ToolCall};
-    use assistd_tools::ToolRegistry;
+    use assistd_tools::{MountedInput, ToolRegistry};
 
     use super::*;
     use crate::agent::{AgentDefinition, AgentHost, AgentLimits};
@@ -176,7 +178,8 @@ mod tests {
         );
         let turn = TurnContext::default();
         let child = host.child(definition)?;
-        let outcome = run_shown(child, "task".into(), cancel, &turn, AgentId(1)).await;
+        let task = AgentTask::from("task".to_string());
+        let outcome = run_shown(child, task, cancel, &turn, AgentId(1)).await;
         report_of(outcome, answer_file).await
     }
 
@@ -277,7 +280,11 @@ mod tests {
             .await
             .unwrap();
 
-        report.map_inputs(Path::new("/q/input"), &[PathBuf::from("/home/me/proj")]);
+        let proj = MountedInput {
+            source: PathBuf::from("/home/me/proj"),
+            name: "proj".into(),
+        };
+        report.map_inputs(Path::new("/q/input"), &[proj]);
 
         let rendered = report.render(1_000);
         assert!(

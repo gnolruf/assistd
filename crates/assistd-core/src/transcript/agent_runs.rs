@@ -22,6 +22,7 @@ pub(crate) struct AgentRunsRecorder {
 }
 
 struct RunRecorder {
+    description: String,
     task: String,
     agent: String,
     progress: RunProgress,
@@ -100,6 +101,7 @@ impl AgentRunsRecorder {
 impl RunRecorder {
     fn pending(plan: &RelayStepPlan) -> Self {
         Self {
+            description: plan.description.clone(),
             task: plan.task.clone(),
             agent: plan.agent.clone(),
             progress: RunProgress::Pending,
@@ -183,6 +185,7 @@ impl RunRecorder {
             RunProgress::Ended { end, duration_ms } => Some((end, duration_ms)),
         };
         PersistedAgentRun {
+            description: self.description,
             task: self.task,
             agent: self.agent,
             record: ended.map(|(end, duration_ms)| AgentRunRecord {
@@ -222,6 +225,7 @@ mod tests {
         ["fetch the notes", "compare them", "summarise"]
             .into_iter()
             .map(|task| RelayStepPlan {
+                description: task.into(),
                 task: task.into(),
                 agent: "file_review".into(),
             })

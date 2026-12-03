@@ -279,6 +279,16 @@ impl History {
         }
     }
 
+    /// A copy for another agent to go on from: without a step at the end whose tool calls
+    /// have no results yet, and with no pending context or note.
+    pub fn forked(&self) -> Self {
+        let mut fork = self.clone();
+        fork.messages.pop_if(|last| !last.tool_calls().is_empty());
+        fork.pending_context = None;
+        fork.transient_note = None;
+        fork
+    }
+
     /// Stash the context block for the next user turn, replacing any
     /// pending one. It attaches when that turn is pushed and renders at
     /// the head of its text.

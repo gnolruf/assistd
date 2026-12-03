@@ -82,8 +82,8 @@ pub(super) fn insert_agent_runs(
             .prepare_cached(
                 "INSERT INTO agent_runs
                     (message_id, step, task, agent, outcome, failure, duration_ms, tokens,
-                     answer_file)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     answer_file, description)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  RETURNING id",
             )?
             .query_row(
@@ -97,6 +97,7 @@ pub(super) fn insert_agent_runs(
                     columns.duration_ms,
                     columns.tokens,
                     columns.answer_file,
+                    run.description,
                 ],
                 |r| r.get(0),
             )?;
@@ -157,7 +158,7 @@ pub(super) fn branch_agent_runs(
     let mut runs: HashMap<MessageId, Vec<PersistedAgentRun>> = HashMap::new();
     let mut select = tx.prepare_cached(&format!(
         "SELECT r.message_id, r.id, r.task, r.agent, r.outcome, r.failure, r.duration_ms,
-                r.tokens, r.answer_file
+                r.tokens, r.answer_file, r.description
          FROM {RUNS_ON_BRANCH}
          WHERE bm.branch_id = ?1
          ORDER BY r.message_id, r.step"
@@ -267,6 +268,7 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<(MessageId, i64, PersistedAgentRun
         })
         .transpose()?;
     let run = PersistedAgentRun {
+        description: row.get(9)?,
         task: row.get(2)?,
         agent: row.get(3)?,
         record,

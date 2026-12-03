@@ -458,6 +458,7 @@ async fn a_relay_turn_replays_its_sub_agent_as_streamed_and_undo_leaves_nothing_
         id: "c-relay".into(),
         name: "relay".into(),
         arguments: json!({
+            "description": "test",
             "task": "say what the notes ask for",
             "inputs": [notes],
             "agent": "file_review",

@@ -117,8 +117,9 @@ impl RelayRun {
     }
 }
 
-/// One plan step: its task, where it stands, and what its sub-agent did.
+/// One plan step: its description and task, where it stands, and what its sub-agent did.
 pub(crate) struct RelayStepTrace {
+    description: String,
     task: String,
     agent: String,
     /// Position in the plan, counted from 1, and the plan's length.
@@ -134,6 +135,7 @@ pub(crate) struct RelayStepTrace {
 impl RelayStepTrace {
     fn pending(planned: RelayStepPlan, step: usize, steps: usize) -> Self {
         Self {
+            description: planned.description,
             task: planned.task,
             agent: planned.agent,
             step,
@@ -194,7 +196,7 @@ impl RelayStepTrace {
             .count()
     }
 
-    /// `● file_review · step 2/3 · <task>`, on one row.
+    /// `● file_review · step 2/3 · <description>`, on one row.
     pub(crate) fn label(&self) -> String {
         let position = if self.steps > 1 {
             format!(" · step {}/{}", self.step, self.steps)
@@ -205,7 +207,10 @@ impl RelayStepTrace {
             "{} {}{position} · {}",
             self.icon(),
             self.agent,
-            ellipsize(&escape_controls_single_line(&self.task), TASK_PREVIEW_COLS)
+            ellipsize(
+                &escape_controls_single_line(&self.description),
+                TASK_PREVIEW_COLS
+            )
         )
     }
 
@@ -352,7 +357,12 @@ pub(super) fn render_relay_block(
     match run.steps.as_slice() {
         [only] => {
             let lead = format!("{} · ", only.agent);
-            let header = fitted_row(&lead, &only.task, "", block_cols(width, HEADER_BULLET));
+            let header = fitted_row(
+                &lead,
+                &only.description,
+                "",
+                block_cols(width, HEADER_BULLET),
+            );
             push_gutter_row(
                 out,
                 header_gutter,
@@ -419,7 +429,7 @@ fn push_plan_steps(
         } else {
             String::new()
         };
-        let row = fitted_row(&lead, &step.task, &tail, block_cols(width, branch));
+        let row = fitted_row(&lead, &step.description, &tail, block_cols(width, branch));
         let gutter = Gutter {
             first: branch,
             rest: stem,

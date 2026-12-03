@@ -463,7 +463,11 @@ one over an empty history that the main backend's `isolated_backend` opens on
 the same server and model. A sub-agent is such a child, built by the `relay`
 tool and run by the same loop, with its own event sink; its definition holds
 no `relay` tool, which is all that keeps sub-agents from starting their own.
-Its history budget is the main backend's
+A fork is the third kind: `Agent::fork_of_caller` builds a child of the agent
+whose tool call is in flight, which the dispatch of every call records in a
+task-local, over the copy of that agent's history its backend's
+`forked_backend` makes.
+A sub-agent's history budget is the main backend's
 `chat.max_history_tokens`, and it compacts the same way: the summary is
 written inside the sub-agent's own history, which keeps its task, and
 never leaves it. The summary request continues the history with its
@@ -630,8 +634,8 @@ other non-public addresses, both as literals and after DNS resolution, so a
 relay cannot reach llama-server, SearXNG or the LAN. Its `web search` goes
 through the daemon's SearXNG client, which only ever sees the query.
 
-The model starts a sub-agent with the `relay` tool (`task`, `inputs`,
-`agent`, or `steps`: a plan of up to five such steps), registered in
+The model starts a sub-agent with the `relay` tool (`description`, `task`,
+`inputs`, `agent`, or `steps`: a plan of up to five such steps), registered in
 `assistd-core` beside `run` whenever tools are. `agent` names a `Role`, built
 from an `AgentSpec` of `assistd-config`: its name, when the model should pick
 it, its own instructions, which follow the part of its system prompt the
@@ -662,8 +666,16 @@ database carry a step's role by name. A step naming inputs for a role without
 `files`, or sites for one without `web`, is refused as invalid arguments
 before a quarantine or backend exists. Every file step's inputs are
 checked before the first step starts: a missing input, one that is neither a
-file nor a directory, or two sharing a file name refuse the whole plan, so a
-mistake in a late step costs no earlier step's work. A file step is also
+file nor a directory, or two given one `as` refuse the whole plan, so a
+mistake in a late step costs no earlier step's work. Each input is a
+`MountedInput`, a path and the name it is shown under: its `as`, else its
+file name, prefixed with its directory's name when another input has the same
+one, and the sub-agent's prompt lists each name with the path it came from. A
+step's `attachments` are loaded as its sub-agent's run starts, a path through
+the capped image loader and `user:N` from the images the `TurnContext` holds
+of the user's turn, and go with the task as the first message; a call that
+carries any is refused while the `VisionGate` says the model sees none. A
+sub-agent sent an image starts as having read this machine. A file step is also
 refused, before anything starts, when its inputs hold more than twice a
 sub-agent's context budget of text, estimated from file sizes at four bytes a
 token. Counting stops at that limit, so even a tree with a build directory is
@@ -687,7 +699,26 @@ web step and the calling turn's history has read this machine; commands inside i
 the same `ConfirmationGate` as the main agent's, with the prompt marked
 `ConfirmSource::Relay` and the step's task so the user can tell who is asking.
 Cancelling the turn drops the call, which drops the run and removes the
-quarantine. A tool whose `bounded_by_tool_deadline` is `false` is exempt from
+quarantine.
+
+A call whose `agent` is `fork` starts no quarantine. The fork's history is
+the caller's, less the unanswered step that holds the `relay` call, and its
+first message is the brief under a note saying what a fork is. Its backend
+shares the caller's slot binding, so it claims the slot as the same holder
+and moves with the caller when a task run regains a lane, and its request
+has the caller's prompt as its prefix: the server continues from the cached
+state without a `preserve_across`. The chat template renders the tool list
+at the head of the prompt, so a fork is sent the caller's list unchanged;
+`ToolRegistry::withholding` swaps `relay` and the plan-mode tools for
+stand-ins with the same schema that refuse the call. It runs in the caller's
+own `TurnContext`: the same router and gate answer its prompts, its reads are
+recorded in the caller's `HostReads`, and in a task run each of its model
+steps gives way on the run's lane as the run's own do, where a quarantined
+relay is cancelled and rerun. The result is rendered as any report is, with
+no files, and the call always counts as a host read. Its run is announced and
+stored like a one-step plan whose agent is `fork`.
+
+A tool whose `bounded_by_tool_deadline` is `false` is exempt from
 `timeouts.tool_call_secs`; `relay` is the only one, since its run is bounded by
 the sub-agent's step budget, each of its tool calls by that same deadline, and
 each step by the first-token and stream-inactivity timeouts and the

@@ -3,7 +3,7 @@
 //! Its only way to the network, if any, is its in-process `web` command.
 
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::{File, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
@@ -14,6 +14,7 @@ use rustix::fs::{FileType, Mode, OFlags};
 use tracing::warn;
 
 use assistd_search::SearxngClient;
+use assistd_utils::path::is_plain_file_name;
 
 use crate::command::CommandRegistry;
 use crate::commands::{
@@ -39,8 +40,8 @@ pub enum QuarantineError {
         #[source]
         source: io::Error,
     },
-    #[error("input {} has no file name to mount it under", .0.display())]
-    UnnamedInput(PathBuf),
+    #[error("input {} cannot be shown as {name:?}, which is not a plain file name", path.display())]
+    InputName { path: PathBuf, name: OsString },
     #[error("more than one input is named {0:?}")]
     DuplicateInput(OsString),
     #[error("cannot hand over input {}: {source}", path.display())]
@@ -49,6 +50,14 @@ pub enum QuarantineError {
         #[source]
         source: io::Error,
     },
+}
+
+/// A file or directory of the host a quarantine shows read-only as `name` in its input
+/// directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountedInput {
+    pub source: PathBuf,
+    pub name: OsString,
 }
 
 /// How a quarantine's `web` reaches the web: asking `hosts` about each host,
@@ -72,12 +81,12 @@ pub struct Quarantine {
 
 impl Quarantine {
     /// A new quarantine under `parent` wrapped as `sandbox` wraps, showing each of `inputs`
-    /// read-only in [`Quarantine::input_dir`] under its file name, and with `egress` a `web`
+    /// read-only in [`Quarantine::input_dir`] under its name, and with `egress` a `web`
     /// command.
     pub async fn create(
         parent: &Path,
         sandbox: &SandboxInfo,
-        inputs: Vec<PathBuf>,
+        inputs: Vec<MountedInput>,
         egress: Option<Egress>,
     ) -> Result<Self, QuarantineError> {
         let parent = parent.to_path_buf();
@@ -101,23 +110,21 @@ impl Quarantine {
         })
     }
 
-    /// Refuse `inputs` [`Quarantine::create`] could not mount: one with no file name, two
-    /// sharing one, or one missing or neither a regular file nor a directory. Touches the
-    /// filesystem, so call it on the blocking pool.
-    pub fn check_inputs(inputs: &[PathBuf]) -> Result<(), QuarantineError> {
-        input_names(inputs)?;
+    /// Refuse `inputs` [`Quarantine::create`] could not mount: one whose name is not a
+    /// plain file name, two sharing a name, or one missing or neither a regular file nor a
+    /// directory. Touches the filesystem, so call it on the blocking pool.
+    pub fn check_inputs(inputs: &[MountedInput]) -> Result<(), QuarantineError> {
+        check_input_names(inputs)?;
         inputs.iter().try_for_each(|input| {
-            let meta = std::fs::metadata(input).map_err(|source| QuarantineError::Input {
-                path: input.clone(),
+            let unusable = |source| QuarantineError::Input {
+                path: input.source.clone(),
                 source,
-            })?;
+            };
+            let meta = std::fs::metadata(&input.source).map_err(unusable)?;
             if meta.is_file() || meta.is_dir() {
                 Ok(())
             } else {
-                Err(QuarantineError::Input {
-                    path: input.clone(),
-                    source: not_a_file_or_dir(),
-                })
+                Err(unusable(not_a_file_or_dir()))
             }
         })
     }
@@ -253,21 +260,20 @@ fn make_dirs_writable(dir: &Path) {
     }
 }
 
-/// Mount every input under its file name in `input_dir`, both for `root`'s
-/// readers and, through the returned binds, for the sandbox.
+/// Mount every input under its name in `input_dir`, both for `root`'s readers and,
+/// through the returned binds, for the sandbox.
 fn mount_inputs(
     root: &mut ConfinedRoot,
     input_dir: &Path,
-    inputs: &[PathBuf],
+    inputs: &[MountedInput],
 ) -> Result<Vec<InputBind>, QuarantineError> {
-    let names = input_names(inputs)?;
+    check_input_names(inputs)?;
     inputs
         .iter()
-        .zip(names)
-        .map(|(input, name)| {
-            mount_input(root, input, input_dir.join(name)).map_err(|source| {
+        .map(|input| {
+            mount_input(root, &input.source, input_dir.join(&input.name)).map_err(|source| {
                 QuarantineError::Input {
-                    path: input.clone(),
+                    path: input.source.clone(),
                     source,
                 }
             })
@@ -275,21 +281,21 @@ fn mount_inputs(
         .collect()
 }
 
-/// Each input's file name, refusing one with none or two sharing one.
-fn input_names(inputs: &[PathBuf]) -> Result<Vec<&OsStr>, QuarantineError> {
+/// Refuse a name that is not one normal path component, and two inputs sharing a name.
+fn check_input_names(inputs: &[MountedInput]) -> Result<(), QuarantineError> {
     let mut seen = HashSet::new();
-    inputs
-        .iter()
-        .map(|input| {
-            let name = input
-                .file_name()
-                .ok_or_else(|| QuarantineError::UnnamedInput(input.clone()))?;
-            if !seen.insert(name) {
-                return Err(QuarantineError::DuplicateInput(name.to_os_string()));
-            }
-            Ok(name)
-        })
-        .collect()
+    inputs.iter().try_for_each(|input| {
+        if !is_plain_file_name(&input.name) {
+            return Err(QuarantineError::InputName {
+                path: input.source.clone(),
+                name: input.name.clone(),
+            });
+        }
+        if !seen.insert(&input.name) {
+            return Err(QuarantineError::DuplicateInput(input.name.clone()));
+        }
+        Ok(())
+    })
 }
 
 /// Open the regular file or directory at `source`, through a symlink if it is

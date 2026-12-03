@@ -7,6 +7,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use assistd_llm::LlmError;
+use assistd_tools::MountedInput;
 use assistd_utils::text::{human_size, is_format, is_line_separator, neutralise_template_tokens};
 
 use super::artifacts::OutFiles;
@@ -137,9 +138,9 @@ impl RelayReport {
         }
     }
 
-    /// Point every path under `input_dir` in the answer back at the input mounted
-    /// there: each of `inputs` is mounted under its file name.
-    pub(super) fn map_inputs(&mut self, input_dir: &Path, inputs: &[PathBuf]) {
+    /// Point every path under `input_dir` in the answer back at the input shown there
+    /// under that name.
+    pub(super) fn map_inputs(&mut self, input_dir: &Path, inputs: &[MountedInput]) {
         if let Some(input_dir) = input_dir.to_str() {
             let mounted_under = format!("{input_dir}/");
             self.answer = with_original_inputs(&self.answer, &mounted_under, inputs);
@@ -208,8 +209,8 @@ fn head_within(text: &str, max_bytes: usize) -> &str {
         .map_or(within, |line_end| &within[..line_end])
 }
 
-/// `text` with each `mounted_under<name>` replaced by the input mounted under `name`.
-fn with_original_inputs(text: &str, mounted_under: &str, inputs: &[PathBuf]) -> String {
+/// `text` with each `mounted_under<name>` replaced by the input shown as `name`.
+fn with_original_inputs(text: &str, mounted_under: &str, inputs: &[MountedInput]) -> String {
     let mut mapped = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(mounted_under) {
@@ -230,15 +231,15 @@ fn with_original_inputs(text: &str, mounted_under: &str, inputs: &[PathBuf]) -> 
     mapped
 }
 
-/// The input whose file name `below` starts with, and that name's length: the longest
+/// The input whose name `below` starts with, and that name's length: the longest
 /// such name, and only where the name ends there.
-fn mounted_input<'a>(below: &str, inputs: &'a [PathBuf]) -> Option<(&'a Path, usize)> {
+fn mounted_input<'a>(below: &str, inputs: &'a [MountedInput]) -> Option<(&'a Path, usize)> {
     inputs
         .iter()
         .filter_map(|input| {
-            let name = input.file_name()?.to_str()?;
+            let name = input.name.to_str()?;
             let after = below.strip_prefix(name)?;
-            ends_file_name(after).then_some((input.as_path(), name.len()))
+            ends_file_name(after).then_some((input.source.as_path(), name.len()))
         })
         .max_by_key(|(_, name_len)| *name_len)
 }

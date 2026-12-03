@@ -189,6 +189,7 @@ pub struct ScriptedBackend {
     oneshot_answer: Option<String>,
     schema_answer: Option<String>,
     isolated: Mutex<VecDeque<Arc<dyn LlmBackend>>>,
+    forks: Mutex<VecDeque<Arc<ScriptedBackend>>>,
     journal: Option<(String, StepJournal)>,
     seen: Mutex<Seen>,
 }
@@ -224,6 +225,14 @@ impl ScriptedBackend {
     /// out, asking for one fails.
     pub fn handing_out(self, backends: impl IntoIterator<Item = Arc<dyn LlmBackend>>) -> Self {
         self.isolated.lock().extend(backends);
+        self
+    }
+
+    /// Hand out `backends`, in order, as this backend's forks, each starting from the user
+    /// messages and tool results this backend has seen by then; once they run out, asking
+    /// for one fails.
+    pub fn forking_into(self, backends: impl IntoIterator<Item = Arc<ScriptedBackend>>) -> Self {
+        self.forks.lock().extend(backends);
         self
     }
 
@@ -321,5 +330,20 @@ impl LlmBackend for ScriptedBackend {
             .lock()
             .pop_front()
             .ok_or_else(|| LlmError::Unavailable("no scripted isolated backend left".into()))
+    }
+
+    async fn forked_backend(&self) -> LlmResult<Arc<dyn LlmBackend>> {
+        let fork = self
+            .forks
+            .lock()
+            .pop_front()
+            .ok_or_else(|| LlmError::Unavailable("no scripted fork left".into()))?;
+        {
+            let seen = self.seen.lock();
+            let mut inherited = fork.seen.lock();
+            inherited.users.clone_from(&seen.users);
+            inherited.tool_results.clone_from(&seen.tool_results);
+        }
+        Ok(fork)
     }
 }

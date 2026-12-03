@@ -1451,6 +1451,62 @@ async fn isolated_backend_never_reaches_the_main_history() {
 }
 
 #[tokio::test]
+async fn forked_backend_goes_on_from_the_history_before_the_unanswered_step_and_never_reaches_it() {
+    let script = Script::new();
+    script
+        .push_stream(StreamResponse::RawFrames(tool_call_frames(
+            "call-1",
+            "relay",
+            &[r#"{"agent":"fork"}"#],
+        )))
+        .await;
+    for reply in ["fork answer", "main answer"] {
+        script
+            .push_stream(StreamResponse::Deltas(vec![reply.into()]))
+            .await;
+    }
+    let (port, _server) = spawn_fake(script.clone()).await;
+    let main = build_client(&client_spec(port));
+    main.push_user("main question".into(), Vec::new())
+        .await
+        .unwrap();
+    let (tx, _rx) = mpsc::channel(32);
+    let outcome = main.step(Vec::new(), tx).await.unwrap();
+    assert!(matches!(outcome, StepOutcome::ToolCalls(_)), "{outcome:?}");
+
+    let fork = main.forked_backend().await.unwrap();
+    ask(fork.as_ref(), "the brief").await;
+    drop(fork);
+    main.push_tool_results(vec![ToolResultPayload {
+        call_id: "call-1".into(),
+        name: "relay".into(),
+        content: "report".into(),
+        attachments: Vec::new(),
+    }])
+    .await
+    .unwrap();
+    let (tx, _rx) = mpsc::channel(32);
+    main.step(Vec::new(), tx).await.unwrap();
+
+    let captured = script.captured().await;
+    assert_eq!(
+        captured[1].body["messages"],
+        json!([
+            {"role": "system", "content": "test system prompt"},
+            {"role": "user", "content": "main question"},
+            {"role": "user", "content": "the brief"},
+        ])
+    );
+    let after: Vec<&str> = captured[2].body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(after, ["system", "user", "assistant", "tool"]);
+}
+
+#[tokio::test]
 async fn schema_completion_constrains_the_reply_and_leaves_the_history_alone() {
     let script = Script::new();
     for reply in ["free answer", r#"{"found":true}"#, "next"] {

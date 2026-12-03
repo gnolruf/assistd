@@ -11,16 +11,16 @@ use tracing::{Instrument, info, info_span, warn};
 
 use assistd_config::Config;
 use assistd_ipc::{ConfirmSource, EventBody, TaskEvent, TaskId, TaskRunId, TaskTrigger};
-use assistd_llm::{LlmError, LlmEvent, SlotHolder, TurnBackend};
+use assistd_llm::{LlmError, LlmEvent, SlotHolder};
 use assistd_memory::{
     MemoryError, PersistedMessage, Result as MemoryResult, SessionId, TaskRecord, TaskRunEnd,
 };
-use assistd_tools::{ConfirmRouter, HostReads, TurnContext};
+use assistd_tools::{ConfirmRouter, HostReads, TurnContext, YieldableLane};
 
 use super::announce::TaskReply;
 use super::confirms::TaskRunParking;
 use super::event_triggers::Occurrence;
-use super::run_lane::{LaneHold, RunLane, YieldingBackend};
+use super::run_lane::{LaneHold, RunLane};
 use super::runner::RegisteredRun;
 use super::{FailedStep, TaskError, TaskService};
 use crate::admission::lanes::LaneLease;
@@ -346,11 +346,7 @@ impl TaskService {
         llm_tx: mpsc::Sender<LlmEvent>,
         cancel: CancellationToken,
     ) -> AbortOnDropHandle<Result<(), LlmError>> {
-        let yielding = Arc::new(YieldingBackend {
-            inner: Arc::clone(agent.history()) as Arc<dyn TurnBackend>,
-            lane: Arc::clone(&lane),
-        });
-        let agent = agent.driven_through(yielding);
+        let agent = agent.yielding_on(Arc::clone(&lane) as Arc<dyn YieldableLane>);
         let source = ConfirmSource::Task {
             task: turn.task.id,
             run: turn.run,

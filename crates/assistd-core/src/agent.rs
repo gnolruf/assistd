@@ -9,9 +9,11 @@ use assistd_llm::{LlmBackend, LlmHealthProbe, LlmResult, TurnBackend};
 
 mod definition;
 mod dispatch;
+mod fork;
 mod outcome;
 mod recovery;
 mod run;
+mod yielding;
 
 pub use definition::{AgentDefinition, AgentLimits, McpAccess, Permissions};
 pub use outcome::{AgentEnd, AgentOutcome, Written};

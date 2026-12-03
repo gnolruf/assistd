@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use tokio::sync::{mpsc, watch};
 use tracing::warn;
 
-use assistd_ipc::{AgentId, LlmEvent, TaskId};
+use assistd_ipc::{AgentId, Attachment, LlmEvent, TaskId};
 
 use crate::ToolRegistry;
 use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest};
@@ -77,6 +77,8 @@ pub struct TurnContext {
     /// `None` in a quarantine that holds nothing of this machine's, whose reads are not
     /// recorded.
     host_reads: Option<HostReads>,
+    /// The images the user sent with the turn, in the order sent.
+    user_images: Arc<[Attachment]>,
 }
 
 impl Default for TurnContext {
@@ -88,6 +90,7 @@ impl Default for TurnContext {
             call: None,
             lane: None,
             host_reads: Some(HostReads::default()),
+            user_images: Arc::default(),
         }
     }
 }
@@ -111,6 +114,12 @@ impl TurnContext {
     /// turn over the same history shares.
     pub fn reading_into(mut self, host_reads: HostReads) -> Self {
         self.host_reads = Some(host_reads);
+        self
+    }
+
+    /// A turn the user sent `images` with.
+    pub fn with_user_images(mut self, images: &[Attachment]) -> Self {
+        self.user_images = images.into();
         self
     }
 
@@ -189,6 +198,11 @@ impl TurnContext {
     /// Whether a tool call has read this machine into the turn's history.
     pub fn has_read_host(&self) -> bool {
         self.host_reads.as_ref().is_some_and(HostReads::seen)
+    }
+
+    /// The images the user sent with the turn, in the order sent.
+    pub fn user_images(&self) -> &[Attachment] {
+        &self.user_images
     }
 
     /// Who answers the turn's prompts; `None` when nobody can.

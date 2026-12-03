@@ -240,6 +240,7 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
             docs: stored_text.docs_command(),
             stored_search: stored_text.search_command(),
             output: config.tools.output.clone(),
+            vision: Arc::clone(&vision_gate),
         },
         agents,
     );

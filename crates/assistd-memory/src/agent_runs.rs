@@ -10,6 +10,8 @@ use crate::{BranchSummary, PersistedMessage};
 /// One sub-agent run a tool call planned, in plan order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedAgentRun {
+    /// A few words naming the work.
+    pub description: String,
     pub task: String,
     /// The name of the kind of sub-agent the run is of; never empty.
     pub agent: String,
