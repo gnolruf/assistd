@@ -59,10 +59,9 @@ pub struct Egress {
     pub search: Option<SearxngClient>,
 }
 
-/// A relay's directory and the sandbox over it: its inputs read-only, a
-/// writable home holding an `out` directory for what the caller should be
-/// handed, and a directory for spilled output, all at their host paths. Its commands have no network; with egress, its in-process `web`
-/// does. Dropping it, on cancel or panic too, removes it all.
+/// A relay's directory and the sandbox over it: its inputs read-only, a writable home with
+/// an `out` for what the caller is handed, and a spill directory, all at their host paths.
+/// Only its in-process `web` has network, with egress. Dropping it removes it all.
 #[derive(Debug)]
 pub struct Quarantine {
     egress: Option<RelayEgress>,
@@ -135,7 +134,7 @@ impl Quarantine {
 
     /// Where the sub-agent leaves the files its caller should have, inside the home.
     pub fn out_dir(&self) -> PathBuf {
-        self.dir.path.join(HOME_DIR).join(OUT_DIR)
+        self.home_dir().join(OUT_DIR)
     }
 
     /// Where truncated output is spilled to, readable by every command.

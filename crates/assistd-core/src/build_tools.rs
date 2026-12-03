@@ -122,10 +122,9 @@ pub struct BuiltTools {
     pub planning: PlanningTools,
 }
 
-/// The tool sandbox for `config` (config dir and the files relays saved in `answers`
-/// read-only, scratch and spill dirs shared), or why the model gets no tools. Creates the
-/// scratch dir; errors if it or the config dir cannot be set up, or a required `bwrap` is
-/// missing.
+/// The tool sandbox for `config` (config dir and `answers` read-only, scratch and spill
+/// dirs shared), or why the model gets no tools. Creates the scratch dir; errors if it or
+/// the config dir cannot be set up, or a required `bwrap` is missing.
 pub fn probe_tool_sandbox(
     config: &Config,
     config_path: &Path,

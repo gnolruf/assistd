@@ -4,7 +4,9 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use tracing::{info, warn};
@@ -18,6 +20,9 @@ const ANSWER_EXTENSION: &str = "txt";
 /// The extension of the directory beside an answer file that holds the files kept of
 /// the same run's `out`.
 const KEPT_OUT_EXTENSION: &str = "out";
+
+const SAVED_DIR_MODE: u32 = 0o700;
+const SAVED_FILE_MODE: u32 = 0o600;
 
 /// The two directories relays save into, each in a subdirectory per session.
 #[derive(Debug, Clone)]
@@ -52,6 +57,21 @@ impl AnswerDirs {
 /// Where the files kept of a run's `out` are, given where its answer was saved.
 pub(super) fn kept_out_dir(answer_file: &Path) -> PathBuf {
     answer_file.with_extension(KEPT_OUT_EXTENSION)
+}
+
+/// Create the new owner-only file `path` for writing, and its directories.
+pub(super) fn create_saved_file(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(SAVED_DIR_MODE)
+            .create(dir)?;
+    }
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(SAVED_FILE_MODE)
+        .open(path)
 }
 
 fn sweep_relay_answers(answers_dir: &Path, kept: &HashSet<PathBuf>) {

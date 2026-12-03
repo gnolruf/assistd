@@ -422,17 +422,16 @@ fn prepare_relay_dir() -> Result<PathBuf> {
             relay_dir.display()
         );
     }
+    create_relay_dir(&relay_dir)?;
+    Ok(relay_dir)
+}
+
+fn create_relay_dir(dir: &Path) -> Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(RELAY_DIR_MODE)
-        .create(&relay_dir)
-        .with_context(|| {
-            format!(
-                "failed to create the relay directory {}",
-                relay_dir.display()
-            )
-        })?;
-    Ok(relay_dir)
+        .create(dir)
+        .with_context(|| format!("failed to create the relay directory {}", dir.display()))
 }
 
 /// `relays` and `relays-host-free` under `$XDG_DATA_HOME/assistd`, owner-only, the
@@ -442,11 +441,7 @@ fn prepare_relay_answer_dirs(kept: Option<HashSet<PathBuf>>) -> Result<AnswerDir
     let data_dir = dirs::data_dir().context("no user data directory for relay answers")?;
     let answers_dir = |name: &str| -> Result<PathBuf> {
         let dir = data_dir.join("assistd").join(name);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(RELAY_DIR_MODE)
-            .create(&dir)
-            .with_context(|| format!("failed to create the relay directory {}", dir.display()))?;
+        create_relay_dir(&dir)?;
         Ok(dir)
     };
     let host_free = answers_dir("relays-host-free")?;

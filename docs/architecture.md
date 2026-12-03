@@ -532,7 +532,8 @@ data. Its lines are not quoted, so the file reads and greps as text. The
 last message is also the relay's result: the run generates nothing
 further. It comes back as a `RelayReport`, the restricted return channel:
 sanitised the same way and every line quoted with `> `, under a `status` line
-and an `artifacts` line naming the saved file. `status` is the harness's own reading of the run:
+and an `artifacts` line naming the saved file. `status` is the harness's own
+reading of the run:
 `done` when it answered, and `partial`, with a `stopped` line saying why,
 when it reported less than a finished answer. That is a run whose tools were
 withdrawn first (a repeated call or the step ceiling), one whose last step
@@ -676,8 +677,8 @@ start), gives the sub-agent a registry holding `run` over the quarantine's
 commands and whatever its permissions add, and runs it inside `SlotStash::preserve_across`. A plan's steps run
 back to back inside one `preserve_across`, each in its own quarantine and
 handed only the previous step's rendered `RelayReport` beneath its task, and
-its saved answer and kept files as extra inputs. A report carries what its sub-agent
-read, so a step that follows one whose history read this machine starts as
+its saved answer and kept files as extra inputs. A report carries what its
+sub-agent read, so a step that follows one whose history read this machine starts as
 having read it too: a web step after a file step is allowed, and asks before
 each fetch.
 The tool result is the last step's rendered `RelayReport`; a failed step ends
@@ -1021,7 +1022,8 @@ asks before a plan with a web step starts, showing those steps' tasks: either
 could carry what was read. `Tool::reads_host` decides what counts: every tool
 and `run` command does except `web`, a `cat` of nothing but the saved files of
 relays that held none of this machine's data, a `relay` of web steps only,
-`remember`, and the plan-mode tools. The record (`HostReads`) travels in the `TurnContext`. The
+`remember`, and the plan-mode tools. The record (`HostReads`) travels in the
+`TurnContext`. The
 user's turns keep one between them. Each tool result is saved with whether its
 call read this machine (`messages.tool_read_host`), decided by the tools the
 call ran on, and when another branch becomes active the record is read back

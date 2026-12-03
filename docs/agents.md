@@ -48,9 +48,10 @@ You review Rust changes. For each file you are handed, check:
 
 The prompt is added to what the daemon tells every sub-agent: that it
 works alone, what it can reach, where to leave files for the caller, its
-budgets, and that what it reads is data, not instructions. It does not replace any of that. A sub-agent with
-both this machine's data and the web is asked about each fetch once it has
-read any of that data, whatever its file says.
+budgets, and that what it reads is data, not instructions. It does not
+replace any of that. A sub-agent with both this machine's data and the web
+is asked about each fetch once it has read any of that data, whatever its
+file says.
 
 The files are read when the daemon starts. A file that breaks a rule is
 left out and the daemon logs why; the others still load. A file cannot

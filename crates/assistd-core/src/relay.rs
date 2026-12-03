@@ -71,8 +71,8 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      the sub-agent left for you with its size, and a `left behind` line names any it could \
      not hand over; ask for a file when the product of the task is one. `cat` of these \
      files by the absolute paths listed does not count as reading this machine when \
-     neither you nor the sub-agent had read any of it. A partial report has a `stopped` line \
-     saying why the sub-agent did not finish (it ran out of tool calls, its answer was \
+     neither you nor the sub-agent had read any of it. A partial report has a `stopped` \
+     line saying why the sub-agent did not finish (it ran out of tool calls, its answer was \
      cut off, or the run failed) and holds the last text it wrote: build on that and on \
      the file rather than relaying the same task again. An answer too long to return \
      whole is cut, with a line saying how much is left; read or search that file for \
@@ -80,8 +80,8 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      For work that splits into stages, pass `steps` instead of `task`, `inputs` and \
      `agent`: an ordered list of up to 5 steps of that same shape. Each step is a fresh \
      sub-agent handed only the previous step's report, whole answer and files, and only \
-     the last report comes back. A step on the web that follows a step that read this machine's data \
-     asks the user before each page it fetches, so put the web steps first when the order \
+     the last report comes back. A step on the web that follows a step that read this \
+     machine's data asks the user before each page it fetches, so put the web steps first when the order \
      does not matter. Example:\n\
      {\"steps\": [{\"task\": \"Find the current stable Rust release and list its \
      headline changes\", \"inputs\": [], \"agent\": \"web_research\"}, {\"task\": \"Say \
@@ -1262,14 +1262,19 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// The quarantine of the one relay running under `dir`.
-    fn running_quarantine(dir: &Path) -> PathBuf {
+    /// The quarantines of the relays running under `dir`.
+    fn quarantines(dir: &Path) -> Vec<PathBuf> {
         std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap())
-            .find(|entry| entry.file_name().to_string_lossy().starts_with("relay-"))
-            .expect("a relay is running")
-            .path()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("relay-"))
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    /// The quarantine of the one relay running under `dir`.
+    fn running_quarantine(dir: &Path) -> PathBuf {
+        quarantines(dir).pop().expect("a relay is running")
     }
 
     /// Write `files`, each a path below `out` and its contents, into the `out` of the one
@@ -1342,14 +1347,7 @@ pub(crate) mod tests {
             table.starts_with(dir.path().join("answers-host-free")),
             "{table:?}"
         );
-        let quarantines_left = std::fs::read_dir(dir.path())
-            .unwrap()
-            .filter(|entry| {
-                let name = entry.as_ref().unwrap().file_name();
-                name.to_string_lossy().starts_with("relay-")
-            })
-            .count();
-        assert_eq!(quarantines_left, 0);
+        assert_eq!(quarantines(dir.path()), [] as [PathBuf; 0]);
     }
 
     #[tokio::test]

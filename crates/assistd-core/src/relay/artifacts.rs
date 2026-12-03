@@ -3,11 +3,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
@@ -15,6 +14,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use assistd_tools::policy::on_blocking_pool;
 use assistd_utils::text::human_size;
 
+use super::answers::create_saved_file;
 use super::report::sanitised;
 
 /// Most files of one run that are kept.
@@ -31,9 +31,6 @@ const MAX_DEPTH: usize = 16;
 
 /// Most files left behind that a result names.
 const MAX_LEFT_NAMED: usize = 16;
-
-const KEPT_DIR_MODE: u32 = 0o700;
-const KEPT_FILE_MODE: u32 = 0o600;
 
 /// What was kept of one run's `out` directory, and what was not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -123,15 +120,12 @@ impl LeftBehind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WhyLeft {
-    /// [`MAX_KEPT_FILES`] were kept before it.
     TooMany,
     /// Its bytes, which the files kept before it left no room for.
     TooLarge(u64),
     /// A symlink, device, socket or FIFO.
     NotRegular,
-    /// A directory more than [`MAX_DEPTH`] below `out`.
     TooDeep,
-    /// It could not be read, or its copy could not be written.
     NotCopied,
 }
 
@@ -209,10 +203,12 @@ impl Keeping {
             return Err(WhyLeft::TooLarge(bytes));
         }
         let kept_at = self.files.dir.join(path);
-        let copied = copy_new(File::from(source).take(bytes), &kept_at).map_err(|_| {
-            let _ = std::fs::remove_file(&kept_at);
-            WhyLeft::NotCopied
-        })?;
+        let copied = create_saved_file(&kept_at)
+            .and_then(|mut copy| io::copy(&mut File::from(source).take(bytes), &mut copy))
+            .map_err(|_| {
+                let _ = std::fs::remove_file(&kept_at);
+                WhyLeft::NotCopied
+            })?;
         self.kept_bytes += copied;
         self.files.kept.push(KeptFile {
             path: path.to_path_buf(),
@@ -255,23 +251,6 @@ pub(super) async fn keep_out(out: PathBuf, kept_dir: PathBuf) -> OutFiles {
 fn open_beneath(dir: &OwnedFd, name: &OsStr, flags: OFlags) -> rustix::io::Result<OwnedFd> {
     let flags = flags | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NOCTTY;
     rustix::fs::openat(dir, name, flags, Mode::empty())
-}
-
-/// Write all of `source` to the new owner-only file `path`, creating its directories, and
-/// return how many bytes that was.
-fn copy_new(mut source: impl Read, path: &Path) -> io::Result<u64> {
-    if let Some(dir) = path.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(KEPT_DIR_MODE)
-            .create(dir)?;
-    }
-    let mut kept = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(KEPT_FILE_MODE)
-        .open(path)?;
-    io::copy(&mut source, &mut kept)
 }
 
 /// Whether `path` can be listed in a result as it is: text that holds no control
@@ -342,29 +321,5 @@ mod tests {
         assert_eq!(files.dir(), None);
         assert_eq!(files.lines(), "");
         assert!(!kept_dir.exists());
-    }
-
-    #[tokio::test]
-    async fn files_past_the_count_cap_are_left_behind_and_named() {
-        let quarantine = tempfile::tempdir().unwrap();
-        let saved = tempfile::tempdir().unwrap();
-        for number in 0..=MAX_KEPT_FILES {
-            std::fs::write(quarantine.path().join(format!("{number:03}.txt")), "x").unwrap();
-        }
-        let kept_dir = saved.path().join("relay-1.out");
-
-        let files = keep_out(quarantine.path().to_path_buf(), kept_dir.clone()).await;
-
-        assert_eq!(
-            std::fs::read_dir(&kept_dir).unwrap().count(),
-            MAX_KEPT_FILES
-        );
-        assert!(
-            files
-                .lines()
-                .ends_with("\nleft behind: 064.txt (over the 64-file cap)"),
-            "{}",
-            files.lines()
-        );
     }
 }

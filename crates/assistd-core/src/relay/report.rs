@@ -146,10 +146,9 @@ impl RelayReport {
         }
     }
 
-    /// The report as tool-result text: a header labelling it untrusted, every line quoted
-    /// with `> `, and an end marker. The kept files are listed under the `artifacts` line.
-    /// The answer is sanitised as the saved one is and shown up to about `budget_tokens`,
-    /// cut at a line and followed by a line saying what is left.
+    /// The report as tool-result text: an untrusted-data header, every line quoted with
+    /// `> `, the kept files under the `artifacts` line, and an end marker. The answer is
+    /// sanitised and cut at a line near `budget_tokens`, then a line says what is left.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
         let answer = sanitised(&self.answer);
         let budget = usize::try_from(budget_tokens)
@@ -177,9 +176,8 @@ impl RelayReport {
 }
 
 /// `written` as it is saved: the untrusted-data header, then the notes under a heading
-/// and the message, under one of its own when there are notes. Control, format and
-/// separator characters are removed and chat-template tokens made inert; no line is
-/// quoted, so the file reads and searches as the text it is.
+/// and the message, under one of its own when there are notes. Sanitised but not quoted,
+/// so the file reads and searches as the text it is.
 pub(super) fn saved_answer(written: &Written) -> String {
     let message = sanitised(&written.message);
     let mut saved = format!("{REPORT_HEADER}\n");
