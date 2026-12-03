@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use assistd_ipc::{RelayStepEnd, RelayStepPlan};
 
 use super::*;
-use crate::relay::tests::relay_tool;
+use crate::relay::tests::{leave_in_out, relay_tool};
 
 fn history(events: &[Event]) -> Vec<(Role, &str)> {
     events
@@ -449,9 +449,11 @@ async fn a_relay_turn_replays_its_sub_agent_as_streamed_and_undo_leaves_nothing_
     let notes = dir.path().join("notes.txt");
     std::fs::write(&notes, "buy milk").unwrap();
     let read_the_notes = run_call("c-1", "cat ../input/notes.txt | write copy.txt");
-    let sub_agent =
-        ScriptedBackend::new([Step::tool_calls([read_the_notes]).saying("Reading the notes.")])
-            .then_replying("The notes say to buy milk.");
+    let writing = Gate::new();
+    let sub_agent = ScriptedBackend::new([Step::tool_calls([read_the_notes])
+        .saying("Reading the notes.")
+        .waiting_at(&writing)])
+    .then_replying("The notes say to buy milk.");
     let relay_call = ToolCall {
         id: "c-relay".into(),
         name: "relay".into(),
@@ -470,7 +472,10 @@ async fn a_relay_turn_replays_its_sub_agent_as_streamed_and_undo_leaves_nothing_
     tools.register(relay_tool(&backend, dir.path()));
     let (state, conv, _session, branch) = branch_state_with(backend, Arc::new(tools)).await;
 
-    let (res, streamed) = dispatch(&state, query("rq", "what do the notes ask for?")).await;
+    let ((res, streamed), ()) = tokio::join!(
+        dispatch(&state, query("rq", "what do the notes ask for?")),
+        leave_in_out(dir.path(), &writing, &[("copy.txt", "buy milk")])
+    );
     res.unwrap();
     state.transcript.drain_inflight().await;
     let switch = RequestBody::Switch {
@@ -497,10 +502,13 @@ async fn a_relay_turn_replays_its_sub_agent_as_streamed_and_undo_leaves_nothing_
         ("Reading the notes.", "The notes say to buy milk.")
     );
     assert_eq!(relay_shown(&replayed), shown);
+    let kept_copy = answer_file.with_extension("out").join("copy.txt");
     assert!(answer_file.exists());
+    assert_eq!(std::fs::read_to_string(&kept_copy).unwrap(), "buy milk");
 
     let (res, _) = dispatch(&state, Request::new("ru", RequestBody::Undo)).await;
     res.unwrap();
     assert!(conv.load_agent_runs(branch).await.unwrap().is_empty());
     assert!(!answer_file.exists());
+    assert!(!kept_copy.exists());
 }

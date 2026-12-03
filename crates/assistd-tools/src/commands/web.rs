@@ -333,7 +333,7 @@ impl Command for WebCommand {
         false
     }
 
-    fn reads_host(&self) -> bool {
+    fn reads_host(&self, _args: &[Word]) -> bool {
         false
     }
 

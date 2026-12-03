@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::TurnContext;
 use crate::chain::{ParseError, Redirection, execute, parse_chain};
-use crate::command::{Command, CommandOutput, CommandRegistry, Hint, error_line};
+use crate::command::{CommandOutput, CommandRegistry, Hint, error_line};
 use crate::presentation::{OutputCap, PresentResult, PresentSpec, present};
 use crate::{RawStreams, Tool, ToolError, ToolOutput};
 
@@ -151,8 +151,11 @@ impl Tool for RunTool {
                 chain
                     .commands()
                     .into_iter()
-                    .filter_map(|argv| self.registry.get(argv.first()?.as_str()))
-                    .any(Command::reads_host)
+                    .filter_map(|argv| {
+                        let (name, args) = argv.split_first()?;
+                        Some((self.registry.get(name.as_str())?, args))
+                    })
+                    .any(|(command, args)| command.reads_host(args))
             })
     }
 

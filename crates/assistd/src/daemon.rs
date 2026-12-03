@@ -15,8 +15,8 @@ use assistd_config::{ChatConfig, Config};
 use assistd_core::presence::PresenceLlmHealthProbe;
 use assistd_core::socket::StartupLock;
 use assistd_core::{
-    AgentHost, AppState, MemoryStack, PresenceManager, RelayDeps, SessionContext, Subsystems,
-    VisionRevalidator, VramLedger, presence_policy,
+    AgentHost, AnswerDirs, AppState, MemoryStack, PresenceManager, RelayDeps, SessionContext,
+    Subsystems, VisionRevalidator, VramLedger, presence_policy,
 };
 use assistd_llm::{
     HistoryReplay, LlamaClient, LlamaServerControl, LlmBackend, LlmHealthProbe, ModelPresets,
@@ -404,7 +404,7 @@ fn build_relay_deps(
             .max_history_tokens
             .get()
             .min(config.model.context_budget()),
-        answers_dir: prepare_relay_answers_dir(kept_answers)?,
+        answers: prepare_relay_answer_dirs(kept_answers)?,
         session: session_ctx.session_updates(),
     })
 }
@@ -422,28 +422,38 @@ fn prepare_relay_dir() -> Result<PathBuf> {
             relay_dir.display()
         );
     }
-    DirBuilder::new()
-        .recursive(true)
-        .mode(RELAY_DIR_MODE)
-        .create(&relay_dir)
-        .with_context(|| {
-            format!(
-                "failed to create the relay directory {}",
-                relay_dir.display()
-            )
-        })?;
+    create_relay_dir(&relay_dir)?;
     Ok(relay_dir)
 }
 
-/// `$XDG_DATA_HOME/assistd/relays`, swept of every answer not in `kept`
-/// when the database could say which answers it names.
-fn prepare_relay_answers_dir(kept: Option<HashSet<PathBuf>>) -> Result<PathBuf> {
+fn create_relay_dir(dir: &Path) -> Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(RELAY_DIR_MODE)
+        .create(dir)
+        .with_context(|| format!("failed to create the relay directory {}", dir.display()))
+}
+
+/// `relays` and `relays-host-free` under `$XDG_DATA_HOME/assistd`, owner-only, the
+/// second canonical, swept of every answer not in `kept` when the database could say
+/// which answers it names.
+fn prepare_relay_answer_dirs(kept: Option<HashSet<PathBuf>>) -> Result<AnswerDirs> {
     let data_dir = dirs::data_dir().context("no user data directory for relay answers")?;
-    let answers_dir = data_dir.join("assistd").join("relays");
+    let answers_dir = |name: &str| -> Result<PathBuf> {
+        let dir = data_dir.join("assistd").join(name);
+        create_relay_dir(&dir)?;
+        Ok(dir)
+    };
+    let host_free = answers_dir("relays-host-free")?;
+    let answers = AnswerDirs {
+        read_host: answers_dir("relays")?,
+        host_free: std::fs::canonicalize(&host_free)
+            .with_context(|| format!("cannot resolve {}", host_free.display()))?,
+    };
     if let Some(kept) = kept {
-        assistd_core::sweep_relay_answers(&answers_dir, &kept);
+        answers.sweep(&kept);
     }
-    Ok(answers_dir)
+    Ok(answers)
 }
 
 /// The revalidator that keeps the vision gate in step with the model,

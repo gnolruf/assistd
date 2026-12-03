@@ -278,9 +278,9 @@ pub trait Command: fmt::Debug + Send + Sync + 'static {
     fn expands_args(&self) -> bool {
         true
     }
-    /// Whether the command's output can hold data from this machine; `false` only when it
-    /// holds nothing but what the web returned.
-    fn reads_host(&self) -> bool {
+    /// Whether the command's output, run with `args`, can hold data from this machine;
+    /// `false` only when it holds nothing but what the web returned or its input.
+    fn reads_host(&self, _args: &[Word]) -> bool {
         true
     }
     /// Execute the command. `Err` is a failure with nothing else to report;
