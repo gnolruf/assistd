@@ -636,10 +636,11 @@ through the daemon's SearXNG client, which only ever sees the query.
 
 The model starts a sub-agent with the `relay` tool (`description`, `task`,
 `inputs`, `agent`, or `steps`: a plan of up to five such steps), registered in
-`assistd-core` beside `run` whenever tools are. `agent` names a `Role`, built
-from an `AgentSpec` of `assistd-config`: its name, when the model should pick
-it, its own instructions, which follow the part of its system prompt the
-daemon writes, and its `Permissions`. Each permission adds to the sub-agent's registry and a
+`assistd-core` beside `run` whenever tools are. `agent` names an `AgentSpec`
+of `assistd-config`: its name, when the model should pick it, its own
+instructions, which follow the part of its system prompt the daemon writes,
+and its capabilities, which the sub-agent's `AgentDefinition` holds as
+`Permissions`. Each permission adds to the sub-agent's registry and a
 sentence to its prompt: `files` has it handed `inputs`, `web` gives its
 quarantine an `Egress`, `index` adds the main agent's `docs` and `search`
 commands (which also rank past sessions), and each MCP server named adds that

@@ -15,12 +15,12 @@ use assistd_llm::{LlmError, LlmEvent, StepOutcome, ToolCall};
 use assistd_tools::{ToolRegistry, TurnContext};
 
 use super::definition::AgentLimits;
+use super::kept::keeping_sub_agents;
 use super::outcome::{AgentEnd, AgentOutcome, RunRecord};
 use super::recovery::TRUNCATION_NOTE;
 use super::{Agent, AgentTask};
 use crate::recovery::{Component, StatusSeverity};
 use crate::recovery_event;
-use crate::relay::keeping_sub_agents;
 
 /// Ends the reply kept for a turn cut off before the model finished.
 const INTERRUPTED_MARKER: &str = "[interrupted]";
