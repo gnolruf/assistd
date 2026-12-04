@@ -1,4 +1,4 @@
-//! A relay to a fork: a copy of the calling agent that goes on from its history with its
+//! Running a fork: a copy of the calling agent that goes on from its history with its
 //! tools, of which `relay` refuses it, and hands back only its final message.
 
 use std::sync::Arc;
@@ -10,13 +10,15 @@ use tracing::info;
 use assistd_config::FORK_AGENT_NAME;
 use assistd_ipc::{LlmEvent, RelayStepEnd, RelayStepPlan};
 use assistd_llm::{LlmError, LlmResult};
-use assistd_tools::{ToolOutput, TurnContext};
+use assistd_tools::TurnContext;
 
 use super::brief::Brief;
+use super::plan::{RunError, step_ended};
 use super::report::report_of;
-use super::{RELAY, RelayError, RelayTool, step_ended};
+use super::{CallEnd, Orchestrator};
 use crate::agent::{Agent, AgentTask};
 use crate::planner::PLAN_MODE_TOOLS;
+use crate::relay::RELAY;
 
 /// Leads a fork's first message, before the brief.
 const FORK_INTRO: &str = "You are now a fork of the agent whose conversation is above: a \
@@ -33,20 +35,15 @@ const WITHHELD_FROM_FORKS: &str = "[error] a fork cannot start sub-agents or cha
 /// The result of a fork asked for where no agent's history can be copied.
 const NOTHING_TO_FORK: &str = "[error] relay: a fork is not available here";
 
-impl RelayTool {
+impl Orchestrator {
     /// Run a fork of `turn`'s agent on `brief` in `turn` itself, so its commands ask as the
     /// caller's do and its reads count as the caller's, and report its final message.
-    pub(super) async fn relay_to_fork(
-        &self,
-        brief: Brief,
-        turn: &TurnContext,
-        start: Instant,
-    ) -> ToolOutput {
+    pub(super) async fn run_fork(&self, brief: Brief, turn: &TurnContext) -> CallEnd {
         let fork = match fork_of_caller(turn).await {
             Ok(fork) => fork,
             Err(error) => {
                 info!(target: "assistd::relay", %error, "cannot fork the calling agent");
-                return ToolOutput::failed(NOTHING_TO_FORK, start.elapsed());
+                return CallEnd::refused(NOTHING_TO_FORK);
             }
         };
         info!(target: "assistd::relay", "fork started");
@@ -65,7 +62,7 @@ impl RelayTool {
         let mut touched = Vec::new();
         let report = async {
             let (attachments, images_read) =
-                brief.load_images(turn).await.map_err(RelayError::Images)?;
+                brief.load_images(turn).await.map_err(RunError::Images)?;
             touched.extend(images_read);
             let task = AgentTask {
                 text: format!("{FORK_INTRO}{}", brief.task),
@@ -77,7 +74,7 @@ impl RelayTool {
             touched.append(&mut outcome.accesses);
             report_of(outcome, self.answer_file(true))
                 .await
-                .map_err(RelayError::from)
+                .map_err(RunError::from)
         }
         .await;
         let end = match &report {
@@ -89,17 +86,10 @@ impl RelayTool {
             },
         };
         turn.emit(step_ended(1, end, started_at)).await;
-        let output = match report {
-            Ok(report) => ToolOutput::text(report.render(self.result_tokens()), start.elapsed()),
-            Err(error) => {
-                info!(target: "assistd::relay", %error, "fork ended without a report");
-                ToolOutput::failed(format!("[error] relay: {error}"), start.elapsed())
-            }
-        };
-        ToolOutput {
-            accesses: touched,
-            ..output
+        if let Err(error) = &report {
+            info!(target: "assistd::relay", %error, "fork ended without a report");
         }
+        CallEnd::of(report, touched)
     }
 }
 

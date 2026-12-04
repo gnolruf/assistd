@@ -1,0 +1,167 @@
+//! What is checked before a call starts an agent: that the model sees the images it
+//! carries, that a plan's inputs can be handed over and fit a sub-agent, and that its web
+//! steps may go to the web.
+
+use std::path::Path;
+
+use assistd_ipc::HostName;
+use assistd_tools::policy::on_blocking_pool;
+use assistd_tools::{
+    Approval, ConfirmSource, ConfirmationRequest, MountedInput, Quarantine, Risk, Summary,
+    ToolError, TurnContext, Unattended,
+};
+
+use super::call::{Call, Plan};
+use super::{CallEnd, Orchestrator, WEB_RELAY_DECLINED, sizing};
+use crate::relay::RELAY;
+
+/// Why a relay to the web asks once the calling turn's history has read this machine.
+const WEB_AFTER_HOST_READ: &str = "sends this task to a sub-agent on the web after files or \
+     other data on this machine were read, which the task could carry";
+
+/// The result of a web relay on a headless turn that would ask about more sites than a turn
+/// with no plan may.
+const WEB_RELAY_NEEDS_PLAN: &str = "[error] relay: a voice turn asks about a single web \
+     site on its own and about more only in a plan. Use: enter_plan_mode, then `web search` for the \
+     sites worth reading, list each one in the plan, and relay with those `sites` once the \
+     user agrees";
+
+/// The result of a web relay on a planned headless turn that hands a step no sites.
+const WEB_RELAY_NEEDS_SITES: &str = "[error] relay: after a plan every step on the web \
+     needs `sites`, the hosts from the plan it should read. Use: the sites the user agreed to";
+
+/// The result of a relay that carries images while the model sees none.
+const IMAGES_UNSEEN: &str = "[error] relay: the model loaded now cannot see images, so \
+     `attachments` cannot be passed on. Try: describing the images in `task` instead";
+
+/// Sub-agent context budgets of text a file step's inputs may hold before
+/// the step is refused, unless it only searches them.
+const REFUSAL_BUDGETS: u64 = 2;
+
+/// Share of a sub-agent's context budget, in percent, a relay is sized to,
+/// leaving the rest for its reasoning and report.
+const TARGET_PERCENT: u64 = 50;
+
+impl Orchestrator {
+    /// How `call` ends when it may not start: it carries images the model cannot see, or
+    /// is a plan `turn` may not send to the web or the user declined to; `None` when it
+    /// may. Errors when a plan's inputs cannot be handed over or hold too much.
+    pub(crate) async fn check(
+        &self,
+        call: &Call,
+        turn: &TurnContext,
+    ) -> Result<Option<CallEnd>, ToolError> {
+        if call.has_images() && !self.policy.vision.supported() {
+            return Ok(Some(CallEnd::refused(IMAGES_UNSEEN)));
+        }
+        let Call::Plan(plan) = call else {
+            return Ok(None);
+        };
+        self.check_inputs(plan).await?;
+        if let Some(refusal) = self.unplanned_web(plan, turn) {
+            return Ok(Some(CallEnd::refused(refusal)));
+        }
+        let web_tasks: Vec<&str> = plan
+            .steps()
+            .filter(|step| step.spec.capabilities.web)
+            .map(|step| step.brief.task.as_str())
+            .collect();
+        let declined = !self.web_tasks_confirmed(&web_tasks, turn).await;
+        Ok(declined.then(|| CallEnd::refused(WEB_RELAY_DECLINED)))
+    }
+
+    /// The tokens of text a relay's inputs are sized to.
+    pub(crate) fn input_target_tokens(&self) -> u64 {
+        self.subagent_context_tokens() * TARGET_PERCENT / 100
+    }
+
+    /// The tokens of text a file step's inputs may hold before the step is refused.
+    pub(crate) fn input_limit_tokens(&self) -> u64 {
+        self.subagent_context_tokens() * REFUSAL_BUDGETS
+    }
+
+    /// Whether `web_tasks`, the tasks of the steps on the web, may be sent there: there is
+    /// none, `turn`'s history has not read this machine, or the user approves them as shown.
+    pub(super) async fn web_tasks_confirmed(&self, web_tasks: &[&str], turn: &TurnContext) -> bool {
+        if web_tasks.is_empty() || !turn.has_read_host() {
+            return true;
+        }
+        let request = ConfirmationRequest {
+            tool: RELAY.to_string(),
+            script: web_tasks.join("\n\n"),
+            matched_pattern: WEB_AFTER_HOST_READ.to_string(),
+            summary: Summary::of("sending a task to a sub-agent on the web").because(
+                "Files or other data on this machine were read first, and the task could carry \
+                 them.",
+            ),
+            always_allow: Vec::new(),
+            risk: Risk::Elevated,
+            unattended: Unattended::Never,
+            source: ConfirmSource::Main,
+        };
+        self.policy.gate.confirm(turn, request).await != Approval::Deny
+    }
+
+    /// Refuse a plan with a file step whose inputs cannot be handed over, or
+    /// hold more than one sub-agent could get through, before any step starts.
+    async fn check_inputs(&self, plan: &Plan) -> Result<(), ToolError> {
+        let reads: Vec<(usize, bool, Vec<MountedInput>)> = plan
+            .steps()
+            .enumerate()
+            .filter(|(_, step)| step.spec.capabilities.files)
+            .map(|(index, step)| (index + 1, step.search_only, step.inputs.clone()))
+            .collect();
+        let (limit, target) = (self.input_limit_tokens(), self.input_target_tokens());
+        on_blocking_pool(move || {
+            reads.iter().try_for_each(|(step, search_only, inputs)| {
+                Quarantine::check_inputs(inputs)
+                    .map_err(|error| error.to_string())
+                    .and_then(|()| {
+                        if *search_only {
+                            return Ok(());
+                        }
+                        let sources: Vec<&Path> =
+                            inputs.iter().map(|input| input.source.as_path()).collect();
+                        sizing::check_inputs(&sources, limit, target)
+                    })
+                    .map_err(|reason| format!("step {step}: {reason}"))
+            })
+        })
+        .await
+        .map_err(ToolError::InvalidArgs)
+    }
+
+    /// Why `plan` may not go to the web on the headless turn `turn`. With no plan agreed, it
+    /// hands over more unapproved sites than the turn may still ask about; with one, a web step
+    /// is handed no sites, or a site neither in the plan nor approved for good. `None` for a
+    /// turn with a client, and for a plan that stays off the web.
+    fn unplanned_web(&self, plan: &Plan, turn: &TurnContext) -> Option<String> {
+        let granted = turn.granted_hosts()?;
+        let mut web_steps = plan
+            .steps()
+            .filter(|step| step.spec.capabilities.web)
+            .peekable();
+        web_steps.peek()?;
+        let sites_left = turn.unplanned_sites_left();
+        let mut unagreed = Vec::new();
+        for step in web_steps {
+            if step.sites.is_empty() && sites_left.is_none() {
+                return Some(WEB_RELAY_NEEDS_SITES.to_string());
+            }
+            unagreed.extend(step.sites.iter().map(HostName::as_str).filter(|site| {
+                !self.policy.hosts.contains(site)
+                    && !granted.iter().any(|host| host.eq_ignore_ascii_case(site))
+            }));
+        }
+        if let Some(left) = sites_left {
+            return (left == 0 || unagreed.len() > left).then(|| WEB_RELAY_NEEDS_PLAN.to_string());
+        }
+        (!unagreed.is_empty()).then(|| {
+            format!(
+                "[error] relay: the user did not agree to these sites: {}. Use: only sites \
+                 from the plan; the sub-agent asks the user itself if it needs another",
+                unagreed.join(", ")
+            )
+        })
+    }
+}

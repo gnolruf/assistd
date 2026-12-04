@@ -22,7 +22,7 @@ const MAX_BRIEF_IMAGES: usize = 4;
 /// What an agent is started on: a few words naming the work, the task as its first
 /// message, and the images sent with it.
 #[derive(Debug)]
-pub(super) struct Brief {
+pub(crate) struct Brief {
     pub(super) description: String,
     pub(super) task: String,
     images: Vec<ImageSource>,
