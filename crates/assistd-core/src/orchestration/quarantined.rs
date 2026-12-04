@@ -15,7 +15,7 @@ use assistd_utils::text::human_size;
 
 use super::Orchestrator;
 use super::artifacts::{MAX_KEPT_BYTES, MAX_KEPT_FILES};
-use super::plan::Handoff;
+use super::plan::Handed;
 use crate::agent::{AgentDefinition, AgentLimits, McpAccess, Permissions};
 
 const SUBAGENT_PROMPT: &str = "You are a sub-agent of assistd, working alone on one task. \
@@ -195,16 +195,17 @@ impl Orchestrator {
     }
 }
 
-/// Where a sub-agent's reads of this machine are recorded. A history sent images or handed
-/// what an earlier step read starts as having read it, and one whose quarantine holds
-/// nothing of this machine's records none, so reading its own notes never counts.
+/// Where a sub-agent's reads of this machine are recorded. A history sent images, or given
+/// in `handed` what any earlier step read of it, starts as having read it, and one whose
+/// quarantine holds nothing of this machine's records none, so reading its own notes never
+/// counts.
 pub(super) fn subagent_host_reads(
     permissions: &Permissions,
     inputs: &[MountedInput],
     sent_images: bool,
-    previous: Option<&Handoff>,
+    handed: &[Handed<'_>],
 ) -> Option<HostReads> {
-    if sent_images || previous.is_some_and(|handoff| handoff.read_host) {
+    if sent_images || handed.iter().any(|handed| handed.handoff.read_host) {
         return Some(HostReads::known(true));
     }
     let holds_host_data =

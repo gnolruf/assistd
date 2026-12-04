@@ -22,7 +22,7 @@ use assistd_tools::{
 use crate::agent::AgentHost;
 
 use call::Call;
-use report::RelayReport;
+use report::Returned;
 
 mod answers;
 mod artifacts;
@@ -45,8 +45,8 @@ pub(crate) use call::MAX_PLAN_STEPS;
 pub(crate) const WEB_RELAY_DECLINED: &str =
     "[error] relay: the user declined sending this task to the web. Try: answering without it";
 
-/// Share of the history budget, in percent, one sub-agent's answer may take in
-/// the history it is returned to.
+/// Share of the history budget, in percent, the answers a call returns may take together
+/// in the history they are returned to.
 const RESULT_PERCENT: u64 = 25;
 
 /// What a relay needs beyond the policy the main tools are built with.
@@ -129,11 +129,14 @@ impl Orchestrator {
         }
     }
 
-    /// The tool result of a call that ended as `end` after `elapsed`: its report cut to
+    /// The tool result of a call that ended as `end` after `elapsed`: its reports cut to
     /// the share of the history a result may take, or the line that says why it has none.
     pub(crate) fn render(&self, end: CallEnd, elapsed: Duration) -> ToolOutput {
-        let output = match end.report {
-            Ok(report) => ToolOutput::text(report.render(self.result_tokens()), elapsed),
+        let output = match end.returned {
+            Ok(returned) => {
+                let result_tokens = self.history_share(RESULT_PERCENT);
+                ToolOutput::text(returned.render(result_tokens), elapsed)
+            }
             Err(result) => ToolOutput::failed(result, elapsed),
         };
         ToolOutput {
@@ -142,9 +145,9 @@ impl Orchestrator {
         }
     }
 
-    /// The most tokens of a sub-agent's answer a relay result shows.
-    fn result_tokens(&self) -> u32 {
-        let share = self.subagent_context_tokens() * RESULT_PERCENT / 100;
+    /// `percent` of the history budget, in tokens.
+    fn history_share(&self, percent: u64) -> u32 {
+        let share = self.subagent_context_tokens() * percent / 100;
         u32::try_from(share).unwrap_or(u32::MAX)
     }
 
@@ -156,19 +159,21 @@ impl Orchestrator {
     }
 }
 
-/// How a call ended: the report its run came back as, or the result that says why there
+/// How a call ended: the reports its run came back as, or the result that says why there
 /// is none, with what its agents touched outside a quarantine.
 #[derive(Debug)]
 pub(crate) struct CallEnd {
-    report: Result<RelayReport, String>,
+    returned: Result<Returned, String>,
     touched: Vec<Access>,
 }
 
 impl CallEnd {
     /// The end of a call whose run gave `outcome` after touching `touched`.
-    fn of(outcome: Result<RelayReport, impl Display>, touched: Vec<Access>) -> Self {
+    fn of(outcome: Result<impl Into<Returned>, impl Display>, touched: Vec<Access>) -> Self {
         Self {
-            report: outcome.map_err(|error| format!("[error] relay: {error}")),
+            returned: outcome
+                .map(Into::into)
+                .map_err(|error| format!("[error] relay: {error}")),
             touched,
         }
     }
@@ -176,7 +181,7 @@ impl CallEnd {
     /// The end of a call that started no run, with `result` as all it returns.
     fn refused(result: impl Into<String>) -> Self {
         Self {
-            report: Err(result.into()),
+            returned: Err(result.into()),
             touched: Vec::new(),
         }
     }
