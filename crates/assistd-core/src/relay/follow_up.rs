@@ -2,6 +2,7 @@
 //! any images, is the sub-agent's next user turn, over the history and in the quarantine
 //! it already has.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::Value;
@@ -11,9 +12,8 @@ use assistd_ipc::{LlmEvent, RelayStepPlan};
 use assistd_tools::{HostReads, ToolOutput, TurnContext};
 
 use super::brief::Brief;
-use super::kept;
 use super::{RelayTool, StepPosition, WEB_RELAY_DECLINED, has_field, run_as_step};
-use crate::agent::AgentTask;
+use crate::agent::{AgentTask, kept};
 
 /// What a continuing call may not pass: the sub-agent is as its first relay made it.
 const FIXED_BY_FIRST_RELAY: [&str; 4] = ["agent", "inputs", "sites", "steps"];
@@ -76,7 +76,7 @@ impl RelayTool {
                 return ToolOutput::failed(format!("[error] relay: {error}"), start.elapsed());
             }
         };
-        let on_web = sub_agent.role.permissions.web;
+        let on_web = sub_agent.spec.capabilities.web;
         if on_web && !self.web_tasks_confirmed(&[&brief.task], turn).await {
             kept::keep(Some(name), sub_agent);
             return ToolOutput::failed(WEB_RELAY_DECLINED, start.elapsed());
@@ -88,12 +88,12 @@ impl RelayTool {
                 .record();
         }
         info!(target: "assistd::relay", sub_agent = %name, "relay continued");
-        let role = sub_agent.role.name.clone();
+        let spec = Arc::clone(&sub_agent.spec);
         turn.emit(LlmEvent::RelayPlanned {
             steps: vec![RelayStepPlan {
                 description: brief.description,
                 task: brief.task.clone(),
-                agent: role.clone(),
+                agent: spec.name.as_str().to_owned(),
             }],
         })
         .await;
@@ -102,7 +102,7 @@ impl RelayTool {
             attachments: images,
         };
         let only_step = StepPosition { step: 1, steps: 1 };
-        let run = run_as_step(only_step, &role, turn, |agent| {
+        let run = run_as_step(only_step, spec.name.as_str(), turn, |agent| {
             self.report_from(sub_agent, task, agent, turn, &mut touched)
         });
         let outcome = self.deps.slot_stash.preserve_across(run).await;

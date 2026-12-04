@@ -13,7 +13,7 @@ use assistd_llm::{LlmError, LlmResult};
 use assistd_tools::{ToolOutput, TurnContext};
 
 use super::brief::Brief;
-use super::subagent::{report_of, run_shown};
+use super::report::report_of;
 use super::{RELAY, RelayError, RelayTool, step_ended};
 use crate::agent::{Agent, AgentTask};
 use crate::planner::PLAN_MODE_TOOLS;
@@ -71,7 +71,9 @@ impl RelayTool {
                 text: format!("{FORK_INTRO}{}", brief.task),
                 attachments,
             };
-            let mut outcome = run_shown(&fork, task, CancellationToken::new(), turn, agent).await;
+            let mut outcome = fork
+                .run_shown(task, CancellationToken::new(), turn, agent)
+                .await;
             touched.append(&mut outcome.accesses);
             report_of(outcome, self.answer_file(true))
                 .await

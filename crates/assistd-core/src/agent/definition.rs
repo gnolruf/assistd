@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use assistd_config::{MAX_TOOL_STEPS, McpServerName};
+use assistd_config::{AgentCapabilities, AgentSpecLimits, MAX_TOOL_STEPS, McpServerName};
 use assistd_llm::{ReplyLimits, SlotAssignment};
 use assistd_tools::{MCP_TOOL_NAME_PREFIX, ToolRegistry};
 
@@ -71,6 +71,17 @@ impl Permissions {
     }
 }
 
+impl From<&AgentCapabilities> for Permissions {
+    fn from(capabilities: &AgentCapabilities) -> Self {
+        Self {
+            files: capabilities.files,
+            web: capabilities.web,
+            index: capabilities.index,
+            mcp: McpAccess::Servers(capabilities.mcp_servers.clone()),
+        }
+    }
+}
+
 /// The MCP servers whose tools an agent may call. The default is none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpAccess {
@@ -116,6 +127,18 @@ impl Default for AgentLimits {
         Self {
             tool_steps: MAX_TOOL_STEPS,
             duplicate_calls: DUPLICATE_CALL_LIMIT,
+        }
+    }
+}
+
+impl From<AgentSpecLimits> for AgentLimits {
+    /// The defaults, with the tool steps `limits` sets in their place.
+    fn from(limits: AgentSpecLimits) -> Self {
+        Self {
+            tool_steps: limits
+                .tool_steps
+                .map_or(Self::default().tool_steps, u32::from),
+            ..Self::default()
         }
     }
 }

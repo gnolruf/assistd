@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
+use assistd_config::AgentSpecLimits;
 use assistd_ipc::Attachment;
 
 pub mod completion;
@@ -230,6 +231,15 @@ pub struct ReplyLimits {
     pub reply_tokens: Option<NonZeroU32>,
     /// Tokens the model may think for in one response.
     pub reasoning_tokens: Option<NonZeroU32>,
+}
+
+impl From<AgentSpecLimits> for ReplyLimits {
+    fn from(limits: AgentSpecLimits) -> Self {
+        Self {
+            reply_tokens: limits.reply_tokens,
+            reasoning_tokens: limits.thinking_tokens,
+        }
+    }
 }
 
 /// A language model holding one in-memory history: what a turn drives, plus optional
