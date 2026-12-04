@@ -628,6 +628,7 @@ async fn replay_agent_runs(id: &str, runs: Vec<PersistedAgentRun>, tx: &EventSin
             description: run.description.clone(),
             task: run.task.clone(),
             agent: run.agent.clone(),
+            after: run.after.clone(),
         })
         .collect();
     tx.reply(id.to_owned(), EventBody::RelayPlanned { steps })

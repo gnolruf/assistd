@@ -498,6 +498,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             description: "fetch notes".into(),
             task: "fetch the notes".into(),
             agent: "web_research".into(),
+            after: Vec::new(),
             record: Some(AgentRunRecord {
                 end: AgentRunEnd::Answered {
                     answer_file: PathBuf::from("/data/relays/s/relay-1.txt"),
@@ -512,6 +513,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             description: "compare".into(),
             task: "compare them".into(),
             agent: "file_review".into(),
+            after: Vec::new(),
             record: Some(AgentRunRecord {
                 end: AgentRunEnd::Failed {
                     message: "server crashed".into(),
@@ -526,6 +528,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             description: "summarise".into(),
             task: "summarise".into(),
             agent: "file_review".into(),
+            after: vec![1, 2],
             record: None,
         },
     ]

@@ -1049,6 +1049,7 @@ mod tests {
             description: "look".into(),
             task: "look".into(),
             agent: "web_research".into(),
+            after: Vec::new(),
             record: Some(AgentRunRecord {
                 end: AgentRunEnd::Answered {
                     answer_file: PathBuf::from(answer),

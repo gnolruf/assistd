@@ -125,6 +125,8 @@ pub(crate) struct RelayStepTrace {
     /// Position in the plan, counted from 1, and the plan's length.
     step: usize,
     steps: usize,
+    /// The positions of the steps whose reports it is handed.
+    after: Vec<u32>,
     state: StepState,
     /// Tokens its history has held, once reported.
     tokens: Option<u32>,
@@ -140,6 +142,7 @@ impl RelayStepTrace {
             agent: planned.agent,
             step,
             steps,
+            after: planned.after,
             state: StepState::Pending,
             tokens: None,
             transcript: OutputPane::new(),
@@ -245,6 +248,26 @@ impl RelayStepTrace {
                 ..
             } => theme.error_style(),
         }
+    }
+
+    /// `after 1, 2`, or `after none` for a later step handed nothing; `None` for a step
+    /// handed just the step before it, as a chain's are.
+    fn handed(&self) -> Option<String> {
+        let before = (1..self.step)
+            .next_back()
+            .and_then(|before| u32::try_from(before).ok());
+        if self.after.iter().copied().eq(before) {
+            return None;
+        }
+        let named = match self.after.as_slice() {
+            [] => "none".to_string(),
+            after => after
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        Some(format!("after {named}"))
     }
 
     pub(crate) fn transcript(&self) -> &OutputPane {
@@ -408,7 +431,8 @@ pub(super) fn render_relay_block(
     out.push(Line::from(""));
 }
 
-/// Each step on a branch of a tree, with its detail rows beneath it.
+/// Each step on a branch of a tree, naming the steps it is handed unless that is just
+/// the one before it, with its detail rows beneath it.
 fn push_plan_steps(
     out: &mut Vec<Line<'static>>,
     steps: &[RelayStepTrace],
@@ -424,10 +448,13 @@ fn push_plan_steps(
             ("  ├─ ", "  │  ")
         };
         let lead = format!("{} {} · ", step.icon(), step.agent);
+        let handed = step
+            .handed()
+            .map_or_default(|handed| format!(" · {handed}"));
         let tail = if step.has_started() {
-            format!(" · {}", step.status())
+            format!("{handed} · {}", step.status())
         } else {
-            String::new()
+            handed
         };
         let row = fitted_row(&lead, &step.description, &tail, block_cols(width, branch));
         let gutter = Gutter {

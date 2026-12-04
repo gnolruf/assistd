@@ -494,19 +494,21 @@ the turn's own agent's. So a sub-agent's text, reasoning, context size, tool
 calls, results, status notices and discarded steps (`StepDiscarded`, sent when
 a model step is cut off and runs again) reach the client, never the model.
 What is the relay's own stays an event of its tool call: `RelayPlanned` with
-the plan, `RelayStepStarted` naming the sub-agent a step was handed to, and
-`RelayStepEnded` with the answer file or the failure and how long the step
-ran. The TUI draws a
+the plan, each step with the `after` it was parsed to, `RelayStepStarted`
+naming the sub-agent a step was handed to, and `RelayStepEnded` with the
+answer file or the failure and how long the step ran. The TUI draws a
 sub-agent's events with the code that draws a turn's, into that sub-agent's
-own transcript; the `relay` tool block shows a compact view of it and
-`/agents` opens it in full. The backend is dropped when the run ends, so none
-of it reaches the main history. Each run is stored with the relay's tool
-result: a row in `agent_runs`, and its history as messages of its own, drafted
-from its events by the code that drafts a turn's and written in the tool
-result's transaction. They sit on no branch and are never embedded. Branch
-replay sends them after the relay's `HistoryEntry` as the relay's own events
-again, with each stored message as a `HistoryEntry` that carries the
-sub-agent's id.
+own transcript; the `relay` tool block shows a compact view of it, a plan's
+row naming the steps its step is handed (`after 1, 2`, or `after none`) unless
+that is just the step before it, and `/agents` opens it in full. The backend
+is dropped when the run ends, so none of it reaches the main history. Each run
+is stored with the relay's tool result: a row in `agent_runs`, which keeps its
+`after`, and its history as messages of its own, drafted from its events by
+the code that drafts a turn's and written in the tool result's transaction.
+They sit on no branch and are never embedded. Branch replay sends them after
+the relay's `HistoryEntry` as the relay's own events again, the plan with each
+step's `after` as it was streamed, and each stored message as a `HistoryEntry`
+that carries the sub-agent's id.
 
 A tool call also reports what it touched, as a list of `Access`es its
 `CommandOutput` and `ToolOutput` carry: `cat`, `see`, `docs read` and the text

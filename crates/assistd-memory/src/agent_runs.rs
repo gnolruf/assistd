@@ -15,6 +15,8 @@ pub struct PersistedAgentRun {
     pub task: String,
     /// The name of the kind of sub-agent the run is of; never empty.
     pub agent: String,
+    /// The numbers, counted from 1, of the earlier runs whose reports it was handed.
+    pub after: Vec<u32>,
     /// What the run did; `None` when the plan ended before it started.
     pub record: Option<AgentRunRecord>,
 }

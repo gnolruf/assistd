@@ -12,6 +12,9 @@ pub struct RelayStepPlan {
     pub task: String,
     /// The name of the kind of sub-agent the step runs, such as `web_research`.
     pub agent: String,
+    /// The numbers, counted from 1, of the earlier steps whose reports it is handed, in
+    /// ascending order; empty for a step handed none.
+    pub after: Vec<u32>,
 }
 
 /// How a relay step ended.
