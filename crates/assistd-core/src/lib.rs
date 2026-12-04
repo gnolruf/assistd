@@ -1,5 +1,5 @@
-//! Daemon orchestration: the agent loop, presence state machine, IPC socket server,
-//! `AppState` dispatcher and saved-task scheduling.
+//! Daemon glue: the agent loop, presence state machine, IPC socket server, `AppState`
+//! dispatcher and saved-task scheduling.
 
 mod admission;
 pub mod agent;
@@ -9,6 +9,7 @@ mod dir_watch;
 mod documents;
 mod judge;
 pub mod listen_dispatcher;
+mod orchestration;
 pub mod planner;
 pub mod presence;
 pub mod presence_policy;
@@ -40,10 +41,10 @@ pub use documents::{
     TranscriptionDeps, TranscriptionRun, document_indexing, remove_dropped_roots, system_prompt,
     transcribe_while_permitted,
 };
+pub use orchestration::{AnswerDirs, RelayDeps};
 pub use recovery::{
     Component, StatusSeverity, drain_join_set, install_panic_hook, spawn_supervised,
 };
-pub use relay::{AnswerDirs, RelayDeps};
 
 pub use presence::{
     BorrowedModel, PresenceError, PresenceManager, RequestGuard, SleepCause, VramShortfall,

@@ -1,0 +1,313 @@
+//! A `relay` call as parsed: a plan of steps, each handed to a kind of sub-agent, a fork's
+//! brief, or a follow-up to a sub-agent the calling run kept.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use assistd_config::{AgentCapabilities, AgentSpec, FORK_AGENT_NAME};
+use assistd_ipc::{HostName, RelayStepPlan};
+use assistd_tools::{MountedInput, ToolError};
+
+use super::brief::{Brief, parse_inputs};
+use crate::agent::{Permissions, kept};
+
+/// Most steps one `relay` call may run.
+pub(crate) const MAX_PLAN_STEPS: usize = 5;
+
+/// What a continuing call may not pass: the sub-agent is as its first relay made it.
+const FIXED_BY_FIRST_RELAY: [&str; 4] = ["agent", "inputs", "sites", "steps"];
+
+/// One validated `relay` call.
+#[derive(Debug)]
+pub(crate) enum Call {
+    Plan(Plan),
+    /// A copy of the calling agent, started on this brief.
+    Fork(Brief),
+    /// The next message to a sub-agent the calling run kept.
+    Continue(FollowUp),
+}
+
+impl Call {
+    /// Takes a follow-up when the call names a sub-agent to `continue`, a fork's brief when
+    /// a single task names the fork as its `agent`, else a plan.
+    pub(super) fn parse(args: &Value, agents: &[Arc<AgentSpec>]) -> Result<Self, ToolError> {
+        if has_field(args, "continue") {
+            return FollowUp::parse(args)
+                .map(Self::Continue)
+                .map_err(ToolError::InvalidArgs);
+        }
+        let forks = args.get("agent").and_then(Value::as_str) == Some(FORK_AGENT_NAME);
+        if forks && !has_field(args, "steps") {
+            return fork_brief(args)
+                .map(Self::Fork)
+                .map_err(ToolError::InvalidArgs);
+        }
+        Plan::parse(args, agents).map(Self::Plan)
+    }
+
+    pub(super) fn has_images(&self) -> bool {
+        match self {
+            Self::Plan(plan) => plan.steps().any(|step| step.brief.has_images()),
+            Self::Fork(brief) => brief.has_images(),
+            Self::Continue(follow_up) => follow_up.has_images(),
+        }
+    }
+
+    /// Whether the call's result can carry this machine's data: a step reaches it or is
+    /// sent an image, as a fork may and a kept sub-agent that could. A step on the web
+    /// alone reports what the web returned.
+    pub(crate) fn brings_host_data(&self) -> bool {
+        match self {
+            Self::Plan(plan) => plan.steps().any(|step| {
+                Permissions::from(&step.spec.capabilities).reaches_host_data()
+                    || step.brief.has_images()
+            }),
+            Self::Fork(_) => true,
+            Self::Continue(follow_up) => {
+                follow_up.has_images() || kept::brings_host_data(&follow_up.name)
+            }
+        }
+    }
+}
+
+/// Steps run in order, each a fresh sub-agent handed only the previous step's report.
+#[derive(Debug)]
+pub(crate) struct Plan {
+    pub(super) first: Step,
+    pub(super) rest: Vec<Step>,
+}
+
+impl Plan {
+    /// Takes either `steps` or a single step's `description`, `task`, `inputs` and `agent`.
+    fn parse(args: &Value, agents: &[Arc<AgentSpec>]) -> Result<Self, ToolError> {
+        let steps = match args.get("steps").filter(|steps| !steps.is_null()) {
+            Some(_) if has_field(args, "task") => {
+                return Err(ToolError::InvalidArgs(
+                    "pass either `steps` or `task`, `inputs` and `agent`, not both".into(),
+                ));
+            }
+            Some(steps) => parse_steps(steps, agents)?,
+            None => vec![Step::parse(args, agents).map_err(ToolError::InvalidArgs)?],
+        };
+        let mut steps = steps.into_iter();
+        let first = steps
+            .next()
+            .ok_or_else(|| ToolError::InvalidArgs("`steps` must name at least one step".into()))?;
+        Ok(Self {
+            first,
+            rest: steps.collect(),
+        })
+    }
+
+    pub(super) fn steps(&self) -> impl Iterator<Item = &Step> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+
+    pub(super) fn agents(&self) -> String {
+        self.steps()
+            .map(|step| step.spec.name.as_str())
+            .collect::<Vec<_>>()
+            .join(">")
+    }
+}
+
+/// One sub-agent run within a plan.
+#[derive(Debug)]
+pub(super) struct Step {
+    pub(super) brief: Brief,
+    pub(super) spec: Arc<AgentSpec>,
+    /// Empty unless the sub-agent may read files.
+    pub(super) inputs: Vec<MountedInput>,
+    /// The task searches its inputs rather than reading them through, so
+    /// their size is not checked.
+    pub(super) search_only: bool,
+    /// The web hosts the sub-agent is handed to read; empty unless it reaches the web.
+    pub(super) sites: Vec<HostName>,
+}
+
+impl Step {
+    /// Refuses an `agent` that is not one of `agents`, inputs for one that may read no
+    /// files, inputs that are not absolute after `~` expansion, and sites that are not host
+    /// names or are handed to one off the web.
+    fn parse(args: &Value, agents: &[Arc<AgentSpec>]) -> Result<Self, String> {
+        let brief = Brief::parse(args)?;
+        let inputs = parse_inputs(args)?;
+        let agent = args.get("agent").and_then(Value::as_str);
+        if agent == Some(FORK_AGENT_NAME) {
+            return Err(
+                "a fork cannot be a step of a plan: it is one relay of its own, with `task` \
+                 and no `steps`"
+                    .into(),
+            );
+        }
+        let spec = agents
+            .iter()
+            .find(|spec| agent == Some(spec.name.as_str()))
+            .ok_or_else(|| {
+                format!(
+                    "`agent` must be one of {} (got {agent:?})",
+                    quoted_names(agents, |_| true)
+                )
+            })?;
+        let capabilities = &spec.capabilities;
+        if !capabilities.files && !inputs.is_empty() {
+            return Err(format!(
+                "a \"{}\" relay gets no `inputs`: it is handed no files. Relay the files \
+                 with {} instead.",
+                spec.name.as_str(),
+                quoted_names(agents, |capabilities| capabilities.files)
+            ));
+        }
+        let search_only = args
+            .get("search_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let step_sites = parse_sites(args)?;
+        if !capabilities.web && !step_sites.is_empty() {
+            return Err(format!(
+                "a \"{}\" relay gets no `sites`: it has no network",
+                spec.name.as_str()
+            ));
+        }
+        let mut sites = spec
+            .sites
+            .iter()
+            .map(|site| HostName::try_from(site.clone()).map_err(|error| error.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        for site in step_sites {
+            if !sites.contains(&site) {
+                sites.push(site);
+            }
+        }
+        Ok(Self {
+            brief,
+            spec: Arc::clone(spec),
+            inputs,
+            search_only,
+            sites,
+        })
+    }
+
+    pub(super) fn plan(&self) -> RelayStepPlan {
+        RelayStepPlan {
+            description: self.brief.description.clone(),
+            task: self.brief.task.clone(),
+            agent: self.spec.name.as_str().to_owned(),
+        }
+    }
+}
+
+/// A `relay` call that continues the sub-agent kept as `name` with `brief`'s task.
+#[derive(Debug)]
+pub(crate) struct FollowUp {
+    pub(super) name: String,
+    pub(super) brief: Brief,
+}
+
+impl FollowUp {
+    /// Refuses a `continue` that is not a name, and anything beside `description`, `task`
+    /// and `attachments` passed with it.
+    fn parse(args: &Value) -> Result<Self, String> {
+        let name = args
+            .get("continue")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or("`continue` must be the name a relay report gave its sub-agent")?;
+        if let Some(field) = FIXED_BY_FIRST_RELAY
+            .into_iter()
+            .find(|field| hands_over(args, field))
+        {
+            return Err(format!(
+                "a relay with `continue` takes no `{field}`: the sub-agent keeps what it was \
+                 started with. Pass `description` and `task`, your next message to it"
+            ));
+        }
+        Ok(Self {
+            name: name.to_string(),
+            brief: Brief::parse(args)?,
+        })
+    }
+
+    fn has_images(&self) -> bool {
+        self.brief.has_images()
+    }
+}
+
+fn parse_steps(steps: &Value, agents: &[Arc<AgentSpec>]) -> Result<Vec<Step>, ToolError> {
+    let steps = steps
+        .as_array()
+        .ok_or_else(|| ToolError::InvalidArgs("`steps` must be an array of steps".into()))?;
+    if steps.len() > MAX_PLAN_STEPS {
+        return Err(ToolError::InvalidArgs(format!(
+            "a plan may have at most {MAX_PLAN_STEPS} steps (got {})",
+            steps.len()
+        )));
+    }
+    steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            Step::parse(step, agents)
+                .map_err(|message| ToolError::InvalidArgs(format!("step {}: {message}", index + 1)))
+        })
+        .collect()
+}
+
+/// Whether `args` gives `field` a value.
+fn has_field(args: &Value, field: &str) -> bool {
+    args.get(field).is_some_and(|value| !value.is_null())
+}
+
+/// Whether `args` gives `field` a value other than an empty list.
+fn hands_over(args: &Value, field: &str) -> bool {
+    has_field(args, field)
+        && args[field]
+            .as_array()
+            .is_none_or(|handed| !handed.is_empty())
+}
+
+/// The brief of a call that forks, which hands over nothing a fork does not hold already.
+fn fork_brief(args: &Value) -> Result<Brief, String> {
+    let handed_over = ["inputs", "sites"].into_iter().find(|field| {
+        args.get(field)
+            .and_then(Value::as_array)
+            .is_some_and(|handed| !handed.is_empty())
+    });
+    if let Some(field) = handed_over {
+        return Err(format!(
+            "a fork gets no `{field}`: it reaches what you reach. Say in `task` where to look"
+        ));
+    }
+    Brief::parse(args)
+}
+
+/// The `sites` of a step's `args` as host names; none when it has no `sites`.
+fn parse_sites(args: &Value) -> Result<Vec<HostName>, String> {
+    let Some(sites) = args.get("sites") else {
+        return Ok(Vec::new());
+    };
+    sites
+        .as_array()
+        .ok_or("`sites` must be an array of host names")?
+        .iter()
+        .map(|site| {
+            site.as_str()
+                .map(|site| site.trim().to_ascii_lowercase())
+                .and_then(|site| HostName::try_from(site).ok())
+                .ok_or_else(|| format!("`sites` holds {site}, which is not a host name"))
+        })
+        .collect()
+}
+
+/// The quoted names of those of `agents` whose capabilities `wanted` accepts, as a list
+/// for the model to read.
+fn quoted_names(agents: &[Arc<AgentSpec>], wanted: impl Fn(&AgentCapabilities) -> bool) -> String {
+    agents
+        .iter()
+        .filter(|spec| wanted(&spec.capabilities))
+        .map(|spec| format!("\"{}\"", spec.name.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}

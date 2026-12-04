@@ -460,9 +460,10 @@ asked for tools and what they touched. The daemon's `AgentHost` holds what
 they share (the main backend, the health probe a crashed step waits on, the
 tool deadline): `main()` is the agent over the main history, and `child()`
 one over an empty history that the main backend's `isolated_backend` opens on
-the same server and model. A sub-agent is such a child, built by the `relay`
-tool and run by the same loop, with its own event sink; its definition holds
-no `relay` tool, which is all that keeps sub-agents from starting their own.
+the same server and model. A sub-agent is such a child, built for a `relay`
+call by the `Orchestrator` and run by the same loop, with its own event sink;
+its definition holds no `relay` tool, which is all that keeps sub-agents from
+starting their own.
 A fork is the third kind: `Agent::fork_of_caller` builds a child of the agent
 whose tool call is in flight, which the dispatch of every call records in a
 task-local, over the copy of that agent's history its backend's
@@ -633,6 +634,22 @@ the main agent's `web fetch`, and refuses loopback, private, link-local and
 other non-public addresses, both as literals and after DNS resolution, so a
 relay cannot reach llama-server, SearXNG or the LAN. Its `web search` goes
 through the daemon's SearXNG client, which only ever sees the query.
+
+The tool and what a call runs are two modules of `assistd-core`, split as
+`run` is in `assistd-tools`. `relay.rs` is the tool as the model sees it: its
+description, its schema, and an `invoke` that parses the call, checks it, runs
+it and renders the result, each a call into `orchestration/`. That module's
+one type with behaviour is the `Orchestrator`, built from `RelayDeps`,
+`RelayPolicy` and the agent definitions, with one entry point per kind of
+call: a plan, a fork, a follow-up. Its files are the stages of a call:
+
+| In `run`            | In `orchestration/`                    | Holds                                                        |
+|---------------------|----------------------------------------|--------------------------------------------------------------|
+| `chain/parser.rs`   | `call.rs`, `brief.rs`                  | a call as parsed: a plan's steps, a fork's brief, a follow-up |
+| `policy/`           | `checks.rs`, `sizing.rs`               | what is checked before a plan starts                         |
+| `chain/executor.rs` | `plan.rs`, `fork.rs`, `follow_up.rs`, `lane.rs` | running a plan, a fork and a follow-up              |
+| `commands/`         | `quarantined.rs`                       | a sub-agent in its quarantine: its tools and its prompt      |
+| `presentation`      | `report.rs`, `answers.rs`, `artifacts.rs` | the `RelayReport`, the saved answer and the kept files    |
 
 The model starts a sub-agent with the `relay` tool (`description`, `task`,
 `inputs`, `agent`, or `steps`: a plan of up to five such steps), registered in

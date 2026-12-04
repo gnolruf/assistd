@@ -16,7 +16,7 @@ use super::event_triggers::{KeptWritable, check_chain, resolve_watched_paths};
 use super::fire_times::{check_triggers, next_fire, upcoming_fires};
 use super::{FailedStep, TaskError, TaskService};
 use crate::bus::EventSink;
-use crate::relay::delete_answer_files;
+use crate::orchestration::delete_answer_files;
 
 /// Fire times a `TaskCheckTrigger` reports.
 const CHECKED_FIRES: usize = 3;
