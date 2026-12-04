@@ -4,10 +4,10 @@
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
-/// The whole schema of what exists nowhere else: transcripts, memories and tasks,
-/// versioned by `PRAGMA user_version`; timestamps are Unix ms. Composite
-/// foreign keys keep each branch, turn, and message inside its session, and
-/// `AUTOINCREMENT` ids never recycle under a queued write or embed job.
+/// Version 1, the schema of what exists nowhere else: transcripts, memories and tasks;
+/// timestamps are Unix ms. Composite foreign keys keep each branch, turn, and message
+/// inside its session, and `AUTOINCREMENT` ids never recycle under a queued write or
+/// embed job.
 const SCHEMA_SQL: &str = r"
 CREATE TABLE sessions (
     id                INTEGER PRIMARY KEY,
@@ -211,8 +211,16 @@ CREATE TABLE task_queue (
 ) STRICT;
 ";
 
+/// Version 2: `agent_runs.after`, the JSON array of the `step`s whose reports a run was
+/// handed. A run stored without it was handed the report of the step before its own.
+const AGENT_RUN_AFTER_SQL: &str = r"
+ALTER TABLE agent_runs ADD COLUMN after TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(after) AND json_type(after) = 'array');
+UPDATE agent_runs SET after = json_array(step - 1) WHERE step > 1;
+";
+
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SCHEMA_SQL)])
+    Migrations::new(vec![M::up(SCHEMA_SQL), M::up(AGENT_RUN_AFTER_SQL)])
 }
 
 /// Apply all pending migrations to `conn`; a no-op on an up-to-date database.
@@ -238,6 +246,32 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
+    }
+
+    #[test]
+    fn a_run_stored_without_after_gets_the_step_before_it() {
+        let mut conn = open_in_memory();
+        migrations().to_version(&mut conn, 1).expect("version 1");
+        conn.execute_batch(
+            "INSERT INTO sessions (id, uuid, started_at) VALUES (1, 'u', 0);
+             INSERT INTO turns (id, session_id) VALUES (1, 1);
+             INSERT INTO messages (id, session_id, turn_id, created_at, role, content)
+             VALUES (1, 1, 1, 0, 0, 'go');
+             INSERT INTO agent_runs (message_id, step, description, task, agent)
+             VALUES (1, 1, 'd', 't', 'file_review'), (1, 2, 'd', 't', 'file_review'),
+                    (1, 3, 'd', 't', 'file_review');",
+        )
+        .expect("runs of a plan");
+        run(&mut conn).expect("latest");
+
+        let after: Vec<String> = conn
+            .prepare("SELECT after FROM agent_runs ORDER BY step")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(after, ["[]", "[1]", "[2]"]);
     }
 }

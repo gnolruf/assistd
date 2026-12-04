@@ -25,6 +25,7 @@ struct RunRecorder {
     description: String,
     task: String,
     agent: String,
+    after: Vec<u32>,
     progress: RunProgress,
     tokens: Option<u32>,
     step: StepDraft,
@@ -104,6 +105,7 @@ impl RunRecorder {
             description: plan.description.clone(),
             task: plan.task.clone(),
             agent: plan.agent.clone(),
+            after: plan.after.clone(),
             progress: RunProgress::Pending,
             tokens: None,
             step: StepDraft::default(),
@@ -188,6 +190,7 @@ impl RunRecorder {
             description: self.description,
             task: self.task,
             agent: self.agent,
+            after: self.after,
             record: ended.map(|(end, duration_ms)| AgentRunRecord {
                 end,
                 duration_ms,
@@ -228,6 +231,7 @@ mod tests {
                 description: task.into(),
                 task: task.into(),
                 agent: "file_review".into(),
+                after: Vec::new(),
             })
             .collect()
     }

@@ -214,6 +214,11 @@ impl Step {
             description: self.brief.description.clone(),
             task: self.brief.task.clone(),
             agent: self.spec.name.as_str().to_owned(),
+            after: self
+                .after
+                .iter()
+                .map(|earlier| u32::try_from(*earlier).unwrap_or(u32::MAX))
+                .collect(),
         }
     }
 }
@@ -308,7 +313,8 @@ fn not_an_earlier_step(named: &Value, number: usize) -> String {
         _ => format!("it can name only steps 1 to {}", number - 1),
     };
     format!(
-        "`after` holds {named}, but a step is handed only the reports of steps before it,          numbered from 1: {earlier}"
+        "`after` holds {named}, but a step is handed only the reports of steps before it, \
+         numbered from 1: {earlier}"
     )
 }
 

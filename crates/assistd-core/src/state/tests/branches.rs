@@ -513,3 +513,46 @@ async fn a_relay_turn_replays_its_sub_agent_as_streamed_and_undo_leaves_nothing_
     assert!(!answer_file.exists());
     assert!(!kept_copy.exists());
 }
+
+#[tokio::test]
+async fn a_relay_with_a_join_replays_the_plan_it_streamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub_agents = ["Prices found.", "Reviews found.", "Compared."].map(|answer| {
+        Arc::new(ScriptedBackend::default().then_replying(answer)) as Arc<dyn LlmBackend>
+    });
+    let step = |task: &str, after: Value| json!({"description": task, "task": task, "inputs": [], "agent": "file_review", "after": after});
+    let relay_call = ToolCall {
+        id: "c-relay".into(),
+        name: "relay".into(),
+        arguments: json!({"steps": [
+            step("find the prices", json!([])),
+            step("find the reviews", json!([])),
+            step("compare them", json!([1, 2])),
+        ]}),
+    };
+    let backend = Arc::new(
+        ScriptedBackend::new([Step::tool_calls([relay_call])])
+            .then_replying("Compared.")
+            .handing_out(sub_agents),
+    );
+    let mut tools = ToolRegistry::default();
+    tools.register(relay_tool(&backend, dir.path()));
+    let (state, _conv, _session, _branch) = branch_state_with(backend, Arc::new(tools)).await;
+
+    let (res, streamed) = dispatch(&state, query("rq", "which is the better buy?")).await;
+    res.unwrap();
+    state.transcript.drain_inflight().await;
+    let switch = RequestBody::Switch {
+        target: "main".into(),
+    };
+    let (res, replayed) = dispatch(&state, Request::new("rs", switch)).await;
+    res.unwrap();
+
+    let shown = relay_shown(&streamed);
+    let Some(RelayShown::Planned(plan)) = shown.first() else {
+        panic!("{shown:?}");
+    };
+    let after: Vec<&[u32]> = plan.iter().map(|step| step.after.as_slice()).collect();
+    assert_eq!(after, [&[][..], &[], &[1, 2]]);
+    assert_eq!(relay_shown(&replayed), shown);
+}

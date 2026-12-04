@@ -82,8 +82,8 @@ pub(super) fn insert_agent_runs(
             .prepare_cached(
                 "INSERT INTO agent_runs
                     (message_id, step, task, agent, outcome, failure, duration_ms, tokens,
-                     answer_file, description)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     answer_file, description, after)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  RETURNING id",
             )?
             .query_row(
@@ -98,6 +98,7 @@ pub(super) fn insert_agent_runs(
                     columns.tokens,
                     columns.answer_file,
                     run.description,
+                    after_json(&run.after)?,
                 ],
                 |r| r.get(0),
             )?;
@@ -158,7 +159,7 @@ pub(super) fn branch_agent_runs(
     let mut runs: HashMap<MessageId, Vec<PersistedAgentRun>> = HashMap::new();
     let mut select = tx.prepare_cached(&format!(
         "SELECT r.message_id, r.id, r.task, r.agent, r.outcome, r.failure, r.duration_ms,
-                r.tokens, r.answer_file, r.description
+                r.tokens, r.answer_file, r.description, r.after
          FROM {RUNS_ON_BRANCH}
          WHERE bm.branch_id = ?1
          ORDER BY r.message_id, r.step"
@@ -271,9 +272,21 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<(MessageId, i64, PersistedAgentRun
         description: row.get(9)?,
         task: row.get(2)?,
         agent: row.get(3)?,
+        after: after_at(row, 10)?,
         record,
     };
     Ok((row.get(0)?, row.get(1)?, run))
+}
+
+/// `after` as the `agent_runs.after` JSON array.
+fn after_json(after: &[u32]) -> rusqlite::Result<String> {
+    serde_json::to_string(after).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+/// The step numbers stored as a JSON array at `idx`.
+fn after_at(row: &Row<'_>, idx: usize) -> rusqlite::Result<Vec<u32>> {
+    serde_json::from_str(&row.get::<_, String>(idx)?)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(idx, Type::Text, Box::new(e)))
 }
 
 /// The access in the `action`, `target` and `label` columns from `idx` on.

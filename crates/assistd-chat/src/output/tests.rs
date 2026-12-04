@@ -477,6 +477,7 @@ fn sub_agent_events_draw_in_its_own_transcript_and_a_discard_drops_the_step_in_f
             description: "find it".into(),
             task: "find it".into(),
             agent: "file_review".into(),
+            after: Vec::new(),
         }],
     });
     p.apply_agent_event(EventBody::RelayStepStarted { step: 1, sub_agent });
@@ -513,6 +514,45 @@ fn sub_agent_events_draw_in_its_own_transcript_and_a_discard_drops_the_step_in_f
     assert!(block.iter().any(|row| row.contains("$ ls …")), "{block:?}");
 }
 
+#[test]
+fn a_plan_step_names_the_steps_it_is_handed_unless_that_is_just_the_one_before_it() {
+    let step = |description: &str, after: &[u32]| RelayStepPlan {
+        description: description.into(),
+        task: description.into(),
+        agent: "file_review".into(),
+        after: after.to_vec(),
+    };
+    let mut p = OutputPane::new();
+    p.apply_agent_event(EventBody::ToolCall {
+        name: "relay".into(),
+        args: serde_json::json!({ "steps": [] }),
+    });
+    p.apply_agent_event(EventBody::RelayPlanned {
+        steps: vec![
+            step("prices", &[]),
+            step("reviews", &[]),
+            step("compare", &[1, 2]),
+            step("write up", &[3]),
+        ],
+    });
+
+    let block = rendered_lines(&mut p, 60, 10);
+    let steps: Vec<&str> = block
+        .iter()
+        .filter_map(|row| row.split_once("file_review · "))
+        .map(|(_, step)| step)
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "prices",
+            "reviews · after none",
+            "compare · after 1, 2",
+            "write up"
+        ]
+    );
+}
+
 fn stored(role: Role, content: &str, command: Option<&str>) -> EventBody {
     EventBody::HistoryEntry {
         seq: 0,
@@ -539,6 +579,7 @@ fn a_replayed_relay_draws_its_sub_agent_under_the_row_it_follows() {
             description: "find it".into(),
             task: "find it".into(),
             agent: "file_review".into(),
+            after: Vec::new(),
         }],
     });
     p.apply_agent_event(EventBody::RelayStepStarted { step: 1, sub_agent });

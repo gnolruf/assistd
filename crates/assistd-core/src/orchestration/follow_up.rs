@@ -48,6 +48,7 @@ impl Orchestrator {
                 description: brief.description,
                 task: brief.task.clone(),
                 agent: spec.name.as_str().to_owned(),
+                after: Vec::new(),
             }],
         })
         .await;

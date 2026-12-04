@@ -52,6 +52,7 @@ impl Orchestrator {
                 description: brief.description.clone(),
                 task: brief.task.clone(),
                 agent: FORK_AGENT_NAME.to_string(),
+                after: Vec::new(),
             }],
         })
         .await;
