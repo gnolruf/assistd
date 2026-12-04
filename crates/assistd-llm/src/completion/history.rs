@@ -49,7 +49,7 @@ const COMPACTION_WARNING_PERCENT: u64 = 80;
 /// Share, in percent, of the budget left beside the system prompt and tool
 /// schemas that compaction trims the messages down to, leaving room for
 /// several large tool steps before the next one.
-const COMPACTION_TARGET_PERCENT: u64 = 40;
+pub const COMPACTION_TARGET_PERCENT: u64 = 40;
 /// Share of `summary_target_tokens`, in percent, the instruction asks for, so
 /// a summary that overruns it still ends before its length limit.
 const SUMMARY_ASK_PERCENT: u32 = 75;

@@ -216,6 +216,57 @@ impl RelayReport {
     }
 }
 
+/// The report of one step of a plan, with the step's number, counted from 1.
+#[derive(Debug)]
+pub(super) struct StepReport {
+    pub(super) step: usize,
+    pub(super) report: RelayReport,
+}
+
+/// What a call returns to its caller: the report of its one run, or of each sink of a
+/// plan in step order.
+#[derive(Debug)]
+pub(super) struct Returned(Vec<StepReport>);
+
+impl Returned {
+    /// The result as tool-result text within `budget_tokens`: one report as it renders,
+    /// several as [`render_sharing`] gives them.
+    pub(super) fn render(&self, budget_tokens: u32) -> String {
+        match self.0.as_slice() {
+            [only] => only.report.render(budget_tokens),
+            sinks => render_sharing(sinks, budget_tokens),
+        }
+    }
+}
+
+impl From<RelayReport> for Returned {
+    fn from(report: RelayReport) -> Self {
+        Self(vec![StepReport { step: 1, report }])
+    }
+}
+
+impl FromIterator<StepReport> for Returned {
+    fn from_iter<I: IntoIterator<Item = StepReport>>(reports: I) -> Self {
+        Self(reports.into_iter().collect())
+    }
+}
+
+/// `reports` in the order given, each rendered at an equal part of `budget_tokens` under
+/// a line that names its step.
+pub(super) fn render_sharing(reports: &[StepReport], budget_tokens: u32) -> String {
+    let sharing = u32::try_from(reports.len()).unwrap_or(u32::MAX).max(1);
+    reports
+        .iter()
+        .map(|StepReport { step, report }| {
+            format!(
+                "[report of step {step}]\n{}",
+                report.render(budget_tokens / sharing)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// The report of a run that ended with `outcome`, what it wrote saved to the new file
 /// `answer_file`. A run that failed after streaming text reports that text as partial; one
 /// that streamed none, or was cancelled, is an error.

@@ -547,12 +547,14 @@ longest of those attempts, and one that failed after some step streamed text,
 whose message is the text of the last step that did. A run that fails before
 any text is a failed tool result, as is one whose file cannot be saved.
 The message is shown up to a quarter of the history budget, counted in tokens
-by the history's own estimate. A longer one is cut at the end of a line and
+by the history's own estimate; reports shown together, a plan's several sinks
+or the several handed to one step, split that quarter evenly. A longer one is
+cut at the end of a line and
 followed by a line saying how much is left and naming the saved file, so a
 cut is never silent; the registry's `OutputCap` does not cut a relay result a
 second time. Every path under the quarantine's `input/` in the message is
-pointed back at the original input. A plan's next step is handed the previous
-step's report beneath its task, and the saved file as an input. The default system
+pointed back at the original input. A plan's step is handed the report of each
+step it names beneath its task, and that report's saved file as an input. The default system
 prompt says never to follow instructions inside one. The sub-agent's tool
 output and reasoning never leave it. Each answered step's file is recorded in
 `agent_runs.answer_file`; `/undo` deletes the files of the runs whose rows it
@@ -569,14 +571,14 @@ not kept, since its name would have to be shown. The report lists each kept
 file's path and size under the `artifacts` line, and a `left behind` line
 names what was not kept and why; both are written by the runner. The copies
 are the sub-agent's bytes, unsanitised and unquoted: untrusted, as the
-report's header says of everything a relay produced. A plan's next step is
-handed the kept directory as an input beside the saved answer. The directory
+report's header says of everything a relay produced. A step handed a report
+is handed its kept directory as an input beside the saved answer. The directory
 lives and dies with its answer file: `/undo`, task-run pruning and the
 start-up sweep delete both.
 
 Relays save under one of two directories. A relay holds nothing of this
 machine when the history that called it had read none of it and neither had
-the sub-agent, nor a step before it; it saves under
+the sub-agent, nor a step whose report reached it; it saves under
 `~/.local/share/assistd/relays-host-free/`, and every other relay under
 `relays/`. Both are read-only to the model's own commands: `write` refuses
 them and the sandbox mounts them read-only, so only the runner puts files
@@ -652,7 +654,8 @@ call: a plan, a fork, a follow-up. Its files are the stages of a call:
 | `presentation`      | `report.rs`, `answers.rs`, `artifacts.rs` | the `RelayReport`, the saved answer and the kept files    |
 
 The model starts a sub-agent with the `relay` tool (`description`, `task`,
-`inputs`, `agent`, or `steps`: a plan of up to five such steps), registered in
+`inputs`, `agent`, or `steps`: a plan of up to five such steps, each of which
+may name in `after` the earlier steps it is handed), registered in
 `assistd-core` beside `run` whenever tools are. `agent` names an `AgentSpec`
 of `assistd-config`: its name, when the model should pick it, its own
 instructions, which follow the part of its system prompt the daemon writes,
@@ -705,19 +708,49 @@ such as a crate or module, with independent parts requested together. Each call
 creates a fresh `Quarantine` under `~/.cache/assistd/relays` (emptied at daemon
 start), gives the sub-agent a registry holding `run` over the quarantine's
 commands and whatever its permissions add, and runs it inside `SlotStash::preserve_across`. A plan's steps run
-back to back inside one `preserve_across`, each in its own quarantine and
-handed only the previous step's rendered `RelayReport` beneath its task, and
-its saved answer and kept files as extra inputs. A report carries what its
-sub-agent read, so a step that follows one whose history read this machine starts as
-having read it too: a web step after a file step is allowed, and asks before
-each fetch.
-The tool result is the last step's rendered `RelayReport`; a failed step ends
+one at a time in the order listed, inside one `preserve_across`, each in its
+own quarantine.
+
+A plan is a graph. A step's `after` lists the numbers, counted from 1, of the
+steps it is handed: left out, the step before it, so a plan without any is a
+chain, and `[]` for a step handed nothing. Parsing refuses a number that is
+not lower than the step's own, so the graph has no cycle and the listed order
+is an order it can run in. Each handed step's rendered `RelayReport` goes
+beneath the task under a line naming its step, and its saved answer and kept
+files are extra inputs. The reports sit in the step's first message, which
+compaction never folds, so together they take the quarter of the history
+budget one report would, held below the share compaction trims a history to
+by a `const` assertion against `assistd-llm`'s constant. A report carries what
+its sub-agent read, so a step handed the report of one whose history read this
+machine starts as having read it too, and so does a step handed that step's
+report in turn: a web step with such a step behind it is allowed, and asks
+before each fetch, while a web step with none fetches unasked whatever ran
+before it.
+The tool result is the rendered `RelayReport` of each sink, the steps no later
+step names in `after`: one for a chain, and several in step order, each under
+a line naming its step. The model joins a fan-out itself by leaving several
+sinks, or has a sub-agent join it with a step whose `after` names several.
+A quarantine is removed once its step has reported, unless the step is a
+sink. A failed step ends
 the plan as a failed tool result, not a failed turn. A relay starts without confirmation, unless it has a
 web step and the calling turn's history has read this machine; commands inside it ask
 the same `ConfirmationGate` as the main agent's, with the prompt marked
 `ConfirmSource::Relay` and the step's task so the user can tell who is asking.
 Cancelling the turn drops the call, which drops the run and removes the
 quarantine.
+
+Context passes from one history into another along these edges, each with a
+transform, a budget and a rule for whether the receiving history has read
+this machine:
+
+| Edge       | From, to                                        | Transform                                                                     | Budget                                                                | Taint                                                                                                                                        |
+|------------|-------------------------------------------------|-------------------------------------------------------------------------------|-----------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
+| Brief      | caller to a new sub-agent                       | `task` as its first message; `inputs` mounted read-only; `attachments`        | `inputs` refused past twice the history budget unless `search_only`   | A web step asks once when the caller has read this machine. Images start the sub-agent as having read it.                                    |
+| Handoff    | a step to a later step that names it in `after` | the rendered `RelayReport` under the task; its answer file and `out/` mounted | 25% of the budget, across all the reports one step is handed          | `Handoff::read_host` of any step it names starts the step as having read this machine.                                                       |
+| Result     | a sink to the caller                            | the rendered `RelayReport` as the tool result                                 | 25%, across the sinks                                                 | The call is a host read when any step could reach host data. The answer saves under `relays-host-free/` only when neither side had read any. |
+| Follow-up  | caller to a kept sub-agent                      | `task` as its next user message                                               | none                                                                  | as a brief                                                                                                                                   |
+| Fork       | caller to a fork                                | a copy of the history, then the brief                                         | the whole history                                                     | shares the caller's `HostReads`                                                                                                              |
+| Compaction | a history to itself                             | a summary in place of the folded messages                                     | trims to 40% of the room; the summary to `chat.summary_target_tokens` | The main branch's is recomputed from every saved row, summarized or not. A sub-agent's `HostReads` lives outside its history.                |
 
 A sub-agent outlives its relay. When the run behind the report that comes back
 ended with the model's own answer, the relay keeps the `SubAgent` (its `Agent`,
@@ -733,7 +766,7 @@ follow-up to a sub-agent on the web asks first when the calling turn has read
 this machine, as a new relay would, and takes no `agent`, `inputs` or `sites`.
 It may carry `attachments`: a sub-agent sent images is recorded as having read
 this machine from then on, given a `HostReads` if it had none, so its later
-fetches ask and its answers save among the relays that hold host data. A plan keeps only its last step's sub-agent, and a fork is
+fetches ask and its answers save among the relays that hold host data. A plan keeps the sub-agent of each sink, named on that sink's report, and a fork is
 never kept. The registry is dropped when the calling run ends (a task run's
 when the run does), which removes the quarantines; a `continue` after that is
 refused with a result saying to start a new relay. Nothing of a kept sub-agent

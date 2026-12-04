@@ -1,8 +1,10 @@
 //! Running a plan: its steps in order, each a sub-agent started in a new quarantine and
-//! handed the report of the step before it.
+//! handed the reports of the earlier steps it names.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::mem;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -12,9 +14,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span};
 
 use assistd_ipc::{Access, AgentId, LlmEvent, RelayStepEnd};
+use assistd_llm::COMPACTION_TARGET_PERCENT;
 use assistd_tools::{
-    Approval, ConfirmSource, ConfirmationGate, ConfirmationRequest, HostReads, Quarantine,
-    QuarantineError, TurnContext,
+    Approval, ConfirmSource, ConfirmationGate, ConfirmationRequest, HostReads, MountedInput,
+    Quarantine, QuarantineError, TurnContext,
 };
 use assistd_utils::time::saturating_millis;
 
@@ -24,15 +27,23 @@ use super::brief::show_also;
 use super::call::{Plan, Step};
 use super::lane::SubAgentLane;
 use super::quarantined::{SubAgentWorld, mounted_at, outside_quarantine, subagent_host_reads};
-use super::report::{RelayReport, SubAgentError, report_of};
+use super::report::{RelayReport, Returned, StepReport, SubAgentError, render_sharing, report_of};
 use super::{CallEnd, Orchestrator};
 use crate::agent::kept::{self, SubAgent};
 use crate::agent::{Agent, AgentEnd, AgentTask, Permissions};
 
-/// Introduces the previous step's report in the next step's task.
-const HANDOFF_INTRO: &str = "The previous step of this plan gave the answer below; \
-     the whole of it, after any working notes, is the file named by `artifacts`, and the \
-     files it left for you are listed under that line:";
+/// Introduces the reports a step is handed in its task.
+const HANDOFF_INTRO: &str = "Earlier steps of this plan gave the reports below, each under \
+     its step's number. The whole of an answer, after any working notes, is the file its \
+     `artifacts` line names, and the files that step left for you are listed under that \
+     line:";
+
+/// Share of the history budget, in percent, the reports handed to one step take together.
+/// They sit in its first message, which compaction never folds, so the share stays below
+/// what compaction trims a history to.
+const HANDOFF_PERCENT: u64 = 25;
+
+const _: () = assert!(HANDOFF_PERCENT < COMPACTION_TARGET_PERCENT);
 
 /// Why an agent's run gave no report.
 #[derive(Debug, Error)]
@@ -54,12 +65,19 @@ pub(super) struct StepFailed {
     source: RunError,
 }
 
-/// What a step hands the next: its report, and whether its history read this machine,
+/// What a step hands a later one: its report, and whether its history read this machine,
 /// which the report and the files it left could then carry.
 #[derive(Debug)]
 pub(super) struct Handoff {
     report: RelayReport,
     pub(super) read_host: bool,
+}
+
+/// A handoff a step is given, with the number of the step it comes from.
+#[derive(Debug)]
+pub(super) struct Handed<'a> {
+    step: usize,
+    pub(super) handoff: &'a Handoff,
 }
 
 /// Where a step stands in its plan, counted from 1.
@@ -112,7 +130,7 @@ impl ConfirmationGate for StepGate {
 
 impl Orchestrator {
     /// Run every step of `plan` inside one slot-stash guard, so the swap is paid once per
-    /// plan, and end with the last step's report.
+    /// plan, and end with the reports of its sinks.
     pub(super) async fn run_plan(&self, plan: Plan, turn: &TurnContext) -> CallEnd {
         tracing::Span::current().record("agents", plan.agents());
         info!(target: "assistd::relay", "relay started");
@@ -165,43 +183,63 @@ impl Orchestrator {
         })
     }
 
-    /// Runs the steps in order, each quarantine removed once its step has reported,
-    /// except the last step's, whose sub-agent is kept for the report to name; what the
+    /// Runs the steps in order, each handed what the steps it names came back with, and
+    /// returns the sinks' reports. A quarantine is removed once its step has reported,
+    /// except a sink's, whose sub-agent is kept for its report to name; what the
     /// sub-agents touched is added to `touched`.
     async fn run_steps(
         &self,
         plan: Plan,
         turn: &TurnContext,
         touched: &mut Vec<Access>,
-    ) -> Result<RelayReport, StepFailed> {
+    ) -> Result<Returned, StepFailed> {
         let steps = plan.rest.len() + 1;
-        let at = |step| StepPosition { step, steps };
+        let handed_on = plan.handed_on();
         turn.emit(LlmEvent::RelayPlanned {
             steps: plan.steps().map(Step::plan).collect(),
         })
         .await;
-        let spec = Arc::clone(&plan.first.spec);
-        let mut run = run_as_step(at(1), spec.name.as_str(), turn, |agent| {
-            self.run_subagent(plan.first, None, agent, turn, touched)
-        })
-        .await?;
-        for (index, step) in plan.rest.into_iter().enumerate() {
-            let StepRun { handoff, .. } = run;
+        let mut handoffs: BTreeMap<usize, Handoff> = BTreeMap::new();
+        let mut sinks: Vec<(usize, StepRun)> = Vec::new();
+        for (step, number) in plan.into_steps().zip(1..) {
+            let position = StepPosition {
+                step: number,
+                steps,
+            };
             let spec = Arc::clone(&step.spec);
-            run = run_as_step(at(index + 2), spec.name.as_str(), turn, |agent| {
-                self.run_subagent(step, Some(&handoff), agent, turn, touched)
+            let handed: Vec<Handed<'_>> = step
+                .after
+                .iter()
+                .map(|earlier| Handed {
+                    step: *earlier,
+                    handoff: &handoffs[earlier],
+                })
+                .collect();
+            let run = run_as_step(position, spec.name.as_str(), turn, |agent| {
+                self.run_subagent(step, &handed, agent, turn, touched)
             })
             .await?;
+            if handed_on.contains(&number) {
+                handoffs.insert(number, run.handoff);
+            } else {
+                sinks.push((number, run));
+            }
         }
-        Ok(run.into_report(None))
+        Ok(sinks
+            .into_iter()
+            .map(|(step, run)| StepReport {
+                step,
+                report: run.into_report(None),
+            })
+            .collect())
     }
 
-    /// Start a sub-agent on `step` in a new quarantine as `turn`'s sub-agent `agent` and
-    /// report its run.
+    /// Start a sub-agent on `step` in a new quarantine as `turn`'s sub-agent `agent`,
+    /// handed `handed`, and report its run.
     async fn run_subagent(
         &self,
         step: Step,
-        previous: Option<&Handoff>,
+        handed: &[Handed<'_>],
         agent: AgentId,
         turn: &TurnContext,
         touched: &mut Vec<Access>,
@@ -219,16 +257,17 @@ impl Orchestrator {
         let permissions = Permissions::from(&step.spec.capabilities);
         let egress = permissions.web.then(|| self.egress(Arc::clone(&gate)));
         let host_reads =
-            subagent_host_reads(&permissions, &step.inputs, !images.is_empty(), previous);
-        let previous = previous.map(|handoff| &handoff.report);
+            subagent_host_reads(&permissions, &step.inputs, !images.is_empty(), handed);
         let mut inputs = step.inputs;
-        for saved in previous.into_iter().flat_map(RelayReport::saved_paths) {
+        for saved in handed
+            .iter()
+            .flat_map(|handed| handed.handoff.report.saved_paths())
+        {
             show_also(&mut inputs, saved);
         }
         let quarantine =
             Quarantine::create(&self.deps.dir, &self.policy.sandbox, inputs.clone(), egress)
                 .await?;
-        let input_dir = quarantine.input_dir();
         let world = SubAgentWorld {
             quarantine: &quarantine,
             inputs: &inputs,
@@ -236,16 +275,8 @@ impl Orchestrator {
             host_reads: host_reads.as_ref(),
         };
         let definition = self.subagent_definition(&step.spec, permissions, &world, gate, turn);
-        let text = match previous {
-            Some(report) => {
-                let handed = report.relocated(|saved| mounted_at(&input_dir, &inputs, saved));
-                let handed = handed.render(self.result_tokens());
-                format!("{}\n\n{HANDOFF_INTRO}\n{handed}", step.brief.task)
-            }
-            None => step.brief.task,
-        };
         let task = AgentTask {
-            text,
+            text: self.task_with_handed(step.brief.task, handed, &quarantine.input_dir(), &inputs),
             attachments: images,
         };
         let child = self
@@ -262,6 +293,33 @@ impl Orchestrator {
         };
         self.report_from(sub_agent, task, agent, turn, touched)
             .await
+    }
+
+    /// `task` followed by the reports of `handed`, each naming its files where `inputs`
+    /// shows them below `input_dir` and cut to an equal part of the share handed reports
+    /// take; `task` alone when nothing is handed.
+    fn task_with_handed(
+        &self,
+        task: String,
+        handed: &[Handed<'_>],
+        input_dir: &Path,
+        inputs: &[MountedInput],
+    ) -> String {
+        if handed.is_empty() {
+            return task;
+        }
+        let reports: Vec<StepReport> = handed
+            .iter()
+            .map(|handed| StepReport {
+                step: handed.step,
+                report: handed
+                    .handoff
+                    .report
+                    .relocated(|saved| mounted_at(input_dir, inputs, saved)),
+            })
+            .collect();
+        let handed = render_sharing(&reports, self.history_share(HANDOFF_PERCENT));
+        format!("{task}\n\n{HANDOFF_INTRO}\n{handed}")
     }
 
     /// `child` with its model steps giving way on the lane `turn` holds, if it holds one:

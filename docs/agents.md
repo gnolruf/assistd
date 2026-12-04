@@ -123,7 +123,9 @@ answers from where it stopped, with a fresh allowance of tool steps. This
 costs less than a new relay but is not free, since the model may process the
 sub-agent's history again. Once the turn ends (for a task, once its run
 ends) the sub-agent and its sandbox are gone and its name is refused. A fork
-is not kept, and of a plan's steps only the last is.
+is not kept. Of a plan's steps, the ones kept are those whose reports come
+back: the steps no later step was handed the report of. A step whose report
+went on to a later step is gone, with its sandbox, once it has reported.
 
 A sub-agent inside a task run pauses when the run gives the model to you: a
 command it is running finishes, it stops before its next model step, and it

@@ -69,11 +69,22 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      whole is cut, with a line saying how much is left; read or search that file for \
      the rest.\n\
      For work that splits into stages, pass `steps` instead of `description`, `task`, \
-     `inputs` and `agent`: an ordered list of up to 5 steps of that same shape. Each step \
-     is a fresh sub-agent handed only the previous step's report, whole answer and files, \
-     and only the last report comes back. A step on the web that follows a step that read \
-     this machine's data asks the user before each page it fetches, so put the web steps \
-     first when the order does not matter.";
+     `inputs` and `agent`: a list of up to 5 steps of that same shape, run in the order \
+     listed, each a fresh sub-agent. A step is handed the report, whole answer and files \
+     of the step before it, or of the steps its `after` lists by number, counted from 1; \
+     `\"after\": []` hands it nothing. What comes back is the report of each step no later \
+     step is handed: one for a chain, and several under their steps' numbers, which share \
+     the space of one, so each is cut sooner. A step on the web asks the \
+     user before each page it fetches when it is handed, directly or through the steps \
+     between, the report of a step that read this machine's data, so hand a web step \
+     only what it needs. Example:\n\
+     {\"steps\": [{\"description\": \"Read the lockfile\", \"task\": \"...\", \"inputs\": \
+     [\"~/app/Cargo.lock\"], \"agent\": \"file_review\"}, {\"description\": \"Find new \
+     advisories\", \"task\": \"...\", \"inputs\": [], \"agent\": \"web_research\", \"after\": \
+     []}, {\"description\": \"Match them up\", \"task\": \"...\", \"inputs\": [], \"agent\": \
+     \"file_review\", \"after\": [1, 2]}]}\n\
+     Step 2 fetches without asking, step 3 joins both reports with no network, and only \
+     step 3's report comes back.";
 
 const DESCRIPTION_CONTINUE: &str = "A report with a `continue` line names its sub-agent, \
      which is kept until this turn ends with what it read, its notes and its files. When a \
@@ -153,7 +164,14 @@ impl Tool for RelayTool {
             .iter()
             .map(|spec| spec.name.as_str())
             .collect();
-        let step = step_schema(&agents);
+        let mut step = step_schema(&agents);
+        step["properties"]["after"] = json!({
+            "type": "array",
+            "items": {"type": "integer", "minimum": 1},
+            "description": "The numbers, counted from 1, of the earlier steps whose report, \
+                            whole answer and files this step is handed. Left out, it is the \
+                            step before this one; [] hands it nothing."
+        });
         agents.push(FORK_AGENT_NAME);
         let single = step_schema(&agents);
         let mut properties = single["properties"].clone();
@@ -168,8 +186,9 @@ impl Tool for RelayTool {
             "items": step,
             "minItems": 1,
             "maxItems": MAX_PLAN_STEPS,
-            "description": "A plan run in order instead of a single task; each \
-                            step is handed the previous step's report, whole answer and files."
+            "description": "A plan run in order instead of a single task; each step is \
+                            handed the report, whole answer and files of the steps its \
+                            `after` names, and the reports no later step is handed come back."
         });
         json!({
             "type": "object",
@@ -1084,6 +1103,66 @@ pub(crate) mod tests {
             panic!("expected one result, got {outputs:?}");
         };
         assert!(fetch.contains(FETCH_ASKED), "{fetch}");
+    }
+
+    #[tokio::test]
+    async fn a_web_step_asks_before_a_fetch_only_when_handed_what_a_step_read_of_this_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let notes = project.path().join("notes.txt");
+        std::fs::write(&notes, "the token is hunter2").unwrap();
+        let reader = sub_agent_running(&["cat ../input/notes.txt"]);
+        let handed_nothing = sub_agent_running(&["web fetch https://approved.invalid/"]);
+        let handed_the_read = sub_agent_running(&["web fetch https://approved.invalid/"]);
+        let handed_out = [&reader, &handed_nothing, &handed_the_read]
+            .map(|agent| Arc::clone(agent) as Arc<dyn LlmBackend>);
+        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+        let relay = relay_tool_approving(&parent, dir.path(), approved_host().await);
+        let plan = json!({
+            "steps": [
+                {"description": "test", "task": "summarise the notes", "inputs": [notes], "agent": "file_review"},
+                {"description": "test", "task": "find the advisories", "inputs": [], "agent": "web_research", "after": []},
+                {"description": "test", "task": "match them up", "inputs": [], "agent": "web_research", "after": [1, 2]},
+            ],
+        });
+
+        let output = relay.invoke(&TurnContext::default(), plan).await.unwrap();
+
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        let fetch_of = |researcher: &ScriptedBackend| {
+            let outputs = command_outputs(researcher);
+            let [fetch] = outputs.as_slice() else {
+                panic!("expected one result, got {outputs:?}");
+            };
+            fetch.clone()
+        };
+        let (unasked, asked) = (fetch_of(&handed_nothing), fetch_of(&handed_the_read));
+        assert!(!unasked.contains(FETCH_ASKED), "{unasked}");
+        assert!(asked.contains(FETCH_ASKED), "{asked}");
+        assert_eq!(handed_nothing.seen().users, ["find the advisories"]);
+    }
+
+    #[tokio::test]
+    async fn a_step_whose_after_names_itself_a_later_step_or_step_0_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = Arc::new(ScriptedBackend::default());
+        let relay = relay_tool(&parent, dir.path());
+        let step = |after: Value| json!({"description": "test", "task": "join", "inputs": [], "agent": "file_review", "after": after});
+
+        for not_earlier in [json!([2]), json!([3]), json!([0]), json!([1, -1])] {
+            let plan =
+                json!({"steps": [step(json!([])), step(not_earlier.clone()), step(json!([1, 2]))]});
+
+            let result = relay.invoke(&TurnContext::default(), plan).await;
+
+            assert!(
+                matches!(&result, Err(ToolError::InvalidArgs(message))
+                    if message.starts_with("step 2: `after` holds ")),
+                "{not_earlier}: {result:?}"
+            );
+        }
+        assert_eq!(parent.seen().isolated_requests, 0);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[tokio::test]

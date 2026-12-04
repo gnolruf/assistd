@@ -1,6 +1,7 @@
 //! A `relay` call as parsed: a plan of steps, each handed to a kind of sub-agent, a fork's
 //! brief, or a follow-up to a sub-agent the calling run kept.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -71,7 +72,8 @@ impl Call {
     }
 }
 
-/// Steps run in order, each a fresh sub-agent handed only the previous step's report.
+/// Steps run in order, each a fresh sub-agent handed the reports of the earlier steps it
+/// names in `after`. A step no later step names is a sink, whose report the plan returns.
 #[derive(Debug)]
 pub(crate) struct Plan {
     pub(super) first: Step,
@@ -88,7 +90,7 @@ impl Plan {
                 ));
             }
             Some(steps) => parse_steps(steps, agents)?,
-            None => vec![Step::parse(args, agents).map_err(ToolError::InvalidArgs)?],
+            None => vec![Step::parse(args, agents, 1).map_err(ToolError::InvalidArgs)?],
         };
         let mut steps = steps.into_iter();
         let first = steps
@@ -102,6 +104,18 @@ impl Plan {
 
     pub(super) fn steps(&self) -> impl Iterator<Item = &Step> {
         std::iter::once(&self.first).chain(&self.rest)
+    }
+
+    pub(super) fn into_steps(self) -> impl Iterator<Item = Step> {
+        std::iter::once(self.first).chain(self.rest)
+    }
+
+    /// The numbers of the steps whose report a later step is handed; every other step
+    /// is a sink.
+    pub(super) fn handed_on(&self) -> HashSet<usize> {
+        self.steps()
+            .flat_map(|step| step.after.iter().copied())
+            .collect()
     }
 
     pub(super) fn agents(&self) -> String {
@@ -124,15 +138,20 @@ pub(super) struct Step {
     pub(super) search_only: bool,
     /// The web hosts the sub-agent is handed to read; empty unless it reaches the web.
     pub(super) sites: Vec<HostName>,
+    /// The numbers, counted from 1, of the steps whose reports it is handed: ascending,
+    /// none twice, and each lower than the step's own.
+    pub(super) after: Vec<usize>,
 }
 
 impl Step {
-    /// Refuses an `agent` that is not one of `agents`, inputs for one that may read no
-    /// files, inputs that are not absolute after `~` expansion, and sites that are not host
-    /// names or are handed to one off the web.
-    fn parse(args: &Value, agents: &[Arc<AgentSpec>]) -> Result<Self, String> {
+    /// The step `args` describes as step `number` of its plan, counted from 1. Refuses an
+    /// `agent` that is not one of `agents`, inputs for one that may read no files, inputs
+    /// that are not absolute after `~` expansion, sites that are not host names or are
+    /// handed to one off the web, and an `after` that names a step that is not earlier.
+    fn parse(args: &Value, agents: &[Arc<AgentSpec>], number: usize) -> Result<Self, String> {
         let brief = Brief::parse(args)?;
         let inputs = parse_inputs(args)?;
+        let after = parse_after(args, number)?;
         let agent = args.get("agent").and_then(Value::as_str);
         if agent == Some(FORK_AGENT_NAME) {
             return Err(
@@ -186,6 +205,7 @@ impl Step {
             inputs,
             search_only,
             sites,
+            after,
         })
     }
 
@@ -247,12 +267,49 @@ fn parse_steps(steps: &Value, agents: &[Arc<AgentSpec>]) -> Result<Vec<Step>, To
     }
     steps
         .iter()
-        .enumerate()
-        .map(|(index, step)| {
-            Step::parse(step, agents)
-                .map_err(|message| ToolError::InvalidArgs(format!("step {}: {message}", index + 1)))
+        .zip(1..)
+        .map(|(step, number)| {
+            Step::parse(step, agents, number)
+                .map_err(|message| ToolError::InvalidArgs(format!("step {number}: {message}")))
         })
         .collect()
+}
+
+/// The steps whose reports step `number` is handed: those its `after` lists, in step
+/// order, or the step before it when it has no `after`. Refuses an entry that is not the
+/// number of an earlier step.
+fn parse_after(args: &Value, number: usize) -> Result<Vec<usize>, String> {
+    let Some(after) = args.get("after").filter(|after| !after.is_null()) else {
+        let previous = (1..number).next_back();
+        return Ok(previous.into_iter().collect());
+    };
+    let mut earlier = after
+        .as_array()
+        .ok_or("`after` must be an array of step numbers")?
+        .iter()
+        .map(|named| {
+            named
+                .as_u64()
+                .and_then(|named| usize::try_from(named).ok())
+                .filter(|named| (1..number).contains(named))
+                .ok_or_else(|| not_an_earlier_step(named, number))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    earlier.sort_unstable();
+    earlier.dedup();
+    Ok(earlier)
+}
+
+/// Why step `number` cannot be handed the report of what its `after` gives as `named`.
+fn not_an_earlier_step(named: &Value, number: usize) -> String {
+    let earlier = match number {
+        1 => "it is the first step, so its `after` can only be []".to_string(),
+        2 => "it can name only step 1".to_string(),
+        _ => format!("it can name only steps 1 to {}", number - 1),
+    };
+    format!(
+        "`after` holds {named}, but a step is handed only the reports of steps before it,          numbered from 1: {earlier}"
+    )
 }
 
 /// Whether `args` gives `field` a value.

@@ -24,7 +24,7 @@ mod scripted;
 
 pub use assistd_ipc::{CompactionCut, LlmEvent, ToolCall};
 pub use assistd_utils::child_server::ReadyState;
-pub use completion::history::ToolCallRecord;
+pub use completion::history::{COMPACTION_TARGET_PERCENT, ToolCallRecord};
 pub use completion::{LlamaClient, LlamaClientError};
 #[cfg(feature = "test-support")]
 pub use echo::EchoBackend;
