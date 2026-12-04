@@ -109,12 +109,14 @@ impl Shortfall {
     }
 }
 
-/// A sub-agent's last message, how its run ended, `artifacts`, the file the whole
-/// message was saved to after its working notes, what was kept of its `out` directory,
-/// and the name its sub-agent can be continued under, if it was kept.
+/// A sub-agent's last message, how its run ended, how many times the run's history was
+/// compacted, `artifacts`, the file the whole message was saved to after its working
+/// notes, what was kept of its `out` directory, and the name its sub-agent can be
+/// continued under, if it was kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RelayReport {
     status: RelayStatus,
+    compactions: u32,
     answer: String,
     artifacts: PathBuf,
     out: OutFiles,
@@ -122,10 +124,16 @@ pub(super) struct RelayReport {
 }
 
 impl RelayReport {
-    /// A report of a run that left no files.
-    pub(super) fn new(status: RelayStatus, answer: String, artifacts: PathBuf) -> Self {
+    /// A report of a run that left no files and compacted its history `compactions` times.
+    pub(super) fn new(
+        status: RelayStatus,
+        compactions: u32,
+        answer: String,
+        artifacts: PathBuf,
+    ) -> Self {
         Self {
             status,
+            compactions,
             answer,
             artifacts,
             out: OutFiles::default(),
@@ -182,10 +190,19 @@ impl RelayReport {
         }
     }
 
+    /// The report's `compacted` line, which a run that never compacted its history lacks.
+    fn compacted_line(&self) -> String {
+        match self.compactions {
+            0 => String::new(),
+            times => format!("\ncompacted: {times}"),
+        }
+    }
+
     /// The report as tool-result text: an untrusted-data header, every line quoted with
-    /// `> `, the kept files under the `artifacts` line, a `continue` line when the
-    /// sub-agent was kept, and an end marker. The answer is
-    /// sanitised and cut at a line near `budget_tokens`, then a line says what is left.
+    /// `> `, a `compacted` line when the run compacted its history, the kept files under
+    /// the `artifacts` line, a `continue` line when the sub-agent was kept, and an end
+    /// marker. The answer is sanitised and cut at a line near `budget_tokens`, then a
+    /// line says what is left.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
         let answer = sanitised(&self.answer);
         let budget = usize::try_from(budget_tokens)
@@ -198,8 +215,9 @@ impl RelayReport {
             .as_ref()
             .map_or_else(String::new, |name| format!("\ncontinue: {name}"));
         let mut body = format!(
-            "{}\nartifacts: {artifacts}{}{continues}\n\n{shown}",
+            "{}{}\nartifacts: {artifacts}{}{continues}\n\n{shown}",
             self.status.lines(),
+            self.compacted_line(),
             self.out.lines()
         );
         let left = answer[shown.len()..].trim_start_matches('\n');
@@ -274,7 +292,12 @@ pub(super) async fn report_of(
     outcome: AgentOutcome,
     answer_file: PathBuf,
 ) -> Result<RelayReport, SubAgentError> {
-    let AgentOutcome { end, written, .. } = outcome;
+    let AgentOutcome {
+        end,
+        written,
+        compactions,
+        ..
+    } = outcome;
     let status = match end {
         AgentEnd::Answered => RelayStatus::Done,
         AgentEnd::ToolsWithdrawn => RelayStatus::Partial(Shortfall::ToolsWithdrawn),
@@ -286,7 +309,12 @@ pub(super) async fn report_of(
         }
     };
     let answer_file = save_answer(saved_answer(&written), answer_file).await?;
-    Ok(RelayReport::new(status, written.message, answer_file))
+    Ok(RelayReport::new(
+        status,
+        compactions,
+        written.message,
+        answer_file,
+    ))
 }
 
 /// Write `contents` to the new owner-only file `path`, creating its directory,
@@ -690,6 +718,24 @@ mod tests {
             .find("\nIts error path drops the span.\n")
             .expect(&saved);
         assert!(earlier < last, "{saved}");
+    }
+
+    #[tokio::test]
+    async fn run_whose_history_was_compacted_says_how_often_under_its_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let steps = [
+            Step::tool_calls([echo("c-1")]).compacting("read lexer.rs"),
+            Step::tool_calls([echo("c-2")]).compacting("read lexer.rs and parser.rs"),
+            Step::reply("Neither file takes the lock."),
+        ];
+
+        let report = run_of(steps, dir.path().join("relay-1.txt")).await.unwrap();
+
+        let rendered = report.render(1_000);
+        assert!(
+            rendered.contains("> status: done\n> compacted: 2\n> artifacts: "),
+            "{rendered}"
+        );
     }
 
     #[tokio::test]
