@@ -548,6 +548,11 @@ reached the output-token limit on every retry, whose message is then the
 longest of those attempts, and one that failed after some step streamed text,
 whose message is the text of the last step that did. A run that fails before
 any text is a failed tool result, as is one whose file cannot be saved.
+A run whose history was compacted adds a `compacted` line under those with how
+many times, whatever its status: its answer was written from a summary of its
+own earlier steps, and the report is the only thing that leaves the run to say
+so. The loop counts the `HistoryCompacted` events the run streams and
+`AgentOutcome` carries the count.
 The message is shown up to a quarter of the history budget, counted in tokens
 by the history's own estimate; reports shown together, a plan's several sinks
 or the several handed to one step, split that quarter evenly. A longer one is

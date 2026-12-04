@@ -37,8 +37,8 @@ pub struct Written {
     pub message: String,
 }
 
-/// How a run ended, what the agent wrote, how many steps asked for tools, and what its
-/// tool calls touched.
+/// How a run ended, what the agent wrote, how many steps asked for tools, how many times
+/// its history was compacted, and what its tool calls touched.
 #[derive(Debug)]
 pub struct AgentOutcome {
     pub end: AgentEnd,
@@ -46,6 +46,7 @@ pub struct AgentOutcome {
     /// else the text of the last step that streamed any.
     pub written: Written,
     pub tool_steps: u32,
+    pub compactions: u32,
     /// Paths are as the run's tools saw them.
     pub accesses: Vec<Access>,
 }
@@ -61,6 +62,7 @@ pub(super) struct RunRecord {
     /// The current step asked for tools, so its text outlasts the start of the next step.
     called_tools: bool,
     tool_steps: u32,
+    compactions: u32,
     accesses: Vec<Access>,
 }
 
@@ -86,13 +88,15 @@ impl RunRecord {
                 self.tool_steps += 1;
             }
             LlmEvent::ToolResult { accesses, .. } => self.accesses.extend_from_slice(accesses),
+            LlmEvent::HistoryCompacted { .. } => self.compactions += 1,
             _ => {}
         }
     }
 
     /// The outcome of the run that streamed this and ended with `end`.
     pub(super) fn ended(mut self, end: AgentEnd) -> AgentOutcome {
-        let (tool_steps, accesses) = (self.tool_steps, mem::take(&mut self.accesses));
+        let (tool_steps, compactions) = (self.tool_steps, self.compactions);
+        let accesses = mem::take(&mut self.accesses);
         let written = match end {
             AgentEnd::Answered | AgentEnd::ToolsWithdrawn => Written {
                 notes: self.earlier,
@@ -104,6 +108,7 @@ impl RunRecord {
             end,
             written,
             tool_steps,
+            compactions,
             accesses,
         }
     }

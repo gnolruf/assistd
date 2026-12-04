@@ -65,7 +65,11 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      neither you nor the sub-agent had read any of it. A partial report has a `stopped` \
      line saying why the agent did not finish (it ran out of tool calls, its answer was \
      cut off, or the run failed) and holds the last text it wrote: continue the agent, or \
-     build on that and on the file, rather than relaying the same task again. An answer too long to return \
+     build on that and on the file, rather than relaying the same task again. A \
+     `compacted` line counts the times the agent's history was compacted: it answered from \
+     a summary of its earlier steps, which may have dropped what it found. If something it \
+     should have found is missing, split the task rather than relay it again unchanged. \
+     An answer too long to return \
      whole is cut, with a line saying how much is left; read or search that file for \
      the rest.\n\
      For work that splits into stages, pass `steps` instead of `description`, `task`, \

@@ -1,6 +1,7 @@
 //! A backend that plays back scripted model steps and records what it was asked.
 
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,8 +13,8 @@ use tokio::sync::{Notify, mpsc};
 use assistd_ipc::Attachment;
 
 use crate::{
-    LlmBackend, LlmError, LlmEvent, LlmResult, OneShotReply, ReplyLimits, SlotAssignment,
-    StepOutcome, ToolCall, ToolResultPayload, TurnBackend,
+    CompactionCut, LlmBackend, LlmError, LlmEvent, LlmResult, OneShotReply, ReplyLimits,
+    SlotAssignment, StepOutcome, ToolCall, ToolResultPayload, TurnBackend,
 };
 
 /// A point where a scripted step waits until [`Gate::release`]; one never released stalls
@@ -50,6 +51,7 @@ impl Gate {
 #[derive(Debug)]
 enum Beat {
     Say(String),
+    Compact(String),
     Pause(Duration),
     Wait(Arc<Gate>),
     Flood(String),
@@ -60,6 +62,17 @@ impl Beat {
         match self {
             Self::Say(text) => {
                 let _ = tx.send(LlmEvent::Delta { text }).await;
+            }
+            Self::Compact(summary) => {
+                let compacted = LlmEvent::HistoryCompacted {
+                    summary,
+                    cut: CompactionCut {
+                        kept_turns: NonZeroUsize::MIN,
+                        kept_steps: None,
+                    },
+                    elapsed: Duration::ZERO,
+                };
+                let _ = tx.send(compacted).await;
             }
             Self::Pause(duration) => tokio::time::sleep(duration).await,
             Self::Wait(gate) => gate.hold().await,
@@ -122,6 +135,12 @@ impl Step {
         if !text.is_empty() {
             self.beats.push(Beat::Say(text));
         }
+        self
+    }
+
+    /// Report the history compacted into `summary`, with its newest turn left whole.
+    pub fn compacting(mut self, summary: impl Into<String>) -> Self {
+        self.beats.push(Beat::Compact(summary.into()));
         self
     }
 
