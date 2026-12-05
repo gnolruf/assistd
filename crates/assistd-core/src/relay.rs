@@ -73,12 +73,17 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      whole is cut, with a line saying how much is left; read or search that file for \
      the rest.\n\
      For work that splits into stages, pass `steps` instead of `description`, `task`, \
-     `inputs` and `agent`: a list of up to 5 steps of that same shape, run in the order \
-     listed, each a fresh sub-agent. A step is handed the report, whole answer and files \
+     `inputs` and `agent`: a list of up to 16 steps of that same shape, each a fresh \
+     sub-agent. A step is handed the report, whole answer and files \
      of the step before it, or of the steps its `after` lists by number, counted from 1; \
-     `\"after\": []` hands it nothing. What comes back is the report of each step no later \
+     `\"after\": []` hands it nothing. A step starts once the steps it is handed have \
+     reported, so steps that wait on no other may run at the same time. What comes back is the report of each step no later \
      step is handed: one for a chain, and several under their steps' numbers, which share \
-     the space of one, so each is cut sooner. A step on the web asks the \
+     the space of one. A short report leaves its room to the longer ones, and each \
+     sub-agent is told how much room its report has, so the more reports come back the \
+     shorter each is. When more than a few steps fan out, end the plan with one step \
+     whose `after` names them and whose task says how to join their reports, and take \
+     back that one report. A step on the web asks the \
      user before each page it fetches when it is handed, directly or through the steps \
      between, the report of a step that read this machine's data, so hand a web step \
      only what it needs. Example:\n\
@@ -147,9 +152,9 @@ impl Tool for RelayTool {
              time, so give each relay about {}k tokens to read at most: check how big the \
              inputs are first (for example with `wc -c`), leave out build output and \
              dependencies, and split larger work along its natural parts, such as one relay \
-             per crate, package, module or directory. Make several relay calls in one reply \
-             for parts that do not depend on each other; they run one after another, and you \
-             combine their reports. A step whose files hold more than about {}k tokens is \
+             per crate, package, module or directory. Pass parts that do not depend on each \
+             other as steps of one plan, each with `\"after\": []`, so they can run at the \
+             same time; several relay calls in one reply run one after another. A step whose files hold more than about {}k tokens is \
              refused with a list of their largest parts, unless it sets \"search_only\": \
              true because the task only searches them.",
             self.agents_described(),
@@ -190,9 +195,10 @@ impl Tool for RelayTool {
             "items": step,
             "minItems": 1,
             "maxItems": MAX_PLAN_STEPS,
-            "description": "A plan run in order instead of a single task; each step is \
-                            handed the report, whole answer and files of the steps its \
-                            `after` names, and the reports no later step is handed come back."
+            "description": "A plan instead of a single task; each step starts once the \
+                            steps its `after` names have reported and is handed their \
+                            report, whole answer and files, and the reports no later step \
+                            is handed come back."
         });
         json!({
             "type": "object",
@@ -362,7 +368,7 @@ pub(crate) mod tests {
         ApprovalGate, Approvals, SharedDirs, ToolRegistry, VisionGate, YieldableLane,
     };
 
-    use super::test_lane::ScriptedLane;
+    use super::test_lane::{OneSpareLane, ScriptedLane};
     use super::*;
     use crate::agent::{AgentDefinition, AgentEnd, AgentHost};
     use crate::bus::EventSink;
@@ -637,6 +643,97 @@ pub(crate) mod tests {
             .map(|result| result.call_id.as_str())
             .collect();
         assert_eq!(calls_made, ["c-1", "c-2"]);
+    }
+
+    #[tokio::test]
+    async fn a_sub_agent_decodes_on_the_slot_of_each_lane_its_task_run_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let first_step = Gate::new();
+        let sub_agent = Arc::new(ScriptedBackend::new([
+            Step::default().waiting_at(&first_step),
+            Step::reply("Done."),
+        ]));
+        let handed_out = Arc::clone(&sub_agent) as Arc<dyn LlmBackend>;
+        let parent = Arc::new(ScriptedBackend::default().handing_out([handed_out]));
+        let relay = relay_tool(&parent, dir.path());
+        let step = json!({"description": "test", "task": "say done", "inputs": [], "agent": "file_review" });
+        let lane = Arc::new(ScriptedLane::default());
+        lane.renumber(2);
+        let turn = TurnContext::default().on_lane(Arc::clone(&lane) as Arc<dyn YieldableLane>);
+        let run_regains_another_lane = async {
+            first_step.reached().await;
+            lane.ask_for();
+            lane.given_up().await;
+            lane.renumber(1);
+            lane.hand_back();
+        };
+
+        let (output, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(relay.invoke(&turn, step), run_regains_another_lane)
+        })
+        .await
+        .expect("the relay goes on once a lane is held again");
+
+        let output = output.unwrap();
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        assert_eq!(
+            sub_agent.seen().slots,
+            [SlotAssignment::Pinned(2), SlotAssignment::Pinned(1)]
+        );
+    }
+
+    #[tokio::test]
+    async fn steps_that_wait_on_no_other_run_at_once_only_while_one_holds_a_lane_of_its_own() {
+        let independent = |task: &str| json!({"description": "test", "task": task, "inputs": [], "agent": "file_review", "after": []});
+        let plan = json!({"steps": [independent("read the notes"), independent("read the log")]});
+        for spare_lane in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let gates = [Gate::new(), Gate::new()];
+            let sub_agents = gates.each_ref().map(|gate| {
+                Arc::new(ScriptedBackend::new(
+                    [Step::reply("Done.").waiting_at(gate)],
+                ))
+            });
+            let handed_out = sub_agents
+                .each_ref()
+                .map(|sub_agent| Arc::clone(sub_agent) as Arc<dyn LlmBackend>);
+            let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+            let relay = relay_tool(&parent, dir.path());
+            let turn = match spare_lane {
+                true => TurnContext::default().with_spare_lanes(Arc::<OneSpareLane>::default()),
+                false => TurnContext::default(),
+            };
+            let both_decoding_before_either_ends = async {
+                let [first, second] = &gates;
+                first.reached().await;
+                let together =
+                    tokio::time::timeout(Duration::from_millis(200), second.reached()).await;
+                first.release();
+                second.release();
+                together.is_ok()
+            };
+
+            let (output, at_once) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    relay.invoke(&turn, plan.clone()),
+                    both_decoding_before_either_ends
+                )
+            })
+            .await
+            .expect("both steps report");
+
+            let output = output.unwrap();
+            assert_eq!(output.exit_code, 0, "{}", output.output);
+            assert_eq!(at_once, spare_lane, "{}", output.output);
+            let on_lane = |lane: u32| {
+                let decoded_there = |sub_agent: &&Arc<ScriptedBackend>| {
+                    sub_agent.seen().slots == [SlotAssignment::Pinned(lane)]
+                };
+                sub_agents.iter().filter(decoded_there).count()
+            };
+            let expected = if spare_lane { (1, 1) } else { (2, 0) };
+            assert_eq!((on_lane(0), on_lane(1)), expected);
+        }
     }
 
     #[tokio::test]

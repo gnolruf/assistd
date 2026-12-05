@@ -44,7 +44,7 @@ impl TurnBackend for YieldingBackend {
 
     async fn step(&self, tools: Vec<Value>, tx: mpsc::Sender<LlmEvent>) -> LlmResult<StepOutcome> {
         loop {
-            if !self.lane.give_way().await {
+            if self.lane.give_way().await.is_none() {
                 return Err(LlmError::Unavailable(CANCELLED_WHILE_YIELDED.into()));
             }
             tokio::select! {

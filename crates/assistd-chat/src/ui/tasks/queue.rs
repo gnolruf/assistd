@@ -67,6 +67,7 @@ fn status_line(snapshot: &TaskQueueSnapshot, theme: &Theme) -> Line<'static> {
         .map(|lane| match lane {
             LaneHolder::Main => "chat".to_string(),
             LaneHolder::Task { run } => format!("run {run}"),
+            LaneHolder::SubAgent => "sub-agent".to_string(),
             LaneHolder::Idle => "idle".to_string(),
         })
         .collect::<Vec<_>>()

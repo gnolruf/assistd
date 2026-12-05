@@ -1,16 +1,19 @@
 //! `TurnAdmission`: who may use the model next. Everything that wants a model lane
 //! waits in one queue, a user turn placed in it as `[tasks] interruption` says.
 
+use std::future::pending;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use parking_lot::Mutex as StdMutex;
 use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
 use assistd_config::Config;
 use assistd_ipc::{Event, EventBody, TaskQueueSnapshot};
+use assistd_tools::{HeldLane, SpareLanes};
 
 use self::activity::{Activity, ActivityWatch, Work};
 use self::interaction::{InteractionTurn, UserInteraction};
@@ -175,6 +178,16 @@ impl TurnAdmission {
     /// lane and, in `interrupt` mode, makes the run on it yield.
     fn begin_turn(&self) -> InteractionTurn {
         self.interaction.begin_turn(self.interaction_quiet_time())
+    }
+}
+
+#[async_trait]
+impl SpareLanes for TurnAdmission {
+    async fn spare(&self) -> Box<dyn HeldLane> {
+        match self.task_queue.queue_sub_agent().granted().await {
+            Some(lane) => Box::new(lane),
+            None => pending().await,
+        }
     }
 }
 

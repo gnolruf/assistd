@@ -167,12 +167,13 @@ impl Activity {
         self.presence == SettledPresence::Active
     }
 
-    /// Each lane's holder as the wire shows it: a task run, else the main backend on
-    /// its own lane.
+    /// Each lane's holder as the wire shows it: a task run or a sub-agent, else the main
+    /// backend on its own lane.
     pub(super) fn lane_holders(&self) -> Vec<LaneHolder> {
         (0..self.lanes.get())
             .map(|lane| match self.holders.get(&lane) {
                 Some(&LaneUse::Run(run)) => LaneHolder::Task { run },
+                Some(LaneUse::SubAgent) => LaneHolder::SubAgent,
                 _ if lane == MAIN_LANE => LaneHolder::Main,
                 _ => LaneHolder::Idle,
             })

@@ -5,6 +5,7 @@
 [model]
 # name = "unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M"  # owner/repo:quant; downloaded on first use
 # context_length = 8192
+# parallel = 1  # turns decoded at once, each with its own context; context memory grows with it
 # server_binary = "llama-server"  # also runs the embedding server
 # port = 8385  # on 127.0.0.1
 # gpu_layers = 9999  # 9999 offloads every layer

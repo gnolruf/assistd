@@ -2,6 +2,7 @@
 //! frees GPU resources on demand and auto-wakes when a query arrives.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -199,6 +200,8 @@ pub struct PresenceManager {
     api_key: ApiKey,
     slot_dir: SlotDir,
     presets: ModelPresets,
+    /// Set once the model loaded with one slot after failing with `model.parallel`.
+    one_slot_only: AtomicBool,
     control: LlamaServerControl,
     /// The shutdown forwarder and detached wakes, joined by [`Self::shutdown`].
     tasks: TaskTracker,
@@ -258,6 +261,7 @@ impl PresenceManager {
             api_key,
             slot_dir,
             presets,
+            one_slot_only: AtomicBool::new(false),
             control,
             tasks,
             current_inner_shutdown,
@@ -852,7 +856,49 @@ impl PresenceManager {
         Ok(())
     }
 
+    /// Start the server and load the model with `model.parallel` slots. When that load
+    /// fails and one slot then loads, every later start uses one slot too.
     async fn cold_start(&self) -> Result<(), PresenceError> {
+        let one_slot = self.one_slot_only.load(Ordering::Relaxed);
+        let failed = match self.start_and_load(one_slot).await {
+            Err(error) if !one_slot && self.may_fail_for_its_slots(&error) => error,
+            outcome => return outcome,
+        };
+        let parallel = self.model.parallel.get();
+        warn!(
+            target: "assistd::presence",
+            parallel,
+            "the model did not load with model.parallel = {parallel}; trying one slot: {failed}"
+        );
+        if self.start_and_load(true).await.is_err() {
+            return Err(failed);
+        }
+        self.one_slot_only.store(true, Ordering::Relaxed);
+        warn!(
+            target: "assistd::presence",
+            parallel,
+            "the model loaded with one slot only, so turns run one at a time: \
+             model.parallel = {parallel} needs more memory than is free; lower it"
+        );
+        Ok(())
+    }
+
+    /// Whether `error` is the model's process exiting mid-load while more than one slot
+    /// was asked for, which one slot's smaller context may not do.
+    fn may_fail_for_its_slots(&self, error: &PresenceError) -> bool {
+        let load_failed = matches!(
+            error,
+            PresenceError::LoadWait {
+                source: LlamaServerError::LoadFailed { .. },
+                ..
+            }
+        );
+        load_failed && self.model.parallel.get() > 1
+    }
+
+    /// Start a server whose models load with `model.parallel` slots, or with one when
+    /// `one_slot`, and load the model.
+    async fn start_and_load(&self, one_slot: bool) -> Result<(), PresenceError> {
         self.signal_inner_shutdown();
         let (inner_tx, inner_rx) = watch::channel(false);
         *self.current_inner_shutdown.lock() = Some(inner_tx);
@@ -867,6 +913,7 @@ impl PresenceManager {
             self.slot_dir.clone(),
             self.presets.clone(),
         );
+        let spec = if one_slot { spec.with_one_slot() } else { spec };
         let service = match ChildServer::start(spec, inner_rx).await {
             Ok(service) => service,
             Err(e) => {
@@ -1223,6 +1270,7 @@ pub(crate) mod tests {
             api_key,
             slot_dir: SlotDir::new("/does/not/exist/slots".into()),
             presets: ModelPresets::new("/does/not/exist/presets.ini".into(), None),
+            one_slot_only: AtomicBool::new(false),
             control,
             tasks: TaskTracker::new(),
             current_inner_shutdown: Arc::new(StdMutex::new(None)),

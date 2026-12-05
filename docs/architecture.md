@@ -128,9 +128,11 @@ A new kind of work belongs to one of the two mechanisms:
 
 Nothing takes a server slot without a lease, and background work keeps
 no list of jobs in memory, runs on no timer of its own and is handed
-nothing by the code that creates it. A request made inside a turn (a
-relay's sub-agent, the safety judge) is part of that turn and has no
-entry of its own.
+nothing by the code that creates it. A request made inside a turn (the
+safety judge, a relay's sub-agent on the turn's own lane) is part of that
+turn and has no entry of its own. A sub-agent that runs beside its turn
+is an entry of its own. Either way a sub-agent's requests name the slot
+of the lane held for them, so they decode on no other.
 
 ### Activity and permits
 
@@ -178,9 +180,11 @@ sees `Activity`.
 ### The queue
 
 There is one lane per server slot, probed from `/props` with vision
-support and probed again after a reload. Lane 0 is the main lane, on the
-main backend's slot. The other lanes are for task runs, each pinned to
-its slot with `id_slot`. `TaskQueue`
+support and probed again after a reload: `model.parallel` of them, one
+unless the user sets more. Lane 0 is the main lane, on the main backend's
+slot. The other lanes are for task runs and for the sub-agents a user
+turn's plan runs at once, each pinned to its slot with `id_slot`.
+`TaskQueue`
 (`crates/assistd-core/src/admission/queue.rs`) records what holds each
 lane and everything waiting for one, in the order it starts. A
 `LaneLease` is the only way to hold a lane, and dropping it frees the
@@ -190,6 +194,7 @@ lane.
 |----------------|-------------------------------------------------------------------------------------------|------------------------------------------------|----------------------------------------------------------|
 | User turn      | Behind the waiting turns and refines, ahead of the runs. Under `after_queue`, see below.  | The main lane.                                 | It is free.                                              |
 | Prompt refine  | Behind the waiting turns and refines, ahead of the runs.                                  | The main lane.                                 | It is free.                                              |
+| Sub-agent      | Behind the waiting sub-agents, ahead of the runs.                                         | A lane other than the main one.                | One is free. Never while the main lane is the only one.  |
 | Task run       | Last. A run that gave up its lane, to a confirmation or to the user, goes back in first.  | The main lane when it is the only one, else another lane. | Its lane is free, the queue is not paused, and `waiting_runs_held` gives no reason. |
 | Session title  | Last.                                                                                     | The main lane.                                 | No other entry takes the main lane now, and presence has settled in `Active`. |
 
@@ -214,13 +219,14 @@ which starts it.
 
 A lease is not the model: the holder wakes the daemon next. A user turn,
 a refine and a task run take a request guard as a query does, which
-loads the model if it is not loaded. A title only goes ahead if the
+loads the model if it is not loaded. A sub-agent decodes under its
+turn's guard. A title only goes ahead if the
 daemon is still `Active`, so it never wakes it. A user turn takes the
 user-turn lock last, so a branch operation never waits for a lane.
 
 `EventBody::TaskQueue` broadcasts the runs, the waiting user turns, each
-lane's holder, the pause flag and the interaction's hold. Refines and
-titles are not listed.
+lane's holder, the pause flag and the interaction's hold. Waiting
+refines, sub-agents and titles are not listed.
 
 ### Backlogs
 
@@ -344,10 +350,14 @@ aside, a `SlotHolder` (`Main`, `TaskRun`). Before each request a
 backend with a holder calls `switch_to`, which saves the slot for whichever
 holder has it and restores the target's file (skipping the restore
 if the child changed since the save), deleting the file once restored.
-`preserve_across` saves the holder before a group of unkeyed sub-agent
-requests and restores it after, so a relay inside a task run keeps that run's
-slot; with more than one slot the main backend keeps slot 0 to itself, so
-the group runs without either. A file is deleted when its holder ends (a finished run, `/new`),
+`set_aside` saves the holder and leaves the slot to requests made for no
+holder, and the holder's next `switch_to` restores it. A relay's sub-agent
+has the slot set aside whenever it decodes on the main lane, whatever the
+slot count, since its requests are pinned to that lane's slot.
+`preserve_across` wraps a group of such requests in a `set_aside` and the
+restore: a one-shot request names no slot, so it is wrapped only while the
+server has one slot.
+A file is deleted when its holder ends (a finished run, `/new`),
 and past two suspended runs the oldest run's file is dropped. The stash applies
 these transitions one at a time on a task it owns, so one that has begun
 finishes even when the turn that asked for it is interrupted. Any failure only
@@ -376,14 +386,30 @@ headroom under `[sleep]`, and a query wakes it. `Sleeping` records why.
 The router gives every model it loads the flags on its own command line, and
 a flag given there overrides a preset. So `model.context_length` is not passed
 as `-c`: each launch writes a presets file (`--models-preset`,
-`~/.cache/assistd/model-presets.ini`) whose `[*]` section sets it for every
-model, and whose `[assistd-ocr]` section, present while `documents.ocr.model`
-is set, serves that model under the name `assistd-ocr` with a context of its
+`~/.cache/assistd/model-presets.ini`) whose `[*]` section sets `parallel` to
+`model.parallel` and `ctx-size` to that many times `model.context_length`
+for every model. Naming the slot count makes llama-server divide the context
+evenly among its slots, so each lane decodes in a context of
+`context_length` tokens that no other lane's turn can fill, and the
+context's memory grows with the count. The `[assistd-ocr]` section, present
+while `documents.ocr.model`
+is set, serves that model under the name `assistd-ocr` with one slot and a
+context of its
 own: one page image of up to 4,100 tokens, its prompt, and a transcription of
 up to 4,096. The section is not named after the model itself, because the
 router refuses to download a model a preset already defines.
 `model.gpu_layers` and `model.custom_args` stay on the command line and reach
-both models.
+both models; `custom_args` may not set the slot count or how slots share the
+context.
+
+A model that does not fit is found at its load, not before: the router lists
+a model whose process exited as a failed load, which ends the wait for it
+with `LlamaServerError::LoadFailed`. When that happens on a start from
+`Sleeping` with `model.parallel` above 1, the presence manager stops the
+server, starts it again with one slot, and if the model then loads keeps to
+one slot until the daemon restarts, with a warning in the log that names the
+setting. The queue follows the slot count the server reports, so plans and
+task runs then share the one lane.
 
 While `Drowsy`, the presence manager can lend the idle server to a second
 model (`lend_while_drowsy`), which is how pages are transcribed (see
@@ -476,9 +502,11 @@ tools offered, so the server reuses the cached prompt; a reply that calls a
 tool or is empty is asked for again without tools, and only when that also
 fails does compaction fall back to dropping old steps without a summary. Its
 system prompt gives its final message a shape it can check as it writes: the
-answer in one short paragraph, at most ten bullets of sourced facts, about 400
-words, and anything more after those, where the saved file keeps it. The cut a
-relay result makes is far above that and is not mentioned. The prompt also
+answer in one short paragraph, at most ten bullets of sourced facts, a length
+in words, and anything more after those, where the saved file keeps it. The
+length is what the report is sure to be shown at where it goes: about 400
+words, or fewer when the reports it is shown beside leave it less than that
+(see below), and never under 50. The prompt also
 states how many tool steps it has, and tells it to keep notes in a file in its
 home as it goes, so compaction and a cut-off run lose less.
 Its step ceiling is the main turn's: after 200 tool-calling steps, or a call
@@ -555,7 +583,12 @@ so. The loop counts the `HistoryCompacted` events the run streams and
 `AgentOutcome` carries the count.
 The message is shown up to a quarter of the history budget, counted in tokens
 by the history's own estimate; reports shown together, a plan's several sinks
-or the several handed to one step, split that quarter evenly. A longer one is
+or the several handed to one step, share that quarter. A report shorter than
+an equal part is shown whole and what it leaves goes to the longer ones, so no
+report gets less than an equal part unless it asks for less. That equal part
+is what each sub-agent's prompt gives as the length to aim for: for a sink, a
+part among the plan's sinks, and for a step handed on, a part among the most
+reports any step naming it is handed. A longer one is
 cut at the end of a line and
 followed by a line saying how much is left and naming the saved file, so a
 cut is never silent; the registry's `OutputCap` does not cut a relay result a
@@ -661,7 +694,7 @@ call: a plan, a fork, a follow-up. Its files are the stages of a call:
 | `presentation`      | `report.rs`, `answers.rs`, `artifacts.rs` | the `RelayReport`, the saved answer and the kept files    |
 
 The model starts a sub-agent with the `relay` tool (`description`, `task`,
-`inputs`, `agent`, or `steps`: a plan of up to five such steps, each of which
+`inputs`, `agent`, or `steps`: a plan of up to 16 such steps, each of which
 may name in `after` the earlier steps it is handed), registered in
 `assistd-core` beside `run` whenever tools are. `agent` names an `AgentSpec`
 of `assistd-config`: its name, when the model should pick it, its own
@@ -711,18 +744,39 @@ measured in milliseconds. The refusal names the largest entries of the inputs,
 so the model can split the work, and a step that sets `search_only` (it greps
 rather than reads its inputs through) skips the check. The tool description
 states the budget and asks for relays of about half of it, one per natural part
-such as a crate or module, with independent parts requested together. Each call
+such as a crate or module, with independent parts as steps of one plan that
+name no earlier step, and a wide fan-out ended by one step that joins it. Each call
 creates a fresh `Quarantine` under `~/.cache/assistd/relays` (emptied at daemon
 start), gives the sub-agent a registry holding `run` over the quarantine's
-commands and whatever its permissions add, and runs it inside `SlotStash::preserve_across`. A plan's steps run
-one at a time in the order listed, inside one `preserve_across`, each in its
-own quarantine.
+commands and whatever its permissions add, and pins its requests to the slot
+of the lane its run has a seat on.
+
+A sub-agent's run, a plan's step or a follow-up, takes a seat before it
+starts and keeps it until it has reported. The seat is a lane of the run's
+own when the queue grants its sub-agent entry one, which leaves the calling
+turn's slot and the prompt cached there alone. Otherwise it is the calling
+turn's lane, which the sub-agents of a call use one at a time: the main
+lane's slot, set aside in the `SlotStash`, for a user turn, and for a task
+run the slot of whichever lane the run holds at each model step. A
+sub-agent on a task lane's slot replaces the run's cached prompt there,
+which the run processes again at its next step. Only a user turn's
+`TurnContext` carries `SpareLanes`, so a task run's sub-agents always take
+its own lane: a prompt of theirs parks the whole run, which gives up its
+lane and its hold on the model being awake.
+
+A step starts once every step its `after` names has reported and it has a
+seat, so steps with no path between them run at the same time on a server
+with `model.parallel` above 1, as many as have a lane, and one at a time
+on the calling turn's lane otherwise. The steps are futures of the relay's
+own tool call, polled together and never spawned, so cancelling the turn
+drops them all, and the first step to fail ends the others. The chat shows
+one prompt at a time, so the sub-agents of a plan ask theirs under one
+lock: a second prompt waits until the first is answered.
 
 A plan is a graph. A step's `after` lists the numbers, counted from 1, of the
 steps it is handed: left out, the step before it, so a plan without any is a
 chain, and `[]` for a step handed nothing. Parsing refuses a number that is
-not lower than the step's own, so the graph has no cycle and the listed order
-is an order it can run in. Each handed step's rendered `RelayReport` goes
+not lower than the step's own, so the graph has no cycle. Each handed step's rendered `RelayReport` goes
 beneath the task under a line naming its step, and its saved answer and kept
 files are extra inputs. The reports sit in the step's first message, which
 compaction never folds, so together they take the quarter of the history
@@ -753,8 +807,8 @@ this machine:
 | Edge       | From, to                                        | Transform                                                                     | Budget                                                                | Taint                                                                                                                                        |
 |------------|-------------------------------------------------|-------------------------------------------------------------------------------|-----------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
 | Brief      | caller to a new sub-agent                       | `task` as its first message; `inputs` mounted read-only; `attachments`        | `inputs` refused past twice the history budget unless `search_only`   | A web step asks once when the caller has read this machine. Images start the sub-agent as having read it.                                    |
-| Handoff    | a step to a later step that names it in `after` | the rendered `RelayReport` under the task; its answer file and `out/` mounted | 25% of the budget, across all the reports one step is handed          | `Handoff::read_host` of any step it names starts the step as having read this machine.                                                       |
-| Result     | a sink to the caller                            | the rendered `RelayReport` as the tool result                                 | 25%, across the sinks                                                 | The call is a host read when any step could reach host data. The answer saves under `relays-host-free/` only when neither side had read any. |
+| Handoff    | a step to a later step that names it in `after` | the rendered `RelayReport` under the task; its answer file and `out/` mounted | 25% of the budget, shared by need among the reports one step is handed | `Handoff::read_host` of any step it names starts the step as having read this machine.                                                       |
+| Result     | a sink to the caller                            | the rendered `RelayReport` as the tool result                                 | 25%, shared by need among the sinks                                   | The call is a host read when any step could reach host data. The answer saves under `relays-host-free/` only when neither side had read any. |
 | Follow-up  | caller to a kept sub-agent                      | `task` as its next user message                                               | none                                                                  | as a brief                                                                                                                                   |
 | Fork       | caller to a fork                                | a copy of the history, then the brief                                         | the whole history                                                     | shares the caller's `HostReads`                                                                                                              |
 | Compaction | a history to itself                             | a summary in place of the folded messages                                     | trims to 40% of the room; the summary to `chat.summary_target_tokens` | The main branch's is recomputed from every saved row, summarized or not. A sub-agent's `HostReads` lives outside its history.                |
@@ -927,7 +981,7 @@ cancelled and announced as `StatusKind::YieldedToUser`, so its partial output is
 dropped. A tool call in flight finishes first. A relay in flight pauses the same
 way: its sub-agent's model steps give way on the run's lane, so the step in flight
 is redone when the run has a lane again and the steps it finished are not, and
-the shared slot is set aside again for its unkeyed requests. The yielded run
+its requests move to that lane's slot, the main lane's set aside again for them. The yielded run
 waits first in the queue as `Suspended(UserInteraction)`, its slot state stashed.
 Under `after_task` the turn takes the lane once the run ends, ahead of the queue.
 Under `after_queue` it joins the queue as a user-turn item, behind any turns already

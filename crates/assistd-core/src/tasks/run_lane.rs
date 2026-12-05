@@ -60,6 +60,11 @@ impl RunLane {
             .is_some_and(|held| held.lease.on_main_lane())
     }
 
+    /// The number of the lane the run holds now.
+    fn held_lane(&self) -> Option<u32> {
+        self.held.0.borrow().as_ref().map(|held| held.lease.lane())
+    }
+
     pub(super) fn release(&self) {
         self.held.0.send_replace(None);
     }
@@ -109,16 +114,15 @@ impl YieldableLane for RunLane {
         }
     }
 
-    async fn give_way(&self) -> bool {
-        if !self.must_yield(&self.tasks.deps.admission.activity()) {
-            return true;
-        }
-        info!(target: "assistd::tasks", run = %self.run, "task run yields to the user's conversation");
-        self.release();
-        let regained = self.regain().await;
-        if regained {
+    async fn give_way(&self) -> Option<u32> {
+        if self.must_yield(&self.tasks.deps.admission.activity()) {
+            info!(target: "assistd::tasks", run = %self.run, "task run yields to the user's conversation");
+            self.release();
+            if !self.regain().await {
+                return None;
+            }
             info!(target: "assistd::tasks", run = %self.run, "task run resumed after the conversation");
         }
-        regained
+        self.held_lane()
     }
 }

@@ -10,6 +10,7 @@ use assistd_ipc::{LlmEvent, RelayStepPlan};
 use assistd_tools::{HostReads, TurnContext};
 
 use super::call::FollowUp;
+use super::lane::Seats;
 use super::plan::{StepPosition, run_as_step};
 use super::{CallEnd, Orchestrator, WEB_RELAY_DECLINED};
 use crate::agent::{AgentTask, kept};
@@ -57,10 +58,12 @@ impl Orchestrator {
             attachments: images,
         };
         let only_step = StepPosition { step: 1, steps: 1 };
-        let run = run_as_step(only_step, spec.name.as_str(), turn, |agent| {
-            self.report_from(sub_agent, task, agent, turn, &mut touched)
-        });
-        let outcome = self.deps.slot_stash.preserve_across(run).await;
+        let seats = Seats::default();
+        let seat = self.seat(turn, &seats).await;
+        let outcome = run_as_step(only_step, spec.name.as_str(), turn, |agent| {
+            self.report_from(sub_agent, task, agent, &seat, turn, &mut touched)
+        })
+        .await;
         let report = outcome.map(|run| run.into_report(Some(name)));
         if let Err(error) = &report {
             info!(target: "assistd::relay", %error, "relay ended without a report");

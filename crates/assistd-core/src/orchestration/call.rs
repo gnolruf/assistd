@@ -1,7 +1,7 @@
 //! A `relay` call as parsed: a plan of steps, each handed to a kind of sub-agent, a fork's
 //! brief, or a follow-up to a sub-agent the calling run kept.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -14,7 +14,7 @@ use super::brief::{Brief, parse_inputs};
 use crate::agent::{Permissions, kept};
 
 /// Most steps one `relay` call may run.
-pub(crate) const MAX_PLAN_STEPS: usize = 5;
+pub(crate) const MAX_PLAN_STEPS: usize = 16;
 
 /// What a continuing call may not pass: the sub-agent is as its first relay made it.
 const FIXED_BY_FIRST_RELAY: [&str; 4] = ["agent", "inputs", "sites", "steps"];
@@ -72,8 +72,9 @@ impl Call {
     }
 }
 
-/// Steps run in order, each a fresh sub-agent handed the reports of the earlier steps it
-/// names in `after`. A step no later step names is a sink, whose report the plan returns.
+/// Steps, each a fresh sub-agent started once the earlier steps it names in `after` have
+/// reported and handed their reports. A step no later step names is a sink, whose report
+/// the plan returns.
 #[derive(Debug)]
 pub(crate) struct Plan {
     pub(super) first: Step,
@@ -110,12 +111,17 @@ impl Plan {
         std::iter::once(self.first).chain(self.rest)
     }
 
-    /// The numbers of the steps whose report a later step is handed; every other step
-    /// is a sink.
-    pub(super) fn handed_on(&self) -> HashSet<usize> {
-        self.steps()
-            .flat_map(|step| step.after.iter().copied())
-            .collect()
+    /// The number of each step whose report a later step is handed, with the most
+    /// reports any step that names it is handed; every other step is a sink.
+    pub(super) fn handed_beside(&self) -> HashMap<usize, usize> {
+        let mut beside = HashMap::new();
+        for step in self.steps() {
+            for earlier in &step.after {
+                let most: &mut usize = beside.entry(*earlier).or_default();
+                *most = step.after.len().max(*most);
+            }
+        }
+        beside
     }
 
     pub(super) fn agents(&self) -> String {

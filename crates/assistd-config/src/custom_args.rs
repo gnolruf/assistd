@@ -73,6 +73,12 @@ impl ServerKind for ModelServer {
     const MANAGED_FLAGS: &'static [&'static str] = &[
         "-c",
         "--ctx-size",
+        "-np",
+        "--parallel",
+        "-kvu",
+        "--kv-unified",
+        "-no-kvu",
+        "--no-kv-unified",
         "--jinja",
         "--no-jinja",
         "--embedding",

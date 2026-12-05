@@ -543,6 +543,8 @@ pub enum LaneHolder {
     Task {
         run: TaskRunId,
     },
+    /// A sub-agent of a turn that holds another lane.
+    SubAgent,
     Idle,
 }
 

@@ -1,5 +1,5 @@
-//! The presets file the router reads at launch: the context every model loads
-//! with, and the OCR model under a name and a context of its own.
+//! The presets file the router reads at launch: the slots and context every model
+//! loads with, and the OCR model under a name, one slot and a context of its own.
 
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -44,10 +44,11 @@ impl ModelPresets {
         &self.path
     }
 
-    /// Write the file for a router whose other models load with `context_length`
-    /// tokens. Errors on an OCR model name that holds a control character.
-    pub(crate) fn write(&self, context_length: NonZeroU32) -> io::Result<()> {
-        let presets = render(context_length, self.ocr_model.as_deref())?;
+    /// Write the file for a router whose other models load with `slots` slots of
+    /// `context_length` tokens each. Errors on an OCR model name that holds a control
+    /// character.
+    pub(crate) fn write(&self, context_length: NonZeroU32, slots: NonZeroU32) -> io::Result<()> {
+        let presets = render(context_length, slots, self.ocr_model.as_deref())?;
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
         }
@@ -56,11 +57,17 @@ impl ModelPresets {
 }
 
 /// The file's text: a key is a server flag without its dashes, `[*]` holds what
-/// every model loads with, and a named section overrides it for that model.
-fn render(context_length: NonZeroU32, ocr_model: Option<&str>) -> io::Result<String> {
+/// every model loads with, and a named section overrides it for that model. The
+/// server divides `ctx-size` evenly among the slots `parallel` names.
+fn render(
+    context_length: NonZeroU32,
+    slots: NonZeroU32,
+    ocr_model: Option<&str>,
+) -> io::Result<String> {
     let ocr_section = ocr_model.map(ocr_section).transpose()?.unwrap_or_default();
+    let all_slots_context = u64::from(context_length.get()) * u64::from(slots.get());
     Ok(format!(
-        "version = 1\n\n[*]\nctx-size = {context_length}\n{ocr_section}"
+        "version = 1\n\n[*]\nparallel = {slots}\nctx-size = {all_slots_context}\n{ocr_section}"
     ))
 }
 
@@ -72,7 +79,7 @@ fn ocr_section(model: &str) -> io::Result<String> {
         ));
     }
     Ok(format!(
-        "\n[{OCR_MODEL_ALIAS}]\nhf-repo = {model}\nctx-size = {OCR_CONTEXT_TOKENS}\n"
+        "\n[{OCR_MODEL_ALIAS}]\nhf-repo = {model}\nparallel = 1\nctx-size = {OCR_CONTEXT_TOKENS}\n"
     ))
 }
 
@@ -81,18 +88,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_ocr_model_gets_a_section_of_its_own_and_cannot_add_another() {
+    fn each_slot_gets_the_whole_context_and_the_ocr_model_one_slot_in_a_section_of_its_own() {
         let context = NonZeroU32::new(65_536).expect("non-zero");
+        let slots = |count| NonZeroU32::new(count).expect("non-zero");
         assert_eq!(
-            render(context, None).unwrap(),
-            "version = 1\n\n[*]\nctx-size = 65536\n"
+            render(context, slots(1), None).unwrap(),
+            "version = 1\n\n[*]\nparallel = 1\nctx-size = 65536\n"
         );
         assert_eq!(
-            render(context, Some("ggml-org/GLM-OCR-GGUF:Q8_0")).unwrap(),
-            "version = 1\n\n[*]\nctx-size = 65536\n\n[assistd-ocr]\n\
-             hf-repo = ggml-org/GLM-OCR-GGUF:Q8_0\nctx-size = 8708\n"
+            render(context, slots(3), Some("ggml-org/GLM-OCR-GGUF:Q8_0")).unwrap(),
+            "version = 1\n\n[*]\nparallel = 3\nctx-size = 196608\n\n[assistd-ocr]\n\
+             hf-repo = ggml-org/GLM-OCR-GGUF:Q8_0\nparallel = 1\nctx-size = 8708\n"
         );
-        let injected = render(context, Some("a/b:Q8_0\n[*]\ntools = all"));
+        let injected = render(context, slots(1), Some("a/b:Q8_0\n[*]\ntools = all"));
         assert_eq!(injected.unwrap_err().kind(), ErrorKind::InvalidInput);
     }
 }
