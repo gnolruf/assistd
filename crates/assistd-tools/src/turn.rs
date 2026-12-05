@@ -20,9 +20,23 @@ pub trait YieldableLane: fmt::Debug + Send + Sync + 'static {
     /// Wait until the user's interaction wants the lane. Cancel-safe.
     async fn yield_requested(&self);
 
-    /// Give the lane up if it is wanted, then wait to hold one again; `false` when the
-    /// run was cancelled first.
-    async fn give_way(&self) -> bool;
+    /// Give the lane up if it is wanted, then wait to hold one again: the number of the
+    /// lane then held, or `None` when the run was cancelled first.
+    async fn give_way(&self) -> Option<u32>;
+}
+
+/// A hold on one model lane, which is free again once this is dropped.
+pub trait HeldLane: fmt::Debug + Send + Sync + 'static {
+    /// The lane's number.
+    fn number(&self) -> u32;
+}
+
+/// Where a turn gets lanes beside its own, for the sub-agents it runs at once.
+#[async_trait]
+pub trait SpareLanes: fmt::Debug + Send + Sync + 'static {
+    /// Wait for a lane nothing holds, other than the main one, and hold it. Never
+    /// resolves while the model has one lane. Cancel-safe.
+    async fn spare(&self) -> Box<dyn HeldLane>;
 }
 
 /// Whether tool calls have read this machine into a history, after which anything the model
@@ -65,8 +79,9 @@ struct CallStream {
 }
 
 /// The turn a tool call belongs to: who answers its prompts, its agent's event stream, the lane
-/// it may have to give up, and what its history has read from this machine. The default belongs
-/// to no turn: prompts are denied, events go nowhere, it holds no lane, and its history is new.
+/// it may have to give up, where it gets lanes for sub-agents, and what its history has read
+/// from this machine. The default belongs to no turn: prompts are denied, events go nowhere,
+/// it holds no lane and gets no other, and its history is new.
 #[derive(Debug, Clone)]
 pub struct TurnContext {
     router: Option<Arc<ConfirmRouter>>,
@@ -74,6 +89,7 @@ pub struct TurnContext {
     agent_ids: AgentIds,
     call: Option<CallStream>,
     lane: Option<Arc<dyn YieldableLane>>,
+    spare_lanes: Option<Arc<dyn SpareLanes>>,
     /// `None` in a quarantine that holds nothing of this machine's, whose reads are not
     /// recorded.
     host_reads: Option<HostReads>,
@@ -89,6 +105,7 @@ impl Default for TurnContext {
             agent_ids: AgentIds::default(),
             call: None,
             lane: None,
+            spare_lanes: None,
             host_reads: Some(HostReads::default()),
             user_images: Arc::default(),
         }
@@ -107,6 +124,12 @@ impl TurnContext {
     /// Run on `lane`, giving it up when the user's interaction asks.
     pub fn on_lane(mut self, lane: Arc<dyn YieldableLane>) -> Self {
         self.lane = Some(lane);
+        self
+    }
+
+    /// Run sub-agents beside the turn's own lane on the lanes `spare_lanes` grants.
+    pub fn with_spare_lanes(mut self, spare_lanes: Arc<dyn SpareLanes>) -> Self {
+        self.spare_lanes = Some(spare_lanes);
         self
     }
 
@@ -208,6 +231,11 @@ impl TurnContext {
     /// Who answers the turn's prompts; `None` when nobody can.
     pub fn router(&self) -> Option<&Arc<ConfirmRouter>> {
         self.router.as_ref()
+    }
+
+    /// Where the turn gets lanes beside its own; `None` when it gets none.
+    pub fn spare_lanes(&self) -> Option<&Arc<dyn SpareLanes>> {
+        self.spare_lanes.as_ref()
     }
 
     /// The lane the turn gives up on request; `None` when it never has to.

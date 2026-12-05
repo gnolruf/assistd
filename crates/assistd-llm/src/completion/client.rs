@@ -743,8 +743,8 @@ impl LlmBackend for LlamaClient {
         };
         let request = self.stream_text(body_bytes, "complete_oneshot");
         match self.shared_slot() {
-            Some((stash, _)) => stash.preserve_across(request).await,
-            None => request.await,
+            Some((stash, _)) if stash.is_only_slot() => stash.preserve_across(request).await,
+            _ => request.await,
         }
     }
 

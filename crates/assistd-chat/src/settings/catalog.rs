@@ -10,6 +10,7 @@ pub(crate) const SECTIONS: &[Section] = &[
         &[
             setting("model.name"),
             setting("model.context_length"),
+            setting("model.parallel"),
             setting("model.gpu_layers"),
             setting("model.server_binary"),
             setting("model.port"),

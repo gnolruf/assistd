@@ -15,7 +15,7 @@ use assistd_embed::EmbedderHandle;
 use assistd_ipc::{Attachment, EventBody, ImageAttachment, PlanMode};
 use assistd_llm::{LlmBackend, LlmError, LlmEvent, SlotAssignment, SlotHolder};
 use assistd_memory::{PersistedMessage, RecallStore, SessionId};
-use assistd_tools::{ConfirmRouter, HostReads, ToolCatalog, TurnContext, VoiceGate};
+use assistd_tools::{ConfirmRouter, HostReads, SpareLanes, ToolCatalog, TurnContext, VoiceGate};
 use assistd_voice::VoiceManager;
 use assistd_wm::WindowManager;
 
@@ -421,7 +421,9 @@ impl TurnService {
         llm_tx: mpsc::Sender<LlmEvent>,
         cancel: CancellationToken,
     ) -> AbortOnDropHandle<Result<(), LlmError>> {
-        let turn = turn.with_user_images(&attachments);
+        let turn = turn
+            .with_user_images(&attachments)
+            .with_spare_lanes(Arc::clone(&self.deps.admission) as Arc<dyn SpareLanes>);
         let agent = self.query_agent(&turn, plan);
         if plan == PlanMode::Planning
             && let Some(router) = turn.router()

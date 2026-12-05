@@ -8,11 +8,12 @@ use tokio::sync::watch;
 
 use assistd_ipc::TaskRunId;
 use assistd_llm::{SlotAssignment, SlotHolder};
+use assistd_tools::HeldLane;
 
 use super::queue::TaskQueue;
 
 /// The main backend's lane, and the slot its requests are pinned to.
-pub(super) const MAIN_LANE: u32 = 0;
+pub(crate) const MAIN_LANE: u32 = 0;
 
 /// What holds a lane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub(crate) enum LaneUse {
     /// A session title being generated.
     Title,
     Run(TaskRunId),
+    /// A sub-agent of a turn that holds another lane.
+    SubAgent,
 }
 
 /// A hold on one lane, which nothing holds any other way; dropping it frees the lane.
@@ -37,7 +40,8 @@ impl LaneLease {
         Self { lane, queue }
     }
 
-    pub(super) fn lane(&self) -> u32 {
+    /// The lane's number, which is also its server slot's.
+    pub(crate) fn lane(&self) -> u32 {
         self.lane
     }
 
@@ -53,6 +57,12 @@ impl LaneLease {
     /// Whether this is the main backend's lane and slot.
     pub(crate) fn on_main_lane(&self) -> bool {
         self.lane == MAIN_LANE
+    }
+}
+
+impl HeldLane for LaneLease {
+    fn number(&self) -> u32 {
+        self.lane
     }
 }
 

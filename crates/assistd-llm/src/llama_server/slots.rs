@@ -91,7 +91,8 @@ pub enum SlotAssignment {
     Unassigned,
     /// The main holder's slot, its state stashed for this holder while another uses it.
     Shared(SlotHolder),
-    /// The slot with this index, which no other backend is given.
+    /// The slot with this index: its lane's holder's, or a backend's that holder waits
+    /// on. Nothing is kept for the backend.
     Pinned(u32),
 }
 
@@ -150,19 +151,20 @@ impl SlotStash {
         self.apply(Transition::SwitchTo(holder)).await;
     }
 
-    /// Save the slot for whoever holds it and leave it to unkeyed requests, returning
-    /// that holder, whose next [`Self::switch_to`] restores it. With more than one slot
-    /// every holder keeps its own, so nothing is saved.
+    /// Save the slot for whoever holds it and leave it to requests made for no holder,
+    /// returning that holder, whose next [`Self::switch_to`] restores it.
     pub async fn set_aside(&self) -> Option<SlotHolder> {
-        if self.slots.borrow().get() > 1 {
-            return None;
-        }
         self.apply(Transition::SetAside).await
     }
 
-    /// Run `group` of unkeyed requests between [`Self::set_aside`] and a restore of the
-    /// holder it returned. If this future is dropped, that holder's next
-    /// [`Self::switch_to`] restores it. Hold the agent turn lock across the
+    /// Whether the slot is the server's only one, which a request naming no slot then uses.
+    pub fn is_only_slot(&self) -> bool {
+        self.slots.borrow().get() == 1
+    }
+
+    /// Run `group` of requests made on the slot for no holder between [`Self::set_aside`]
+    /// and a restore of the holder it returned. If this future is dropped, that holder's
+    /// next [`Self::switch_to`] restores it. Hold the agent turn lock across the
     /// call so no other holder lands in between.
     pub async fn preserve_across<F: Future>(&self, group: F) -> F::Output {
         let owner = self.set_aside().await;
@@ -192,7 +194,7 @@ impl SlotStash {
 #[derive(Debug)]
 enum Transition {
     SwitchTo(SlotHolder),
-    /// Save the slot for its occupant and leave it to unkeyed requests.
+    /// Save the slot for its occupant and leave it to requests made for no holder.
     SetAside,
     End(SlotHolder),
 }
@@ -367,7 +369,7 @@ impl SlotWorker {
     }
 }
 
-/// Who holds the slot, `None` while unkeyed requests use it, and the saved state
+/// Who holds the slot, `None` while requests made for no holder use it, and the saved state
 /// of those set aside, oldest first; a holder has the slot or a saved state, never both.
 #[derive(Debug, Default)]
 struct StashState {

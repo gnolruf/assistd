@@ -197,6 +197,8 @@ pub struct Seen {
     pub schemas: Vec<Map<String, Value>>,
     /// How many isolated backends were asked for, handed out or not.
     pub isolated_requests: usize,
+    /// Each slot [`LlmBackend::move_to_slot`] moved the backend to.
+    pub slots: Vec<SlotAssignment>,
 }
 
 /// A backend whose steps play a script in order, then all answer with the fallback
@@ -364,5 +366,9 @@ impl LlmBackend for ScriptedBackend {
             inherited.tool_results.clone_from(&seen.tool_results);
         }
         Ok(fork)
+    }
+
+    fn move_to_slot(&self, slot: SlotAssignment) {
+        self.seen.lock().slots.push(slot);
     }
 }

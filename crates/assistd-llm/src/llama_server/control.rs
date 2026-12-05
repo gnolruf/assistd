@@ -123,6 +123,7 @@ impl LlamaServerControl {
     }
 
     /// Poll `/models` until `model` reports loaded, erroring with
+    /// [`LlamaServerError::LoadFailed`] once it reports that its load failed and with
     /// [`LlamaServerError::LoadTimeout`] once `deadline` elapses.
     pub async fn wait_for_loaded(
         &self,
@@ -132,8 +133,15 @@ impl LlamaServerControl {
     ) -> Result<(), LlamaServerError> {
         let start = tokio::time::Instant::now();
         loop {
-            if let Ok(true) = self.model_is_loaded(model).await {
-                return Ok(());
+            if let Ok(models) = self.fetch_models().await {
+                if models.contains_loaded(model) {
+                    return Ok(());
+                }
+                if models.load_failed(model) {
+                    return Err(LlamaServerError::LoadFailed {
+                        model: model.to_string(),
+                    });
+                }
             }
             if start.elapsed() >= deadline {
                 return Err(LlamaServerError::LoadTimeout {
@@ -282,6 +290,13 @@ impl ModelsResponse {
         self.data.iter().any(|e| e.matches(model) && e.is_loaded())
     }
 
+    /// Whether `model`'s process exited without loading it; asking for a load clears this.
+    fn load_failed(&self, model: &str) -> bool {
+        self.data
+            .iter()
+            .any(|entry| entry.matches(model) && entry.load_failed())
+    }
+
     /// Whether `model` is listed as unloaded, or not listed at all.
     fn is_unloaded(&self, model: &str) -> bool {
         self.data
@@ -321,6 +336,10 @@ impl ModelEntry {
             .is_some_and(|status| status.value == "unloaded")
     }
 
+    fn load_failed(&self) -> bool {
+        self.status.as_ref().is_some_and(|status| status.failed)
+    }
+
     fn cache_state(&self) -> CacheState {
         match self.status.as_ref().map(|status| status.value.as_str()) {
             Some("downloading") => CacheState::Downloading,
@@ -333,6 +352,8 @@ impl ModelEntry {
 #[derive(Deserialize)]
 struct ModelStatus {
     value: String,
+    #[serde(default)]
+    failed: bool,
 }
 
 impl ModelStatus {
@@ -399,6 +420,18 @@ mod tests {
         async fn wait_for_ready(&self, _timeout: Duration) -> Result<(), HealthWaitError> {
             Err(HealthWaitError::Timeout)
         }
+    }
+
+    #[test]
+    fn a_model_whose_process_exited_mid_load_is_listed_as_a_failed_load() {
+        let models: ModelsResponse = serde_json::from_value(serde_json::json!({"data": [
+            {"id": "big", "status": {"value": "unloaded", "failed": true, "exit_code": 1}},
+            {"id": "idle", "status": {"value": "unloaded"}},
+        ]}))
+        .unwrap();
+
+        assert!(models.load_failed("big"));
+        assert!(!models.load_failed("idle"));
     }
 
     #[tokio::test]

@@ -4,6 +4,7 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use assistd_config::ModelConfig;
@@ -20,11 +21,14 @@ pub struct LlamaServerSpec {
     api_key: ApiKey,
     slot_dir: SlotDir,
     presets: ModelPresets,
+    /// The slots a model loads with, each with the whole context length.
+    slots: NonZeroU32,
 }
 
 impl LlamaServerSpec {
     /// A spec whose server accepts only requests bearing `api_key`, saves slot
-    /// state only into `slot_dir`, and reads its models' presets from `presets`.
+    /// state only into `slot_dir`, and reads its models' presets from `presets`,
+    /// which give a model `model.parallel` slots.
     pub fn new(
         model: ModelConfig,
         api_key: ApiKey,
@@ -32,11 +36,18 @@ impl LlamaServerSpec {
         presets: ModelPresets,
     ) -> Self {
         Self {
+            slots: NonZeroU32::new(model.parallel.get()).unwrap_or(NonZeroU32::MIN),
             model,
             api_key,
             slot_dir,
             presets,
         }
+    }
+
+    /// The same spec with one slot a model, whatever `model.parallel` asks for.
+    pub fn with_one_slot(mut self) -> Self {
+        self.slots = NonZeroU32::MIN;
+        self
     }
 }
 
@@ -47,7 +58,7 @@ impl ChildServerSpec for LlamaServerSpec {
 
     fn prepare_spawn(&self) -> io::Result<()> {
         self.slot_dir.reset()?;
-        self.presets.write(self.model.context_length)
+        self.presets.write(self.model.context_length, self.slots)
     }
 
     fn command(&self) -> Command {

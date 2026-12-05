@@ -33,6 +33,10 @@ pub enum LlamaServerError {
     #[error("llama-server did not report {model} loaded within {timeout:?}")]
     LoadTimeout { model: String, timeout: Duration },
 
+    /// The model's process exited before the model was loaded.
+    #[error("llama-server failed to load {model}; its log says why")]
+    LoadFailed { model: String },
+
     #[error("llama-server still reported {model} loaded after {timeout:?}")]
     UnloadTimeout { model: String, timeout: Duration },
 

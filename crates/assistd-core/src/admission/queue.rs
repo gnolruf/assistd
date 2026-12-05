@@ -39,8 +39,9 @@ pub enum QueueOpError {
     Memory(#[from] MemoryError),
 }
 
-/// The model's lanes and the queue for them: user turns, prompt refines, task runs and
-/// session titles waiting for a lane, and the unfinished runs that hold or have held one.
+/// The model's lanes and the queue for them: user turns, prompt refines, sub-agents, task
+/// runs and session titles waiting for a lane, and the unfinished runs that hold or have
+/// held one.
 #[derive(Debug)]
 pub(crate) struct TaskQueue {
     state: watch::Sender<QueueState>,
@@ -143,6 +144,17 @@ impl TaskQueue {
     pub(crate) fn queue_refine(self: &Arc<Self>) -> LaneWaiter {
         let (waiter, ()) = self.wait_for_lane(|state, _, waiter| {
             state.waiting.insert(state.front(), Waiting::Refine(waiter));
+        });
+        waiter
+    }
+
+    /// Queue a sub-agent of a turn that holds a lane for one beside the main lane, behind
+    /// the waiting sub-agents and ahead of the runs that have not started.
+    pub(crate) fn queue_sub_agent(self: &Arc<Self>) -> LaneWaiter {
+        let (waiter, ()) = self.wait_for_lane(|state, _, waiter| {
+            state
+                .waiting
+                .insert(state.behind_waiting_sub_agents(), Waiting::SubAgent(waiter));
         });
         waiter
     }
@@ -496,6 +508,8 @@ enum Waiting {
     },
     Turn(QueuedTurn),
     Refine(Waiter),
+    /// A sub-agent of a turn that holds another lane.
+    SubAgent(Waiter),
     Title(Waiter),
 }
 
@@ -503,7 +517,9 @@ impl Waiting {
     fn run(&self) -> Option<&QueuedRun> {
         match self {
             Waiting::Run { queued, .. } => Some(queued),
-            Waiting::Turn(_) | Waiting::Refine(_) | Waiting::Title(_) => None,
+            Waiting::Turn(_) | Waiting::Refine(_) | Waiting::SubAgent(_) | Waiting::Title(_) => {
+                None
+            }
         }
     }
 
@@ -520,7 +536,9 @@ impl Waiting {
     fn waiter(&self) -> Option<&Waiter> {
         match self {
             Waiting::Turn(turn) => Some(&turn.waiter),
-            Waiting::Refine(waiter) | Waiting::Title(waiter) => Some(waiter),
+            Waiting::Refine(waiter) | Waiting::SubAgent(waiter) | Waiting::Title(waiter) => {
+                Some(waiter)
+            }
             Waiting::Run { .. } => None,
         }
     }
@@ -538,21 +556,23 @@ impl Waiting {
             Waiting::Run { queued, .. } => LaneUse::Run(queued.run),
             Waiting::Turn(_) => LaneUse::UserTurn,
             Waiting::Refine(_) => LaneUse::Refine,
+            Waiting::SubAgent(_) => LaneUse::SubAgent,
             Waiting::Title(_) => LaneUse::Title,
         }
     }
 
     /// Whether the entry competes for the main lane: a user turn, a refine, and a run
-    /// when the main lane is the only one. A title only takes it when nothing else does.
+    /// when the main lane is the only one. A title only takes it when nothing else does,
+    /// and a sub-agent never.
     fn contends_for_main_lane(&self, activity: &Activity) -> bool {
         match self {
             Waiting::Turn(_) | Waiting::Refine(_) => true,
             Waiting::Run { .. } => activity.single_lane(),
-            Waiting::Title(_) => false,
+            Waiting::SubAgent(_) | Waiting::Title(_) => false,
         }
     }
 
-    /// The entry as the wire lists it; `None` for a refine or a title.
+    /// The entry as the wire lists it; `None` for a refine, a sub-agent or a title.
     fn item(&self) -> Option<QueueItem> {
         match self {
             Waiting::Run { queued, .. } => {
@@ -566,7 +586,7 @@ impl Waiting {
                 id: turn.id.clone(),
                 preview: turn.preview.clone(),
             }),
-            Waiting::Refine(_) | Waiting::Title(_) => None,
+            Waiting::Refine(_) | Waiting::SubAgent(_) | Waiting::Title(_) => None,
         }
     }
 }
@@ -633,7 +653,8 @@ impl QueueState {
 
     /// The index and lane of each waiting entry that may start now. Turns and refines take
     /// the main lane; runs take it when it is the only one, else another, unless held or
-    /// paused; a title takes it when nothing else does while the daemon is `Active`.
+    /// paused; a sub-agent takes a lane other than the main one; a title takes the main
+    /// lane when nothing else does while the daemon is `Active`.
     fn startable(&self, activity: &Activity) -> Vec<(usize, u32)> {
         let runs_held = self.paused || activity.waiting_runs_held().is_some();
         let mut free = activity.free_lanes();
@@ -641,13 +662,12 @@ impl QueueState {
         for (index, waiting) in self.waiting.iter().enumerate() {
             let lane = match waiting {
                 Waiting::Run { .. } if runs_held => None,
-                Waiting::Run { .. } if !activity.single_lane() => {
-                    let task_lane = free.iter().copied().find(|&lane| lane != MAIN_LANE);
-                    task_lane.and_then(|lane| free.take(&lane))
+                Waiting::Run { .. } if activity.single_lane() => free.take(&MAIN_LANE),
+                Waiting::Run { .. } | Waiting::SubAgent(_) => {
+                    let beside_main = free.iter().copied().find(|&lane| lane != MAIN_LANE);
+                    beside_main.and_then(|lane| free.take(&lane))
                 }
-                Waiting::Run { .. } | Waiting::Turn(_) | Waiting::Refine(_) => {
-                    free.take(&MAIN_LANE)
-                }
+                Waiting::Turn(_) | Waiting::Refine(_) => free.take(&MAIN_LANE),
                 Waiting::Title(_) => None,
             };
             starts.extend(lane.map(|lane| (index, lane)));
@@ -670,6 +690,7 @@ impl QueueState {
         match waiting {
             Waiting::Turn(QueuedTurn { waiter, .. })
             | Waiting::Refine(waiter)
+            | Waiting::SubAgent(waiter)
             | Waiting::Title(waiter) => Granted::Waiter(waiter.lease, lease),
             Waiting::Run { mut queued, resume } => {
                 queued.started_at.get_or_insert_with(Utc::now);
@@ -705,6 +726,14 @@ impl QueueState {
         self.waiting
             .iter()
             .rposition(|waiting| matches!(waiting, Waiting::Turn(_) | Waiting::Refine(_)))
+            .map_or(0, |last| last + 1)
+    }
+
+    /// The index behind the waiting sub-agents, else the first.
+    fn behind_waiting_sub_agents(&self) -> usize {
+        self.waiting
+            .iter()
+            .rposition(|waiting| matches!(waiting, Waiting::SubAgent(_)))
             .map_or(0, |last| last + 1)
     }
 
@@ -755,7 +784,9 @@ impl QueueState {
             .position(|waiting| waiting.is_run(run))?;
         match self.waiting.remove(index) {
             Waiting::Run { resume, .. } => Some(resume),
-            Waiting::Turn(_) | Waiting::Refine(_) | Waiting::Title(_) => None,
+            Waiting::Turn(_) | Waiting::Refine(_) | Waiting::SubAgent(_) | Waiting::Title(_) => {
+                None
+            }
         }
     }
 }
@@ -771,12 +802,13 @@ mod tests {
     use super::super::interaction::UserInteraction;
     use super::*;
     use crate::presence::SleepCause;
-    use Class::{Refine, Run, Title, Turn};
+    use Class::{Refine, Run, SubAgent, Title, Turn};
 
     #[derive(Debug, Clone, Copy)]
     enum Class {
         Turn,
         Refine,
+        SubAgent,
         Run,
         Title,
     }
@@ -815,6 +847,7 @@ mod tests {
                 waiter,
             }),
             Refine => Waiting::Refine(waiter),
+            SubAgent => Waiting::SubAgent(waiter),
             Title => Waiting::Title(waiter),
             Run => Waiting::Run {
                 queued: QueuedRun {
@@ -942,6 +975,21 @@ mod tests {
                 paused: true,
                 waiting: &[Run, Turn],
                 starts: &[(1, 0)],
+                ..Case::IDLE
+            },
+            Case {
+                name: "a sub-agent never takes the only lane",
+                waiting: &[SubAgent, Run],
+                starts: &[(1, 0)],
+                ..Case::IDLE
+            },
+            Case {
+                name: "sub-agents take the lanes beside the main one and leave it free",
+                lanes: 3,
+                paused: true,
+                presence: gpu_sleep,
+                waiting: &[SubAgent, SubAgent, SubAgent, Run],
+                starts: &[(0, 1), (1, 2)],
                 ..Case::IDLE
             },
         ];

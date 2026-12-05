@@ -6,9 +6,9 @@ use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use serde::{Deserialize, Serialize};
 
 use crate::custom_args::{CustomArgs, ModelServer};
-use crate::defaults::{nz16, nz32, nz64};
+use crate::defaults::{bounded, nz16, nz32, nz64};
 use crate::settings::{DescribeSettings, describe_fields};
-use crate::values::NonBlankString;
+use crate::values::{Bounded, NonBlankString};
 
 /// The agent's model and the local server process that serves it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -18,6 +18,10 @@ pub struct ModelConfig {
     pub name: NonBlankString,
     /// Context window length in tokens.
     pub context_length: NonZeroU32,
+    /// Turns the model decodes at once, each with a context of `context_length`
+    /// tokens of its own, so the context's memory grows with it. `1` runs task
+    /// runs and a plan's sub-agents one at a time on the conversation's lane.
+    pub parallel: Bounded<1, 8>,
     /// Server binary path, or a name on `$PATH`; the embedding server runs
     /// it too.
     pub server_binary: NonBlankString,
@@ -43,6 +47,11 @@ impl DescribeSettings for ModelConfig {
         context_length => (
             "context window (tokens)",
             "Tokens the model can see at once, prompt and reply together"
+        ),
+        parallel => (
+            "turns at once",
+            "Turns decoded at once, each with a context of its own; context memory grows with it",
+            advanced
         ),
         server_binary => ("llama-server binary", "llama-server path, or a name on $PATH", advanced),
         port => ("server port", "Loopback port the model server binds", advanced),
@@ -84,6 +93,7 @@ impl Default for ModelConfig {
                 .parse()
                 .expect("the default model name is not blank"),
             context_length: nz32(8192),
+            parallel: bounded(1),
             server_binary: "llama-server"
                 .parse()
                 .expect("the default server binary is not blank"),
