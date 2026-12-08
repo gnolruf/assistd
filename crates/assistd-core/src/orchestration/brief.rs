@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use assistd_ipc::attachment::load_image_attachment;
-use assistd_ipc::{Access, Attachment};
+use assistd_ipc::{Access, Attachment, RelayStepPlan};
 use assistd_tools::{MountedInput, TurnContext};
 use assistd_utils::path::{expand_tilde_from_env, is_plain_file_name};
 
@@ -56,6 +56,17 @@ impl Brief {
 
     pub(super) fn has_images(&self) -> bool {
         !self.images.is_empty()
+    }
+
+    /// The brief as a plan's step run by an agent of the kind named `agent` and handed
+    /// the reports of the steps `after` numbers.
+    pub(super) fn planned(&self, agent: &str, after: Vec<u32>) -> RelayStepPlan {
+        RelayStepPlan {
+            description: self.description.clone(),
+            task: self.task.clone(),
+            agent: agent.to_owned(),
+            after,
+        }
     }
 
     /// The brief's images, read from `turn` and from disk, with each file read as an

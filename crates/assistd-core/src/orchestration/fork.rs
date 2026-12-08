@@ -2,19 +2,18 @@
 //! tools, of which `relay` refuses it, and hands back only its final message.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use assistd_config::FORK_AGENT_NAME;
-use assistd_ipc::{LlmEvent, RelayStepEnd, RelayStepPlan};
+use assistd_ipc::{Access, AgentId, LlmEvent};
 use assistd_llm::{LlmError, LlmResult};
 use assistd_tools::TurnContext;
 
 use super::brief::Brief;
-use super::plan::{RunError, step_ended};
-use super::report::report_of;
+use super::plan::{RunError, StepPosition, run_as_step};
+use super::report::{RelayReport, report_of};
 use super::{CallEnd, Orchestrator};
 use crate::agent::{Agent, AgentTask};
 use crate::planner::PLAN_MODE_TOOLS;
@@ -48,49 +47,41 @@ impl Orchestrator {
         };
         info!(target: "assistd::relay", "fork started");
         turn.emit(LlmEvent::RelayPlanned {
-            steps: vec![RelayStepPlan {
-                description: brief.description.clone(),
-                task: brief.task.clone(),
-                agent: FORK_AGENT_NAME.to_string(),
-                after: Vec::new(),
-            }],
+            steps: vec![brief.planned(FORK_AGENT_NAME, Vec::new())],
         })
         .await;
-        let agent = turn.next_agent_id();
-        turn.emit(LlmEvent::RelayStepStarted { step: 1, agent })
-            .await;
-        let started_at = Instant::now();
         let mut touched = Vec::new();
-        let report = async {
-            let (attachments, images_read) =
-                brief.load_images(turn).await.map_err(RunError::Images)?;
-            touched.extend(images_read);
-            let task = AgentTask {
-                text: format!("{FORK_INTRO}{}", brief.task),
-                attachments,
-            };
-            let mut outcome = fork
-                .run_shown(task, CancellationToken::new(), turn, agent)
-                .await;
-            touched.append(&mut outcome.accesses);
-            report_of(outcome, self.answer_file(true))
-                .await
-                .map_err(RunError::from)
-        }
+        let report = run_as_step(StepPosition::ONLY, FORK_AGENT_NAME, turn, |agent| {
+            self.report_from_fork(&fork, &brief, agent, turn, &mut touched)
+        })
         .await;
-        let end = match &report {
-            Ok(report) => RelayStepEnd::Answered {
-                answer_file: report.artifacts().to_path_buf(),
-            },
-            Err(error) => RelayStepEnd::Failed {
-                message: error.to_string(),
-            },
-        };
-        turn.emit(step_ended(1, end, started_at)).await;
         if let Err(error) = &report {
             info!(target: "assistd::relay", %error, "fork ended without a report");
         }
         CallEnd::of(report, touched)
+    }
+
+    /// Run `fork` on `brief` as `turn`'s sub-agent `agent` and report its final message,
+    /// adding what it touched to `touched`.
+    async fn report_from_fork(
+        &self,
+        fork: &Agent,
+        brief: &Brief,
+        agent: AgentId,
+        turn: &TurnContext,
+        touched: &mut Vec<Access>,
+    ) -> Result<RelayReport, RunError> {
+        let (attachments, images_read) = brief.load_images(turn).await.map_err(RunError::Images)?;
+        touched.extend(images_read);
+        let task = AgentTask {
+            text: format!("{FORK_INTRO}{}", brief.task),
+            attachments,
+        };
+        let mut outcome = fork
+            .run_shown(task, CancellationToken::new(), turn, agent)
+            .await;
+        touched.append(&mut outcome.accesses);
+        Ok(report_of(outcome, self.answer_file(true)).await?)
     }
 }
 

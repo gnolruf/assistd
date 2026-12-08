@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use rusqlite::types::{FromSqlError, Type};
 use rusqlite::{Connection, Row, Transaction};
 
-use assistd_ipc::Access;
+use assistd_ipc::{Access, RelayStepEnd};
 
 use crate::{
-    AgentRunEnd, AgentRunRecord, BranchId, BranchSummary, MessageId, PersistedAgentRun, RunMessage,
-    SessionId, TurnId,
+    AgentRunRecord, BranchId, BranchSummary, MessageId, PersistedAgentRun, RunMessage, SessionId,
+    TurnId,
 };
 
 use super::{
@@ -52,12 +52,12 @@ impl<'a> EndColumns<'a> {
             return Self::default();
         };
         let (outcome, failure, answer_file) = match &record.end {
-            AgentRunEnd::Answered { answer_file } => (
+            RelayStepEnd::Answered { answer_file } => (
                 OUTCOME_ANSWERED,
                 None,
                 Some(answer_file.as_os_str().as_bytes()),
             ),
-            AgentRunEnd::Failed { message } => (OUTCOME_FAILED, Some(message.as_str()), None),
+            RelayStepEnd::Failed { message } => (OUTCOME_FAILED, Some(message.as_str()), None),
         };
         Self {
             outcome: Some(outcome),
@@ -249,10 +249,10 @@ fn run_summaries(
 fn run_row(row: &Row<'_>) -> rusqlite::Result<(MessageId, i64, PersistedAgentRun)> {
     let end = match row.get::<_, Option<i64>>(4)? {
         None => None,
-        Some(OUTCOME_ANSWERED) => Some(AgentRunEnd::Answered {
+        Some(OUTCOME_ANSWERED) => Some(RelayStepEnd::Answered {
             answer_file: path_from_bytes(row.get(8)?),
         }),
-        Some(OUTCOME_FAILED) => Some(AgentRunEnd::Failed {
+        Some(OUTCOME_FAILED) => Some(RelayStepEnd::Failed {
             message: row.get(5)?,
         }),
         Some(code) => return Err(out_of_range(4, code)),

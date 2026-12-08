@@ -7,15 +7,15 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use tracing::{debug, warn};
 
-use assistd_ipc::{AgentId, Event, EventBody, RelayStepEnd, RelayStepPlan};
+use assistd_ipc::{AgentId, Event, EventBody, RelayStepPlan};
 use assistd_llm::{
     HistoryEntry, HistoryReplay, HistoryRole, LlmBackend, OneShotReply, SlotHolder, SlotStash,
     Thinking, ToolCallRecord,
 };
 use assistd_memory::{
-    AgentRunEnd, AgentRunRecord, BranchHistory, BranchId, BranchSummary, HistoryRow, HistoryScope,
-    MessageId, MessageKind, PersistedAgentRun, PersistedMessage, PersistedRole, PersistedToolCall,
-    Seq, SessionId, TranscriptStore, TurnStats, UndoOutcome,
+    AgentRunRecord, BranchHistory, BranchId, BranchSummary, HistoryRow, HistoryScope, MessageId,
+    MessageKind, PersistedAgentRun, PersistedMessage, PersistedRole, PersistedToolCall, Seq,
+    SessionId, TranscriptStore, TurnStats, UndoOutcome,
 };
 
 use super::{DispatchError, FailedStep, wire_role, wire_timestamp};
@@ -673,13 +673,9 @@ async fn replay_agent_run(id: &str, step: u32, record: AgentRunRecord, tx: &Even
         };
         let _ = tx.send(from_agent(total)).await;
     }
-    let end = match record.end {
-        AgentRunEnd::Answered { answer_file } => RelayStepEnd::Answered { answer_file },
-        AgentRunEnd::Failed { message } => RelayStepEnd::Failed { message },
-    };
     let ended = EventBody::RelayStepEnded {
         step,
-        end,
+        end: record.end,
         duration_ms: record.duration_ms,
     };
     tx.reply(id.to_owned(), ended).await;

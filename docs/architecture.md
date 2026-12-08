@@ -736,6 +736,8 @@ step's `attachments` are loaded as its sub-agent's run starts, a path through
 the capped image loader and `user:N` from the images the `TurnContext` holds
 of the user's turn, and go with the task as the first message; a call that
 carries any is refused while the `VisionGate` says the model sees none. A
+plan's are also loaded once before its first step starts, so an image a late
+step cannot be sent refuses the whole plan as a bad input does. A
 sub-agent sent an image starts as having read this machine. A file step is also
 refused, before anything starts, when its inputs hold more than twice a
 sub-agent's context budget of text, estimated from file sizes at four bytes a
@@ -793,7 +795,10 @@ a line naming its step. The model joins a fan-out itself by leaving several
 sinks, or has a sub-agent join it with a step whose `after` names several.
 A quarantine is removed once its step has reported, unless the step is a
 sink. A failed step ends
-the plan as a failed tool result, not a failed turn. A relay starts without confirmation, unless it has a
+the plan as a failed tool result, not a failed turn. The answers of the steps
+that had reported stay saved, so the result lists each one's answer file and
+kept directory under the failed step's error for the model to read instead of
+relaying that work again. A relay starts without confirmation, unless it has a
 web step and the calling turn's history has read this machine; commands inside it ask
 the same `ConfirmationGate` as the main agent's, with the prompt marked
 `ConfirmSource::Relay` and the step's task so the user can tell who is asking.

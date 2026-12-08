@@ -120,7 +120,8 @@ CREATE INDEX idx_accesses_target ON accesses(target);
 
 -- One sub-agent run a `relay` tool result's call planned, in plan order. `outcome` is
 -- 0 answered, 1 failed, NULL for a run that never started; `answer_file` is where the
--- whole answer was saved. Its messages are the `messages` rows that name it.
+-- whole answer was saved; `after` is the JSON array of the `step`s whose reports it was
+-- handed. Its messages are the `messages` rows that name it.
 CREATE TABLE agent_runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -128,6 +129,7 @@ CREATE TABLE agent_runs (
     description TEXT NOT NULL,
     task        TEXT NOT NULL,
     agent       TEXT NOT NULL CHECK (agent <> ''),
+    after       TEXT NOT NULL CHECK (json_valid(after) AND json_type(after) = 'array'),
     outcome     INTEGER CHECK (outcome BETWEEN 0 AND 1),
     failure     TEXT,
     answer_file BLOB CHECK (length(answer_file) > 0),
@@ -211,16 +213,8 @@ CREATE TABLE task_queue (
 ) STRICT;
 ";
 
-/// Version 2: `agent_runs.after`, the JSON array of the `step`s whose reports a run was
-/// handed. A run stored without it was handed the report of the step before its own.
-const AGENT_RUN_AFTER_SQL: &str = r"
-ALTER TABLE agent_runs ADD COLUMN after TEXT NOT NULL DEFAULT '[]'
-    CHECK (json_valid(after) AND json_type(after) = 'array');
-UPDATE agent_runs SET after = json_array(step - 1) WHERE step > 1;
-";
-
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SCHEMA_SQL), M::up(AGENT_RUN_AFTER_SQL)])
+    Migrations::new(vec![M::up(SCHEMA_SQL)])
 }
 
 /// Apply all pending migrations to `conn`; a no-op on an up-to-date database.
@@ -246,32 +240,6 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 2);
-    }
-
-    #[test]
-    fn a_run_stored_without_after_gets_the_step_before_it() {
-        let mut conn = open_in_memory();
-        migrations().to_version(&mut conn, 1).expect("version 1");
-        conn.execute_batch(
-            "INSERT INTO sessions (id, uuid, started_at) VALUES (1, 'u', 0);
-             INSERT INTO turns (id, session_id) VALUES (1, 1);
-             INSERT INTO messages (id, session_id, turn_id, created_at, role, content)
-             VALUES (1, 1, 1, 0, 0, 'go');
-             INSERT INTO agent_runs (message_id, step, description, task, agent)
-             VALUES (1, 1, 'd', 't', 'file_review'), (1, 2, 'd', 't', 'file_review'),
-                    (1, 3, 'd', 't', 'file_review');",
-        )
-        .expect("runs of a plan");
-        run(&mut conn).expect("latest");
-
-        let after: Vec<String> = conn
-            .prepare("SELECT after FROM agent_runs ORDER BY step")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(after, ["[]", "[1]", "[2]"]);
+        assert_eq!(version, 1);
     }
 }

@@ -83,6 +83,38 @@ where to start, what is out of scope, and what the answer should look like.
   turn. It needs a model that sees images. A sub-agent sent an image counts
   as having read this machine, so one on the web asks before each fetch.
 
+## Plans
+
+Work that splits into stages goes out as one relay with up to 16 `steps`,
+each a fresh sub-agent with its own brief, inputs and kind. A step is handed
+the report, saved answer and files of the step before it, so steps listed
+one after another are a pipeline. A step's `after` changes that: it lists the
+numbers of the earlier steps the step is handed, counted from 1, and
+`"after": []` hands it nothing. A step sees only the steps it names, not what
+those were handed in turn.
+
+```json
+{"steps": [
+  {"description": "Read the lockfile", "task": "...", "inputs": ["~/app/Cargo.lock"], "agent": "file_review"},
+  {"description": "Find new advisories", "task": "...", "inputs": [], "agent": "web_research", "after": []},
+  {"description": "Match them up", "task": "...", "inputs": [], "agent": "file_review", "after": [1, 2]}
+]}
+```
+
+What comes back is the report of each step no later step was handed: one
+for a pipeline, several when the plan fans out, which then share the room one
+report gets. A step starts once the steps it names have reported. Steps that
+wait on no other run at the same time when `model.parallel` is above 1 and
+the turn is yours; otherwise, and always inside a task run, they take turns.
+The chat window shows one prompt at a time whichever step asks.
+
+A web step handed the report of a step that read this machine, directly or
+through the steps between, asks before each page it fetches. One with no such
+step behind it fetches unasked, whatever else the plan read.
+
+A step that fails ends the plan. The steps that had reported keep their saved
+answers and files, and the error the model gets lists them.
+
 ## A fork
 
 `agent: "fork"` starts a copy of the calling agent instead: it has the whole

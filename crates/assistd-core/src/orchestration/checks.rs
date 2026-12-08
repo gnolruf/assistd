@@ -45,7 +45,8 @@ const TARGET_PERCENT: u64 = 50;
 impl Orchestrator {
     /// How `call` ends when it may not start: it carries images the model cannot see, or
     /// is a plan `turn` may not send to the web or the user declined to; `None` when it
-    /// may. Errors when a plan's inputs cannot be handed over or hold too much.
+    /// may. Errors when a plan's inputs cannot be handed over or hold too much, or a step's
+    /// images cannot be loaded.
     pub(crate) async fn check(
         &self,
         call: &Call,
@@ -58,6 +59,7 @@ impl Orchestrator {
             return Ok(None);
         };
         self.check_inputs(plan).await?;
+        check_images(plan, turn).await?;
         if let Some(refusal) = self.unplanned_web(plan, turn) {
             return Ok(Some(CallEnd::refused(refusal)));
         }
@@ -164,4 +166,15 @@ impl Orchestrator {
             )
         })
     }
+}
+
+/// Refuse a plan with a step whose images cannot be loaded, before any step starts.
+async fn check_images(plan: &Plan, turn: &TurnContext) -> Result<(), ToolError> {
+    for (step, number) in plan.steps().zip(1..) {
+        step.brief
+            .load_images(turn)
+            .await
+            .map_err(|reason| ToolError::InvalidArgs(format!("step {number}: {reason}")))?;
+    }
+    Ok(())
 }

@@ -13,9 +13,6 @@ use assistd_tools::{Tool, ToolError, ToolOutput, TurnContext};
 use crate::agent::{McpAccess, Permissions};
 use crate::orchestration::{MAX_PLAN_STEPS, Orchestrator, RelayDeps, RelayPolicy};
 
-#[cfg(test)]
-mod test_lane;
-
 pub(crate) const RELAY: &str = "relay";
 
 const DESCRIPTION_INTRO: &str = "Hand work to another agent and get its final message back, \
@@ -360,7 +357,8 @@ pub(crate) mod tests {
     use assistd_config::{AgentCatalog, Config, ToolsOutputConfig};
     use assistd_ipc::{Access, Event, EventBody, RelayStepEnd};
     use assistd_llm::{
-        Gate, LlmBackend, ScriptedBackend, SlotAssignment, SlotDir, SlotStash, Step, ToolCall,
+        Gate, LlmBackend, LlmError, ScriptedBackend, SlotAssignment, SlotDir, SlotStash, Step,
+        ToolCall,
     };
     use assistd_memory::{SessionId, SqliteHandle, SqliteTranscriptStore};
     use assistd_tools::test_support::{DenyAllGate, bash_policy, inert_sandbox};
@@ -368,10 +366,10 @@ pub(crate) mod tests {
         ApprovalGate, Approvals, SharedDirs, ToolRegistry, VisionGate, YieldableLane,
     };
 
-    use super::test_lane::{OneSpareLane, ScriptedLane};
     use super::*;
     use crate::agent::{AgentDefinition, AgentEnd, AgentHost};
     use crate::bus::EventSink;
+    use crate::orchestration::test_lane::{OneSpareLane, ScriptedLane};
     use crate::orchestration::{AnswerDirs, WEB_RELAY_DECLINED};
     use crate::transcript::{SessionContext, TranscriptLog};
     use crate::turn_driver::TurnDriver;
@@ -1354,5 +1352,66 @@ pub(crate) mod tests {
         );
         assert_eq!(parent.seen().isolated_requests, 0);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn plan_with_an_image_a_later_step_cannot_be_sent_is_refused_before_any_step_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = Arc::new(ScriptedBackend::default());
+        let relay = relay_tool(&parent, dir.path());
+
+        let result = relay
+            .invoke(&TurnContext::default(), json!({
+                "steps": [
+                    {"description": "test", "task": "list the open questions", "inputs": [], "agent": "file_review"},
+                    {"description": "test", "task": "read the chart", "inputs": [], "agent": "file_review", "attachments": ["user:1"]},
+                ],
+            }))
+            .await;
+
+        assert!(
+            matches!(&result, Err(ToolError::InvalidArgs(message))
+                if message.starts_with("step 2: `attachments` names user:1")),
+            "{result:?}"
+        );
+        assert_eq!(parent.seen().isolated_requests, 0);
+    }
+
+    #[tokio::test]
+    async fn a_plan_ended_by_a_failed_step_names_the_answer_the_step_before_it_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let handed_out = [
+            Arc::new(ScriptedBackend::default().then_replying("the lock is never taken")),
+            Arc::new(ScriptedBackend::new([Step::error(LlmError::Unavailable(
+                "the server went away".into(),
+            ))])),
+        ]
+        .map(|sub_agent| sub_agent as Arc<dyn LlmBackend>);
+        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+        let relay = relay_tool(&parent, dir.path());
+
+        let output = relay
+            .invoke(&TurnContext::default(), json!({
+                "steps": [
+                    {"description": "test", "task": "find the cause", "inputs": [], "agent": "file_review"},
+                    {"description": "test", "task": "propose a fix", "inputs": [], "agent": "file_review"},
+                ],
+            }))
+            .await
+            .unwrap();
+
+        assert_ne!(output.exit_code, 0, "{}", output.output);
+        assert!(
+            output.output.starts_with("[error] relay: step 2 of 2: "),
+            "{}",
+            output.output
+        );
+        let saved = output
+            .output
+            .lines()
+            .find_map(|line| line.strip_prefix("  step 1: "))
+            .unwrap_or_else(|| panic!("{}", output.output));
+        let answer = std::fs::read_to_string(saved).unwrap();
+        assert!(answer.contains("the lock is never taken"), "{answer}");
     }
 }
