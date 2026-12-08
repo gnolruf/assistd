@@ -6,9 +6,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistd_config::{
-    ChatConfig, ModelConfig, NonBlankString, PresencePenalty, TimeoutsConfig, UnitInterval,
-};
+use assistd_config::{ChatConfig, ModelConfig, PresencePenalty, TimeoutsConfig, UnitInterval};
 use assistd_ipc::{Attachment, Component, StatusKind, StatusSeverity};
 use assistd_utils::child_server::ApiKey;
 use assistd_utils::http::local_client_builder;
@@ -147,21 +145,25 @@ impl LlamaClient {
         }
     }
 
-    /// The configured chat-template variables, or `None` when the template
-    /// defaults apply to all of them.
+    /// The chat-template variables for a request, or `None` when the template defaults
+    /// apply to all of them. A request with thinking off names no reasoning effort, a
+    /// pair some templates refuse.
     fn template_kwargs(&self, thinking: Thinking) -> Option<wire::ChatTemplateKwargs<'_>> {
-        let enable_thinking = (thinking == Thinking::Disabled).then_some(false);
-        let reasoning_effort = self
-            .chat
-            .reasoning_effort
-            .as_ref()
-            .map(NonBlankString::as_str);
-        (enable_thinking.is_some() || reasoning_effort.is_some()).then_some(
-            wire::ChatTemplateKwargs {
-                enable_thinking,
-                reasoning_effort,
-            },
-        )
+        match thinking {
+            Thinking::Disabled => Some(wire::ChatTemplateKwargs {
+                enable_thinking: Some(false),
+                reasoning_effort: None,
+            }),
+            Thinking::Enabled => {
+                self.chat
+                    .reasoning_effort
+                    .as_ref()
+                    .map(|effort| wire::ChatTemplateKwargs {
+                        enable_thinking: None,
+                        reasoning_effort: Some(effort.as_str()),
+                    })
+            }
+        }
     }
 
     fn sample_greedily_without_thinking<'a>(&'a self, payload: &mut wire::ChatRequest<'a>) {

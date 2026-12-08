@@ -57,15 +57,19 @@ impl SentenceBuffer {
         (!speech.is_empty()).then_some(speech)
     }
 
-    /// Flush up to the last whitespace, keeping a trailing partial word and the fence state.
-    /// `None` inside a code fence, with no whitespace to cut on, or if the prefix postprocesses
-    /// to empty.
+    /// Flush the buffered text, keeping the fence state and, when the text stops inside what
+    /// may be an unfinished word, that word. `None` inside a code fence, when the text is one
+    /// such word, or if what is flushed postprocesses to empty.
     pub fn flush_idle(&mut self) -> Option<String> {
         if self.in_code_fence {
             return None;
         }
-        let cut = self.buf.rfind(char::is_whitespace)?;
-        let end = cut + self.buf[cut..].chars().next()?.len_utf8();
+        let end = if ends_mid_word(&self.buf) {
+            let cut = self.buf.rfind(char::is_whitespace)?;
+            cut + self.buf[cut..].chars().next()?.len_utf8()
+        } else {
+            self.buf.len()
+        };
         let prefix: String = self.buf.drain(..end).collect();
         let speech = postprocess_for_speech(&prefix);
         (!speech.is_empty()).then_some(speech)
@@ -145,6 +149,13 @@ impl SentenceBuffer {
             }
         }
     }
+}
+
+/// Whether `buf` ends in a character a word could go on from.
+fn ends_mid_word(buf: &str) -> bool {
+    buf.chars()
+        .next_back()
+        .is_some_and(|last| last.is_alphanumeric() || matches!(last, '\'' | '’' | '-'))
 }
 
 /// Byte offset of the first boundary in `buf`, or `None`.
@@ -526,5 +537,20 @@ mod tests {
         assert_eq!(buffer.flush_idle(), None);
         assert_eq!(buffer.push("again. End."), ["again."]);
         assert_eq!(buffer.finish().as_deref(), Some("End."));
+    }
+
+    #[test]
+    fn flush_idle_keeps_back_only_a_word_that_may_be_unfinished() {
+        let mut buffer = SentenceBuffer::new(400);
+        let _ = buffer.push("I'll look that up, then give you my take.");
+        assert_eq!(
+            buffer.flush_idle().as_deref(),
+            Some("I'll look that up, then give you my take.")
+        );
+        assert_eq!(buffer.finish(), None);
+
+        let _ = buffer.push("The feasibility of a quant");
+        assert_eq!(buffer.flush_idle().as_deref(), Some("The feasibility of a"));
+        assert_eq!(buffer.finish().as_deref(), Some("quant"));
     }
 }

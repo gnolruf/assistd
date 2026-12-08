@@ -46,9 +46,9 @@ pub struct ChatConfig {
     pub min_p: Option<UnitInterval>,
     /// `-2.0..=2.0`.
     pub presence_penalty: Option<PresencePenalty>,
-    /// `reasoning_effort` chat-template variable sent with every request, e.g.
-    /// `low`. Valid values depend on the model's template; `None` keeps the
-    /// template's default. Must not be blank.
+    /// `reasoning_effort` chat-template variable sent with every request that lets the
+    /// model think, e.g. `low`. Valid values depend on the model's template; `None` keeps
+    /// the template's default. Must not be blank.
     pub reasoning_effort: Option<NonBlankString>,
     /// Colors of the chat TUI.
     pub theme: ThemeConfig,
