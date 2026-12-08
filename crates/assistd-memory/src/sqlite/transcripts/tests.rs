@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
+use assistd_ipc::RelayStepEnd;
 use assistd_utils::backlog::{Signals, drain};
 use tokio::sync::watch;
 
 use super::*;
 use crate::{
-    AgentRunEnd, AgentRunRecord, ChunkSource, EmbeddingQueue, MessageChunker, RunMessage, Seq,
+    AgentRunRecord, ChunkSource, EmbeddingQueue, MessageChunker, RunMessage, Seq,
     SqliteSemanticStore,
 };
 
@@ -500,7 +501,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             agent: "web_research".into(),
             after: Vec::new(),
             record: Some(AgentRunRecord {
-                end: AgentRunEnd::Answered {
+                end: RelayStepEnd::Answered {
                     answer_file: PathBuf::from("/data/relays/s/relay-1.txt"),
                 },
                 duration_ms: 41_000,
@@ -515,7 +516,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             agent: "file_review".into(),
             after: Vec::new(),
             record: Some(AgentRunRecord {
-                end: AgentRunEnd::Failed {
+                end: RelayStepEnd::Failed {
                     message: "server crashed".into(),
                 },
                 duration_ms: 500,

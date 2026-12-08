@@ -2,9 +2,10 @@
 //! steps it names have reported, handed their reports, as many at once as have a lane.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::mem;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -48,6 +49,10 @@ const HANDOFF_PERCENT: u64 = 25;
 
 const _: () = assert!(HANDOFF_PERCENT < COMPACTION_TARGET_PERCENT);
 
+/// Follows a failed step's error when steps before it had reported, ahead of their files.
+const SAVED_BEFORE_FAILURE: &str = "\nThe steps below reported before it, and what they \
+     saved is kept. Use: these files, and relay only the work that is missing:";
+
 /// Why an agent's run gave no report.
 #[derive(Debug, Error)]
 pub(super) enum RunError {
@@ -59,13 +64,38 @@ pub(super) enum RunError {
     Images(String),
 }
 
-/// A plan step that ended without a report, which ends the whole plan.
+/// A step that ended without a report, which ends its whole call.
 #[derive(Debug, Error)]
-#[error("step {step} of {total}: {source}")]
+#[error("{}{source}", .position.failure_lead())]
 pub(super) struct StepFailed {
-    step: usize,
-    total: usize,
+    position: StepPosition,
     source: RunError,
+}
+
+/// A plan ended by a failed step, with the answer file and kept directory of each step
+/// that had reported by then.
+#[derive(Debug)]
+pub(super) struct PlanFailed {
+    failed: StepFailed,
+    saved: BTreeMap<usize, Vec<PathBuf>>,
+}
+
+impl fmt::Display for PlanFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.failed.fmt(f)?;
+        if self.saved.is_empty() {
+            return Ok(());
+        }
+        f.write_str(SAVED_BEFORE_FAILURE)?;
+        for (step, paths) in &self.saved {
+            let paths: Vec<String> = paths
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            write!(f, "\n  step {step}: {}", paths.join(", "))?;
+        }
+        Ok(())
+    }
 }
 
 /// What a step hands a later one: its report, and whether its history read this machine,
@@ -98,6 +128,19 @@ pub(super) struct StepPosition {
     pub(super) steps: usize,
 }
 
+impl StepPosition {
+    /// The one step of a call that runs a single agent.
+    pub(super) const ONLY: Self = Self { step: 1, steps: 1 };
+
+    /// What leads the error of a step that failed here: nothing for a call's only step.
+    fn failure_lead(self) -> String {
+        match self.steps {
+            1 => String::new(),
+            steps => format!("step {} of {steps}: ", self.step),
+        }
+    }
+}
+
 /// A run that reported: what it hands on, and its sub-agent when the run ended with the
 /// model's own answer, which is when its history can take another turn.
 #[derive(Debug)]
@@ -118,6 +161,12 @@ impl StepRun {
             Some(name) => report.continued_as(name),
             None => report,
         }
+    }
+}
+
+impl AsRef<RelayReport> for StepRun {
+    fn as_ref(&self) -> &RelayReport {
+        &self.handoff.report
     }
 }
 
@@ -158,7 +207,7 @@ impl Orchestrator {
         let mut touched = Vec::new();
         let outcome = self.run_steps(plan, turn, &mut touched).await;
         if let Err(error) = &outcome {
-            info!(target: "assistd::relay", %error, "relay ended without a report");
+            info!(target: "assistd::relay", error = %error.failed, "relay ended without a report");
         }
         CallEnd::of(outcome, touched)
     }
@@ -204,13 +253,14 @@ impl Orchestrator {
     /// Runs each step once the steps it names have reported, handed what they came back
     /// with, and returns the sinks' reports. A quarantine is removed once its step has
     /// reported, except a sink's, whose sub-agent is kept for its report to name; what the
-    /// sub-agents touched is added to `touched`. The first step to fail ends the others.
+    /// sub-agents touched is added to `touched`. The first step to fail ends the others,
+    /// and the error names what the steps that had reported saved.
     async fn run_steps(
         &self,
         plan: Plan,
         turn: &TurnContext,
         touched: &mut Vec<Access>,
-    ) -> Result<Returned, StepFailed> {
+    ) -> Result<Returned, PlanFailed> {
         let steps = plan.rest.len() + 1;
         let handed_beside = plan.handed_beside();
         let sink_count = steps - handed_beside.len();
@@ -222,6 +272,7 @@ impl Orchestrator {
         let mut waiting: Vec<(usize, Step)> = (1..).zip(plan.into_steps()).collect();
         let mut handoffs: BTreeMap<usize, Arc<Handoff>> = BTreeMap::new();
         let mut sinks: BTreeMap<usize, StepRun> = BTreeMap::new();
+        let mut saved: BTreeMap<usize, Vec<PathBuf>> = BTreeMap::new();
         let mut running = FuturesUnordered::new();
         loop {
             let ready = waiting.extract_if(.., |(_, step)| {
@@ -249,7 +300,11 @@ impl Orchestrator {
                 break;
             };
             touched.extend(ended.touched);
-            let run = ended.outcome?;
+            let run = ended.outcome.map_err(|failed| PlanFailed {
+                failed,
+                saved: mem::take(&mut saved),
+            })?;
+            saved.insert(ended.step, run.handoff.report.saved_paths().collect());
             if handed_beside.contains_key(&ended.step) {
                 handoffs.insert(ended.step, Arc::new(run.handoff));
             } else {
@@ -402,15 +457,16 @@ impl Orchestrator {
 /// Run `run` under its own span as step `position` of a call of `turn`, handed to a new
 /// sub-agent of `turn` of the kind named `kind`, telling `turn` when it starts and how it
 /// ends.
-pub(super) async fn run_as_step<F, Fut>(
+pub(super) async fn run_as_step<F, Fut, Reported>(
     position: StepPosition,
     kind: &str,
     turn: &TurnContext,
     run: F,
-) -> Result<StepRun, StepFailed>
+) -> Result<Reported, StepFailed>
 where
     F: FnOnce(AgentId) -> Fut,
-    Fut: Future<Output = Result<StepRun, RunError>>,
+    Fut: Future<Output = Result<Reported, RunError>>,
+    Reported: AsRef<RelayReport>,
 {
     let span = info_span!(
         "relay_step",
@@ -428,26 +484,18 @@ where
     let started_at = Instant::now();
     let outcome = Box::pin(run(agent)).instrument(span).await;
     let end = match &outcome {
-        Ok(run) => RelayStepEnd::Answered {
-            answer_file: run.handoff.report.artifacts().to_path_buf(),
+        Ok(reported) => RelayStepEnd::Answered {
+            answer_file: reported.as_ref().artifacts().to_path_buf(),
         },
         Err(error) => RelayStepEnd::Failed {
             message: error.to_string(),
         },
     };
-    turn.emit(step_ended(number, end, started_at)).await;
-    outcome.map_err(|source| StepFailed {
-        step: position.step,
-        total: position.steps,
-        source,
-    })
-}
-
-/// The event that step `step`, started at `started_at`, has now ended with `end`.
-pub(super) fn step_ended(step: u32, end: RelayStepEnd, started_at: Instant) -> LlmEvent {
-    LlmEvent::RelayStepEnded {
-        step,
+    turn.emit(LlmEvent::RelayStepEnded {
+        step: number,
         end,
         duration_ms: saturating_millis(started_at.elapsed()),
-    }
+    })
+    .await;
+    outcome.map_err(|source| StepFailed { position, source })
 }

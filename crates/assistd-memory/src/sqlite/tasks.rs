@@ -835,12 +835,12 @@ fn to_json<T: Serialize>(value: &T) -> rusqlite::Result<String> {
 mod tests {
     use std::path::PathBuf;
 
-    use assistd_ipc::{PermissionMode, SuspendReason, TaskRunSummary, TaskTrigger};
+    use assistd_ipc::{PermissionMode, RelayStepEnd, SuspendReason, TaskRunSummary, TaskTrigger};
 
     use super::*;
     use crate::{
-        AgentRunEnd, AgentRunRecord, PersistedAgentRun, PersistedMessage, RunMessage,
-        SqliteTranscriptStore, ToolOutcome, ToolTrace, TranscriptStore,
+        AgentRunRecord, PersistedAgentRun, PersistedMessage, RunMessage, SqliteTranscriptStore,
+        ToolOutcome, ToolTrace, TranscriptStore,
     };
 
     /// The returned temp dir must outlive the store.
@@ -1051,7 +1051,7 @@ mod tests {
             agent: "web_research".into(),
             after: Vec::new(),
             record: Some(AgentRunRecord {
-                end: AgentRunEnd::Answered {
+                end: RelayStepEnd::Answered {
                     answer_file: PathBuf::from(answer),
                 },
                 duration_ms: 1,

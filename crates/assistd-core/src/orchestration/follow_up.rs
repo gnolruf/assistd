@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use tracing::info;
 
-use assistd_ipc::{LlmEvent, RelayStepPlan};
+use assistd_ipc::LlmEvent;
 use assistd_tools::{HostReads, TurnContext};
 
 use super::call::FollowUp;
@@ -45,22 +45,16 @@ impl Orchestrator {
         info!(target: "assistd::relay", sub_agent = %name, "relay continued");
         let spec = Arc::clone(&sub_agent.spec);
         turn.emit(LlmEvent::RelayPlanned {
-            steps: vec![RelayStepPlan {
-                description: brief.description,
-                task: brief.task.clone(),
-                agent: spec.name.as_str().to_owned(),
-                after: Vec::new(),
-            }],
+            steps: vec![brief.planned(spec.name.as_str(), Vec::new())],
         })
         .await;
         let task = AgentTask {
             text: brief.task,
             attachments: images,
         };
-        let only_step = StepPosition { step: 1, steps: 1 };
         let seats = Seats::default();
         let seat = self.seat(turn, &seats).await;
-        let outcome = run_as_step(only_step, spec.name.as_str(), turn, |agent| {
+        let outcome = run_as_step(StepPosition::ONLY, spec.name.as_str(), turn, |agent| {
             self.report_from(sub_agent, task, agent, &seat, turn, &mut touched)
         })
         .await;

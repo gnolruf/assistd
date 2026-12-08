@@ -36,6 +36,8 @@ mod plan;
 mod quarantined;
 mod report;
 mod sizing;
+#[cfg(test)]
+pub(crate) mod test_lane;
 
 pub use answers::AnswerDirs;
 pub(crate) use answers::delete_answer_files;

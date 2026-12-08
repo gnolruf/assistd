@@ -198,17 +198,17 @@ impl RelayReport {
         }
     }
 
-    /// The report as tool-result text: an untrusted-data header, every line quoted with
-    /// `> `, a `compacted` line when the run compacted its history, the kept files under
-    /// the `artifacts` line, a `continue` line when the sub-agent was kept, and an end
-    /// marker. The answer is sanitised and cut at a line near `budget_tokens`, then a
-    /// line says what is left.
     /// The tokens the answer takes when shown whole.
     fn answer_tokens(&self) -> u32 {
         let tokens = sanitised(&self.answer).len().div_ceil(BYTES_PER_TOKEN);
         u32::try_from(tokens).unwrap_or(u32::MAX)
     }
 
+    /// The report as tool-result text: an untrusted-data header, every line quoted with
+    /// `> `, a `compacted` line when the run compacted its history, the kept files under
+    /// the `artifacts` line, a `continue` line when the sub-agent was kept, and an end
+    /// marker. The answer is sanitised and cut at a line near `budget_tokens`, then a
+    /// line says what is left.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
         let answer = sanitised(&self.answer);
         let budget = usize::try_from(budget_tokens)
@@ -237,6 +237,12 @@ impl RelayReport {
             );
         }
         quoted(&body)
+    }
+}
+
+impl AsRef<RelayReport> for RelayReport {
+    fn as_ref(&self) -> &RelayReport {
+        self
     }
 }
 

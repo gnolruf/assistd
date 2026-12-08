@@ -1,9 +1,7 @@
 //! A sub-agent's run as stored: how it went, and its history as messages of its own,
 //! which belong to the tool result of the call that started it and to no branch.
 
-use std::path::PathBuf;
-
-use assistd_ipc::Access;
+use assistd_ipc::{Access, RelayStepEnd};
 
 use crate::{BranchSummary, PersistedMessage};
 
@@ -24,7 +22,7 @@ pub struct PersistedAgentRun {
 /// A sub-agent run that started: how it ended, what it cost, and its history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentRunRecord {
-    pub end: AgentRunEnd,
+    pub end: RelayStepEnd,
     pub duration_ms: u64,
     /// Tokens its history had held when it ended, once reported.
     pub tokens: Option<u32>,
@@ -32,18 +30,6 @@ pub struct AgentRunRecord {
     pub messages: Vec<RunMessage>,
     /// The latest compaction summary of its history; its seqs count `messages` from 0.
     pub summary: Option<BranchSummary>,
-}
-
-/// How a sub-agent run ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentRunEnd {
-    /// It reported, its whole answer saved to `answer_file`.
-    Answered {
-        answer_file: PathBuf,
-    },
-    Failed {
-        message: String,
-    },
 }
 
 /// One message of a sub-agent's history.

@@ -216,16 +216,12 @@ impl Step {
     }
 
     pub(super) fn plan(&self) -> RelayStepPlan {
-        RelayStepPlan {
-            description: self.brief.description.clone(),
-            task: self.brief.task.clone(),
-            agent: self.spec.name.as_str().to_owned(),
-            after: self
-                .after
-                .iter()
-                .map(|earlier| u32::try_from(*earlier).unwrap_or(u32::MAX))
-                .collect(),
-        }
+        let after = self
+            .after
+            .iter()
+            .map(|earlier| u32::try_from(*earlier).unwrap_or(u32::MAX))
+            .collect();
+        self.brief.planned(self.spec.name.as_str(), after)
     }
 }
 

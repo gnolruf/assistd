@@ -5,8 +5,7 @@ use std::time::Instant;
 
 use assistd_ipc::{Access, AgentId, LlmEvent, RelayStepEnd, RelayStepPlan};
 use assistd_memory::{
-    AgentRunEnd, AgentRunRecord, BranchSummary, PersistedAgentRun, PersistedMessage, RunMessage,
-    Seq,
+    AgentRunRecord, BranchSummary, PersistedAgentRun, PersistedMessage, RunMessage, Seq,
 };
 use assistd_utils::time::saturating_millis;
 
@@ -43,7 +42,7 @@ enum RunProgress {
         started_at: Instant,
     },
     Ended {
-        end: AgentRunEnd,
+        end: RelayStepEnd,
         duration_ms: u64,
     },
 }
@@ -72,7 +71,7 @@ impl AgentRunsRecorder {
         };
         if let RunProgress::Running { .. } = run.progress {
             run.progress = RunProgress::Ended {
-                end: stored_end(end),
+                end: end.clone(),
                 duration_ms,
             };
         }
@@ -179,7 +178,7 @@ impl RunRecorder {
         let ended = match self.progress {
             RunProgress::Pending => None,
             RunProgress::Running { started_at, .. } => Some((
-                AgentRunEnd::Failed {
+                RelayStepEnd::Failed {
                     message: STOPPED_MESSAGE.into(),
                 },
                 saturating_millis(started_at.elapsed()),
@@ -199,17 +198,6 @@ impl RunRecorder {
                 summary: self.summary,
             }),
         }
-    }
-}
-
-fn stored_end(end: &RelayStepEnd) -> AgentRunEnd {
-    match end {
-        RelayStepEnd::Answered { answer_file } => AgentRunEnd::Answered {
-            answer_file: answer_file.clone(),
-        },
-        RelayStepEnd::Failed { message } => AgentRunEnd::Failed {
-            message: message.clone(),
-        },
     }
 }
 
@@ -350,7 +338,7 @@ mod tests {
         let second = stored[1].record.as_ref().expect("run 2 started");
         assert_eq!(
             second.end,
-            AgentRunEnd::Failed {
+            RelayStepEnd::Failed {
                 message: STOPPED_MESSAGE.into()
             }
         );
