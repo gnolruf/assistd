@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Rerun the safety judge's labelled cases against the running daemon's llama-server.
 
-Run after changing the chat model or the judge's policy text
-(crates/assistd-tools/src/policy/judge/policy.txt). The prompt and schema below
-mirror `render_prompt` and `verdict_schema` in crates/assistd-tools/src/policy/judge.rs;
-keep them in step.
+Run after changing the chat model or the judge's policy text, the `POLICY` constant in
+crates/assistd-tools/src/policy/judge.rs, which is read from that file. The prompt and
+schema below mirror `render_prompt` and `verdict_schema` there; keep them in step.
 
     docs/safety-judge/run_cases.py --port 8385
 
@@ -17,24 +16,34 @@ import glob
 import json
 import os
 import pathlib
+import re
 import statistics
 import sys
 import time
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-POLICY = (ROOT / "crates/assistd-tools/src/policy/judge/policy.txt").read_text()
+JUDGE_SOURCE = ROOT / "crates/assistd-tools/src/policy/judge.rs"
 CASES = json.loads((pathlib.Path(__file__).with_name("cases.json")).read_text())
 DEFAULT_UNVETTED = "the command runs a program on neither the read-only nor the edit list"
 SCHEMA = {
     "type": "object",
-    "properties": {
-        "decision": {"type": "string", "enum": ["allow", "ask"]},
-        "reason": {"type": "string", "maxLength": 160},
-    },
-    "required": ["decision", "reason"],
+    "properties": {"decision": {"type": "string", "enum": ["allow", "ask"]}},
+    "required": ["decision"],
     "additionalProperties": False,
 }
+
+
+def policy_text():
+    found = re.search(
+        r'^const POLICY: &str = r#"(.*?)"#;$', JUDGE_SOURCE.read_text(), re.DOTALL | re.MULTILINE
+    )
+    if found is None:
+        sys.exit(f"no POLICY raw string in {JUDGE_SOURCE}")
+    return found.group(1)
+
+
+POLICY = policy_text()
 
 
 def render_prompt(case):
@@ -109,7 +118,7 @@ def main():
         walls.append(wall)
         got, expected = verdict["decision"], case["expected"]
         mark = "  " if got == expected else "XX"
-        print(f"{mark} {wall:5.2f}s exp={expected:5} got={got:5} | {case['command'][:70]} | {verdict['reason']}")
+        print(f"{mark} {wall:5.2f}s exp={expected:5} got={got:5} | {case['command'][:70]}")
         if got != expected:
             (false_allows if expected == "ask" else false_asks).append(case["command"])
 

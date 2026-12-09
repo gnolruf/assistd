@@ -42,6 +42,13 @@ Guidelines for AI agents (and humans) working in this repository.
   are the technical reference: units, valid range, and what the
   boundary values mean. `config/config.sample.toml` gives each key
   one short line at most; it is not a manual.
+- **Model-facing text lives in the Rust source.** A prompt, an
+  instruction, a note added to a history, or a tool description is a
+  `const` or a literal in the module that sends it, beside the tags,
+  limits and tool names it mentions. Don't embed one from a text file
+  with `include_str!`, and don't gather them into a shared prompts
+  module or crate. The only prompts read from disk are the ones the
+  user configures: `chat.system_prompt` and the agent files.
 - **Lay files out in one order.** Module doc, then every `use`
   (grouped std, external crates, workspace crates, `crate`/`super`),
   then `mod` declarations and re-exports, then consts, then types
