@@ -1374,6 +1374,43 @@ async fn complete_oneshot_sends_a_lone_prompt_on_the_summary_budget() {
 }
 
 #[tokio::test]
+async fn reasoning_effort_is_sent_only_with_thinking_on() {
+    let script = Script::new();
+    for reply in ["thought through", "{\"decision\": \"allow\"}"] {
+        script
+            .push_stream(StreamResponse::Deltas(vec![reply.into()]))
+            .await;
+    }
+    let (port, _server) = spawn_fake(script.clone()).await;
+
+    let mut cfg = client_spec(port);
+    cfg.chat.reasoning_effort = Some("low".parse().unwrap());
+    let client = build_client(&cfg);
+    client
+        .complete_oneshot("title?".into(), OneShotReply::Text(Thinking::Enabled))
+        .await
+        .unwrap();
+    client
+        .complete_oneshot(
+            "verdict?".into(),
+            OneShotReply::Json(serde_json::Map::new()),
+        )
+        .await
+        .unwrap();
+
+    let captured = script.captured().await;
+    assert_eq!(
+        captured[0].body["chat_template_kwargs"],
+        json!({"reasoning_effort": "low"})
+    );
+    assert_eq!(
+        captured[1].body["chat_template_kwargs"],
+        json!({"enable_thinking": false}),
+        "a template may refuse thinking off beside a reasoning effort"
+    );
+}
+
+#[tokio::test]
 async fn transient_note_is_the_last_wire_message_for_exactly_one_step() {
     let script = Script::new();
     for reply in ["first", "second"] {
