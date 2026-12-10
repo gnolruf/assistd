@@ -33,7 +33,7 @@ pub(crate) struct SubAgent {
 impl SubAgent {
     /// Whether what it reports can carry this machine's data.
     fn brings_host_data(&self) -> bool {
-        self.agent.definition.permissions.reaches_host_data() || self.host_reads.is_some()
+        self.host_reads.is_some()
     }
 }
 

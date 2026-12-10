@@ -47,7 +47,7 @@ impl SlashCommand {
 
     /// Whether the command talks to the daemon or relies on what it reported.
     fn needs_daemon(&self) -> bool {
-        !matches!(self, Self::Exit | Self::Settings)
+        !matches!(self, Self::Agents | Self::Exit | Self::Settings)
     }
 }
 
@@ -70,7 +70,7 @@ impl App {
 
     fn run_slash_command(&mut self, command: SlashCommand) {
         match command {
-            SlashCommand::Agents => self.open_agent_panel(),
+            SlashCommand::Agents => self.open_agents_panel(),
             SlashCommand::Attach(_) if !self.vision_enabled => {
                 self.output.push_error(
                     "[error] attach: vision not available: model does not support \

@@ -162,25 +162,20 @@ fn sample_chrome(role: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
         "accent" => vec![
             Line::styled("manual mode on (shift+tab)", accent),
             popup_entry(" /resume ", "pick a session", accent, muted),
+            sub_agent_row(theme.accent, "researcher · sources"),
         ],
         "status_text" => vec![
             status_row(theme),
             Line::styled("3h ago · 12 messages (current)", muted),
-            relay_row("├─ ", "● researcher · Running…", muted, theme),
+            Line::styled("  $ web search rust 2024 edition", muted),
         ],
         "border" => border_rows(width, theme),
         "success" => outcome_rows(
             theme.success,
-            "✓ writer · Done",
+            "writer · draft",
             &["✓ heard the wake word", "saved"],
-            theme,
         ),
-        "error" => outcome_rows(
-            theme.error,
-            "✗ writer · Failed",
-            &["not applied: bad color"],
-            theme,
-        ),
+        "error" => outcome_rows(theme.error, "writer · draft", &["not applied: bad color"]),
         "warning" => warning_rows(theme),
         THEMES_ROLE => {
             let mut rows = border_rows(width, theme);
@@ -212,14 +207,16 @@ fn popup_entry(command: &str, hint: &str, style: Style, hint_style: Style) -> Li
     ])
 }
 
-fn relay_row(branch: &str, text: &str, style: Style, theme: &Theme) -> Line<'static> {
+/// A sub-agent's line, its marker in `color`.
+fn sub_agent_row(color: Color, text: &str) -> Line<'static> {
+    let marker = Style::default().fg(color).add_modifier(Modifier::BOLD);
     Line::from(vec![
-        Span::styled(branch.to_string(), theme.rule_style()),
-        Span::styled(text.to_string(), style),
+        Span::styled("> ", marker),
+        Span::raw(text.to_string()),
     ])
 }
 
-/// The input between its rules, a relay's tree and the status line's separators.
+/// The input between its rules and the status line's separators.
 fn border_rows(width: u16, theme: &Theme) -> Vec<Line<'static>> {
     let rule = Line::styled(RULE.repeat(usize::from(width)), theme.rule_style());
     vec![
@@ -227,17 +224,14 @@ fn border_rows(width: u16, theme: &Theme) -> Vec<Line<'static>> {
         Line::raw("> type a message"),
         rule,
         Line::default(),
-        relay_row("├─ ", "● researcher", Style::default(), theme),
-        relay_row("└─ ", "✓ writer", Style::default(), theme),
-        Line::default(),
         status_row(theme),
     ]
 }
 
-/// A finished sub-agent's row, then `others`, all in `color`.
-fn outcome_rows(color: Color, step: &str, others: &[&str], theme: &Theme) -> Vec<Line<'static>> {
+/// A finished sub-agent's row with its marker in `color`, then `others` in `color`.
+fn outcome_rows(color: Color, step: &str, others: &[&str]) -> Vec<Line<'static>> {
     let style = Style::default().fg(color);
-    let mut rows = vec![relay_row("└─ ", step, style, theme)];
+    let mut rows = vec![sub_agent_row(color, step)];
     rows.extend(
         others
             .iter()

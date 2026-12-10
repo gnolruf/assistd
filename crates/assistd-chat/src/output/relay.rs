@@ -1,6 +1,8 @@
-//! A relay's sub-agents: the compact block drawn in place of the `relay` tool
-//! block, and each sub-agent's own transcript.
+//! A relay's sub-agents, drawn in place of the `relay` tool block: one line each behind a
+//! marker, the latest turns of a running one beneath it, and how each ended.
 
+use std::borrow::Cow;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ratatui::style::{Modifier, Style};
@@ -8,26 +10,22 @@ use ratatui::text::{Line, Span};
 use textwrap::core::display_width;
 
 use assistd_ipc::{AgentId, EventBody, RelayStepEnd, RelayStepPlan};
-use assistd_utils::terminal_text::{escape_controls, escape_controls_single_line};
+use assistd_utils::terminal_text::escape_controls_single_line;
 
 use super::{
     BlockTiming, CompactionBlock, OutputItem, OutputPane, ToolBlock, ToolState, elapsed_text,
-    exit_color, split_body,
 };
 use crate::text::ellipsize;
 use crate::theme::Theme;
 use crate::ui::compact_count;
 
-/// Latest calls a running sub-agent shows inline; the rest are counted.
-const TAIL_CALLS: usize = 3;
-/// Columns of a task shown on one row.
-const TASK_PREVIEW_COLS: usize = 120;
-/// Columns a task keeps in a block row however narrow the pane.
-const MIN_TASK_COLS: usize = 16;
-const HEADER_BULLET: &str = "● ";
-const HEADER_INDENT: &str = "  ";
-const RESULT_FIRST: &str = "  ⎿ ";
-const RESULT_REST: &str = "    ";
+/// Latest turns a running sub-agent shows beneath its line.
+const TAIL_TURNS: usize = 4;
+/// Columns a description keeps on a sub-agent's line however narrow the pane.
+const MIN_DESCRIPTION_COLS: usize = 16;
+/// Marks a sub-agent that neither waits on another step nor is waited on.
+const UNORDERED_MARKER: &str = ">";
+const NOT_RUN: &str = " · not run";
 const STOPPED_MESSAGE: &str = "stopped before it reported";
 
 /// Every sub-agent one `relay` call planned, in plan order.
@@ -37,14 +35,19 @@ pub(crate) struct RelayRun {
 
 impl RelayRun {
     pub(super) fn planned(plan: Vec<RelayStepPlan>) -> Self {
-        let steps = plan.len();
-        Self {
-            steps: plan
-                .into_iter()
-                .enumerate()
-                .map(|(index, planned)| RelayStepTrace::pending(planned, index + 1, steps))
-                .collect(),
-        }
+        let waited_on: Vec<u32> = plan
+            .iter()
+            .flat_map(|planned| planned.after.iter().copied())
+            .collect();
+        let steps = (1..)
+            .zip(plan)
+            .map(|(step, planned)| {
+                let linked = !planned.after.is_empty()
+                    || u32::try_from(step).is_ok_and(|step| waited_on.contains(&step));
+                RelayStepTrace::pending(planned, step, linked)
+            })
+            .collect();
+        Self { steps }
     }
 
     /// Hand step `step`, counted from 1, to sub-agent `agent`; an unknown step is ignored.
@@ -61,8 +64,8 @@ impl RelayRun {
         }
     }
 
-    /// Draw `body` in the transcript of the step sub-agent `agent` is running; with none,
-    /// it is dropped.
+    /// Record `body` as a turn of the step sub-agent `agent` is running; with none, it is
+    /// dropped.
     pub(super) fn apply(&mut self, agent: AgentId, body: EventBody) {
         if let Some(step) = self.steps.iter_mut().find(|step| step.is_run_by(agent)) {
             step.apply(body);
@@ -85,64 +88,33 @@ impl RelayRun {
             }
         }
     }
-
-    /// Steps that have started, in plan order.
-    pub(super) fn started(&self) -> impl Iterator<Item = &RelayStepTrace> {
-        self.steps.iter().filter(|step| step.has_started())
-    }
-
-    pub(super) fn started_mut(&mut self) -> impl Iterator<Item = &mut RelayStepTrace> {
-        self.steps.iter_mut().filter(|step| step.has_started())
-    }
-
-    fn tool_uses(&self) -> usize {
-        self.steps.iter().map(RelayStepTrace::tool_uses).sum()
-    }
-
-    fn tokens(&self) -> Option<u32> {
-        self.steps
-            .iter()
-            .filter_map(|step| step.tokens)
-            .reduce(u32::saturating_add)
-    }
-
-    fn failure(&self) -> Option<&str> {
-        self.steps.iter().find_map(|step| match &step.state {
-            StepState::Finished {
-                outcome: RelayStepEnd::Failed { message },
-                ..
-            } => Some(message.as_str()),
-            _ => None,
-        })
-    }
 }
 
-/// One plan step: its description and task, where it stands, and what its sub-agent did.
-pub(crate) struct RelayStepTrace {
+/// One plan step: what it is for, where it stands, and what its sub-agent did.
+struct RelayStepTrace {
     description: String,
-    task: String,
     agent: String,
-    /// Position in the plan, counted from 1, and the plan's length.
+    /// Position in the plan, counted from 1.
     step: usize,
-    steps: usize,
     /// The positions of the steps whose reports it is handed.
     after: Vec<u32>,
+    /// It waits on another step or another waits on it, so it is marked with its position.
+    linked: bool,
     state: StepState,
     /// Tokens its history has held, once reported.
     tokens: Option<u32>,
-    /// Its sub-agent's turn, drawn as any agent's is.
+    /// Its sub-agent's turn, reduced from its events as any agent's is.
     transcript: OutputPane,
 }
 
 impl RelayStepTrace {
-    fn pending(planned: RelayStepPlan, step: usize, steps: usize) -> Self {
+    fn pending(planned: RelayStepPlan, step: usize, linked: bool) -> Self {
         Self {
             description: planned.description,
-            task: planned.task,
             agent: planned.agent,
             step,
-            steps,
             after: planned.after,
+            linked,
             state: StepState::Pending,
             tokens: None,
             transcript: OutputPane::new(),
@@ -150,14 +122,13 @@ impl RelayStepTrace {
     }
 
     fn start(&mut self, agent: AgentId) {
-        self.transcript.push_user(&escape_controls(&self.task));
         self.state = StepState::Running {
             agent,
             started_at: Instant::now(),
         };
     }
 
-    /// Draw `body`, one event of the sub-agent's turn or one stored message of its history.
+    /// Record `body`, one event of the sub-agent's turn or one stored message of its history.
     fn apply(&mut self, body: EventBody) {
         match body {
             EventBody::ContextSize { total, .. } => self.tokens = Some(total),
@@ -167,28 +138,15 @@ impl RelayStepTrace {
     }
 
     fn finish(&mut self, outcome: RelayStepEnd, elapsed: Duration) {
-        if !self.is_running() {
+        if !matches!(self.state, StepState::Running { .. }) {
             return;
         }
-        self.transcript.finish_thinking();
-        self.transcript.finish_assistant();
         self.transcript.abandon_running_tool();
-        if let RelayStepEnd::Failed { message } = &outcome {
-            self.transcript.push_error(&escape_controls(message));
-        }
         self.state = StepState::Finished { elapsed, outcome };
-    }
-
-    fn is_running(&self) -> bool {
-        matches!(self.state, StepState::Running { .. })
     }
 
     fn is_run_by(&self, agent: AgentId) -> bool {
         matches!(self.state, StepState::Running { agent: runner, .. } if runner == agent)
-    }
-
-    fn has_started(&self) -> bool {
-        !matches!(self.state, StepState::Pending)
     }
 
     fn tool_uses(&self) -> usize {
@@ -199,65 +157,40 @@ impl RelayStepTrace {
             .count()
     }
 
-    /// `● file_review · step 2/3 · <description>`, on one row.
-    pub(crate) fn label(&self) -> String {
-        let position = if self.steps > 1 {
-            format!(" · step {}/{}", self.step, self.steps)
+    /// `>`, or `2.` for a step that waits on another or is waited on.
+    fn marker(&self) -> String {
+        if self.linked {
+            format!("{}.", self.step)
         } else {
-            String::new()
-        };
-        format!(
-            "{} {}{position} · {}",
-            self.icon(),
-            self.agent,
-            ellipsize(
-                &escape_controls_single_line(&self.description),
-                TASK_PREVIEW_COLS
-            )
-        )
-    }
-
-    /// `Running… (3 tool uses · 12.1k tokens · 41s)`, `Done (…)` or `Failed (…)`.
-    pub(crate) fn status(&self) -> String {
-        let (verb, elapsed) = match &self.state {
-            StepState::Pending => return "Waiting".into(),
-            StepState::Running { started_at, .. } => ("Running…", started_at.elapsed()),
-            StepState::Finished {
-                elapsed,
-                outcome: RelayStepEnd::Answered { .. },
-            } => ("Done", *elapsed),
-            StepState::Finished {
-                elapsed,
-                outcome: RelayStepEnd::Failed { .. },
-            } => ("Failed", *elapsed),
-        };
-        format!("{verb} ({})", stats(self.tool_uses(), self.tokens, elapsed))
-    }
-
-    /// The style its label and status are drawn in.
-    pub(crate) fn style(&self, theme: &Theme) -> Style {
-        match &self.state {
-            StepState::Pending => theme.meta_style().add_modifier(Modifier::DIM),
-            StepState::Running { .. } => theme.meta_style(),
-            StepState::Finished {
-                outcome: RelayStepEnd::Answered { .. },
-                ..
-            } => theme.success_style(),
-            StepState::Finished {
-                outcome: RelayStepEnd::Failed { .. },
-                ..
-            } => theme.error_style(),
+            UNORDERED_MARKER.to_string()
         }
     }
 
-    /// `after 1, 2`, or `after none` for a later step handed nothing; `None` for a step
-    /// handed just the step before it, as a chain's are.
-    fn handed(&self) -> Option<String> {
+    /// The marker's style: dim until the step starts, then the color of how it stands.
+    fn marker_style(&self, theme: &Theme) -> Style {
+        let color = match &self.state {
+            StepState::Pending => return theme.meta_style().add_modifier(Modifier::DIM),
+            StepState::Running { .. } => theme.accent,
+            StepState::Finished {
+                outcome: RelayStepEnd::Answered { .. },
+                ..
+            } => theme.success,
+            StepState::Finished {
+                outcome: RelayStepEnd::Failed { .. },
+                ..
+            } => theme.error,
+        };
+        Style::default().fg(color).add_modifier(Modifier::BOLD)
+    }
+
+    /// ` · after 1, 2`, or ` · after none` for a later step handed nothing; empty for a step
+    /// handed just the step before it, as a chain's are, and for one marked as unordered.
+    fn handed(&self) -> String {
         let before = (1..self.step)
             .next_back()
             .and_then(|before| u32::try_from(before).ok());
-        if self.after.iter().copied().eq(before) {
-            return None;
+        if !self.linked || self.after.iter().copied().eq(before) {
+            return String::new();
         }
         let named = match self.after.as_slice() {
             [] => "none".to_string(),
@@ -267,64 +200,86 @@ impl RelayStepTrace {
                 .collect::<Vec<_>>()
                 .join(", "),
         };
-        Some(format!("after {named}"))
+        format!(" · after {named}")
     }
 
-    pub(crate) fn transcript(&self) -> &OutputPane {
-        &self.transcript
-    }
-
-    pub(crate) fn transcript_mut(&mut self) -> &mut OutputPane {
-        &mut self.transcript
-    }
-
-    fn icon(&self) -> char {
-        match &self.state {
-            StepState::Pending => '○',
-            StepState::Running { .. } => '●',
-            StepState::Finished {
-                outcome: RelayStepEnd::Answered { .. },
-                ..
-            } => '✓',
-            StepState::Finished {
-                outcome: RelayStepEnd::Failed { .. },
-                ..
-            } => '✗',
+    /// `3 tool uses · 12.1k tokens · 41s`, leaving out tokens not yet reported.
+    fn stats(&self, elapsed: Duration) -> String {
+        let uses = match self.tool_uses() {
+            1 => "1 tool use".to_string(),
+            count => format!("{count} tool uses"),
+        };
+        match self.tokens {
+            Some(tokens) => format!(
+                "{uses} · {} tokens · {}",
+                compact_count(u64::from(tokens)),
+                elapsed_text(elapsed)
+            ),
+            None => format!("{uses} · {}", elapsed_text(elapsed)),
         }
     }
 
-    /// Its tool calls and compactions, cut to the latest few while running unless `all`,
-    /// then how it failed.
-    fn detail_rows(&self, all: bool, theme: &Theme) -> Vec<(String, Style)> {
-        let mut rows: Vec<(String, Style)> = self
-            .transcript
+    /// What follows the description on its line: a running step's stats, or that a step
+    /// never ran once the relay `ended`.
+    fn tail(&self, ended: bool) -> String {
+        match &self.state {
+            StepState::Running { started_at, .. } => {
+                format!(" · {}", self.stats(started_at.elapsed()))
+            }
+            StepState::Pending if ended => NOT_RUN.to_string(),
+            StepState::Pending | StepState::Finished { .. } => String::new(),
+        }
+    }
+
+    /// One row per tool call, message and compaction of its turn, oldest first.
+    fn turn_rows(&self, theme: &Theme) -> Vec<DetailRow> {
+        self.transcript
             .items
             .iter()
             .filter_map(|item| match item {
                 OutputItem::Tool(block) => Some(call_row(block, theme)),
+                OutputItem::Assistant(text) => message_row(text, theme),
                 OutputItem::Compaction(block) => Some(compaction_row(block, theme)),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// The rows beneath its line: the latest turns while it runs, then how it ended. `all`
+    /// keeps every turn and names the file a report was saved to.
+    fn detail_rows(&self, all: bool, theme: &Theme) -> Vec<DetailRow> {
+        let mut rows = self.turn_rows(theme);
         let shown = match (&self.state, all) {
             (_, true) => rows.len(),
-            (StepState::Running { .. }, false) => TAIL_CALLS.min(rows.len()),
+            (StepState::Running { .. }, false) => TAIL_TURNS.min(rows.len()),
             _ => 0,
         };
-        let hidden = rows.len() - shown;
-        rows.drain(..hidden);
-        if hidden > 0 && shown > 0 {
-            rows.push((format!("+{hidden} more tool uses"), theme.aside_style()));
-        }
-        if let StepState::Finished {
-            outcome: RelayStepEnd::Failed { message },
-            ..
-        } = &self.state
-        {
-            rows.push((
-                format!("✗ {}", escape_controls_single_line(message)),
+        rows.drain(..rows.len() - shown);
+        match &self.state {
+            StepState::Pending | StepState::Running { .. } => {}
+            StepState::Finished {
+                elapsed,
+                outcome: RelayStepEnd::Answered { answer_file },
+            } => {
+                rows.push(DetailRow::cut(
+                    format!("Done ({})", self.stats(*elapsed)),
+                    theme.meta_style(),
+                ));
+                if all {
+                    rows.push(report_row(answer_file, theme));
+                }
+            }
+            StepState::Finished {
+                elapsed,
+                outcome: RelayStepEnd::Failed { message },
+            } => rows.push(DetailRow::wrapped(
+                format!(
+                    "Failed: {} ({})",
+                    escape_controls_single_line(message),
+                    self.stats(*elapsed)
+                ),
                 theme.error_style(),
-            ));
+            )),
         }
         rows
     }
@@ -343,250 +298,138 @@ enum StepState {
     },
 }
 
-/// The first row's prefix and the one every later row is indented by.
-#[derive(Clone, Copy)]
-struct Gutter<'a> {
-    first: &'a str,
-    rest: &'a str,
+/// One row beneath a sub-agent's line.
+struct DetailRow {
+    text: String,
+    style: Style,
+    /// Wrapped onto further rows when too long, where the others are cut.
+    wraps: bool,
 }
 
-/// Draw `run` as one compact block: a header, each step's latest calls while
-/// it runs, and a summary. `collapsed` hides finished steps' calls and the report.
+impl DetailRow {
+    fn cut(text: String, style: Style) -> Self {
+        Self {
+            text,
+            style,
+            wraps: false,
+        }
+    }
+
+    fn wrapped(text: String, style: Style) -> Self {
+        Self {
+            text,
+            style,
+            wraps: true,
+        }
+    }
+}
+
+/// Draw `run` as one line per sub-agent, each behind its marker with its rows beneath.
+/// `collapsed` leaves a running step its latest turns and a finished one only how it ended;
+/// `ended` says the relay's tool call is over.
 pub(super) fn render_relay_block(
     out: &mut Vec<Line<'static>>,
     run: &RelayRun,
-    tool: &ToolState,
+    ended: bool,
     collapsed: bool,
     width: u16,
     theme: &Theme,
 ) {
-    let (bullet, elapsed, report) = match tool {
-        ToolState::Running { started_at } => (theme.status_text, started_at.elapsed(), None),
-        ToolState::Finished {
-            output,
-            exit_code,
-            duration_ms,
-        } => (
-            exit_color(*exit_code, theme),
-            Duration::from_millis(*duration_ms),
-            Some(output.as_str()),
-        ),
-    };
-    let header_gutter = Gutter {
-        first: HEADER_BULLET,
-        rest: HEADER_INDENT,
-    };
-    let bullet_style = Style::default().fg(bullet).add_modifier(Modifier::BOLD);
-    match run.steps.as_slice() {
-        [only] => {
-            let lead = format!("{} · ", only.agent);
-            let header = fitted_row(
-                &lead,
-                &only.description,
-                "",
-                block_cols(width, HEADER_BULLET),
-            );
-            push_gutter_row(
-                out,
-                header_gutter,
-                bullet_style,
-                &header,
-                theme.title_style(),
-                width,
-            );
-            push_rows(
-                out,
-                &only.detail_rows(!collapsed, theme),
-                result_gutter(),
-                width,
-                theme,
-            );
+    let markers: Vec<String> = run.steps.iter().map(RelayStepTrace::marker).collect();
+    let marker_cols = markers
+        .iter()
+        .map(|marker| display_width(marker))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let cols = usize::from(width).saturating_sub(marker_cols).max(1);
+    for (step, marker) in run.steps.iter().zip(markers) {
+        let mut spans = vec![Span::styled(
+            format!("{marker:marker_cols$}"),
+            step.marker_style(theme),
+        )];
+        spans.extend(step_spans(step, ended, cols, theme));
+        out.push(Line::from(spans));
+        for row in step.detail_rows(!collapsed, theme) {
+            push_detail_row(out, &row, marker_cols, cols);
         }
-        steps => {
-            let header = format!("plan of {} steps", steps.len());
-            push_gutter_row(
-                out,
-                header_gutter,
-                bullet_style,
-                &header,
-                theme.title_style(),
-                width,
-            );
-            push_plan_steps(out, steps, !collapsed, width, theme);
-        }
-    }
-    let summary = run_summary(run, report.is_some(), elapsed, collapsed, theme);
-    push_rows(out, &[summary], result_gutter(), width, theme);
-    if let Some(report) = report.filter(|_| !collapsed) {
-        let rows: Vec<(String, Style)> = split_body(report)
-            .into_iter()
-            .map(|line| (line, theme.code_style()))
-            .collect();
-        let indent = Gutter {
-            first: RESULT_REST,
-            rest: RESULT_REST,
-        };
-        push_rows(out, &rows, indent, width, theme);
     }
     out.push(Line::from(""));
 }
 
-/// Each step on a branch of a tree, naming the steps it is handed unless that is just
-/// the one before it, with its detail rows beneath it.
-fn push_plan_steps(
-    out: &mut Vec<Line<'static>>,
-    steps: &[RelayStepTrace],
-    all: bool,
-    width: u16,
+/// `{agent} · {description}{handed}{tail}` in `cols` columns, the description cut to fit
+/// but kept to at least [`MIN_DESCRIPTION_COLS`].
+fn step_spans(
+    step: &RelayStepTrace,
+    ended: bool,
+    cols: usize,
     theme: &Theme,
-) {
-    for (index, step) in steps.iter().enumerate() {
-        let last = index + 1 == steps.len();
-        let (branch, stem) = if last {
-            ("  └─ ", "     ")
-        } else {
-            ("  ├─ ", "  │  ")
-        };
-        let lead = format!("{} {} · ", step.icon(), step.agent);
-        let handed = step
-            .handed()
-            .map_or_default(|handed| format!(" · {handed}"));
-        let tail = if step.has_started() {
-            format!("{handed} · {}", step.status())
-        } else {
-            handed
-        };
-        let row = fitted_row(&lead, &step.description, &tail, block_cols(width, branch));
-        let gutter = Gutter {
-            first: branch,
-            rest: stem,
-        };
-        push_gutter_row(
-            out,
-            gutter,
-            theme.rule_style(),
-            &row,
-            step.style(theme),
-            width,
-        );
-        let detail_first = format!("{stem}⎿ ");
-        let detail_rest = format!("{stem}  ");
-        let detail = Gutter {
-            first: &detail_first,
-            rest: &detail_rest,
-        };
-        push_rows(out, &step.detail_rows(all, theme), detail, width, theme);
-    }
-}
-
-/// `Running… (…)`, `Done (…)` or `Failed (…)` over every step, with how to
-/// see the rest when `collapsed`.
-fn run_summary(
-    run: &RelayRun,
-    finished: bool,
-    elapsed: Duration,
-    collapsed: bool,
-    theme: &Theme,
-) -> (String, Style) {
-    let stats = stats(run.tool_uses(), run.tokens(), elapsed);
-    let hint = if collapsed { " (Tab to expand)" } else { "" };
-    match (finished, run.failure()) {
-        (false, _) => (format!("Running… ({stats})"), theme.aside_style()),
-        (true, None) => (format!("Done ({stats}){hint}"), theme.meta_style()),
-        (true, Some(_)) => (format!("Failed ({stats}){hint}"), theme.error_style()),
-    }
-}
-
-/// `3 tool uses · 12.1k tokens · 41s`, leaving out tokens not yet reported.
-fn stats(tool_uses: usize, tokens: Option<u32>, elapsed: Duration) -> String {
-    let uses = match tool_uses {
-        1 => "1 tool use".to_string(),
-        count => format!("{count} tool uses"),
-    };
-    match tokens {
-        Some(tokens) => format!(
-            "{uses} · {} tokens · {}",
-            compact_count(u64::from(tokens)),
-            elapsed_text(elapsed)
+) -> [Span<'static>; 3] {
+    let agent = format!("{} · ", escape_controls_single_line(&step.agent));
+    let handed = step.handed();
+    let tail = step.tail(ended);
+    let room = cols
+        .saturating_sub(display_width(&agent) + display_width(&handed) + display_width(&tail))
+        .max(MIN_DESCRIPTION_COLS);
+    let description = ellipsize(&escape_controls_single_line(&step.description), room);
+    let (name_style, description_style) = match step.state {
+        StepState::Pending => {
+            let dim = theme.meta_style().add_modifier(Modifier::DIM);
+            (dim, dim)
+        }
+        StepState::Running { .. } | StepState::Finished { .. } => (
+            Style::default().add_modifier(Modifier::BOLD),
+            Style::default(),
         ),
-        None => format!("{uses} · {}", elapsed_text(elapsed)),
-    }
+    };
+    [
+        Span::styled(agent, name_style),
+        Span::styled(format!("{description}{handed}"), description_style),
+        Span::styled(tail, theme.meta_style()),
+    ]
 }
 
-/// `rows` behind `gutter`: its first prefix before the first row only.
-fn push_rows(
-    out: &mut Vec<Line<'static>>,
-    rows: &[(String, Style)],
-    gutter: Gutter<'_>,
-    width: u16,
-    theme: &Theme,
-) {
-    for (index, (text, style)) in rows.iter().enumerate() {
-        let row_gutter = if index == 0 {
-            gutter
-        } else {
-            Gutter {
-                first: gutter.rest,
-                rest: gutter.rest,
-            }
-        };
-        push_gutter_row(out, row_gutter, theme.rule_style(), text, *style, width);
-    }
+/// `row` indented by `indent` columns, in `cols` columns of text.
+fn push_detail_row(out: &mut Vec<Line<'static>>, row: &DetailRow, indent: usize, cols: usize) {
+    let texts: Vec<String> = if row.wraps {
+        textwrap::wrap(&row.text, cols)
+            .into_iter()
+            .map(Cow::into_owned)
+            .collect()
+    } else {
+        vec![ellipsize(&row.text, cols)]
+    };
+    out.extend(texts.into_iter().map(|text| {
+        Line::from(vec![
+            Span::raw(" ".repeat(indent)),
+            Span::styled(text, row.style),
+        ])
+    }));
 }
 
-/// `text` wrapped beside `gutter`, whose prefixes are drawn in `gutter_style`.
-fn push_gutter_row(
-    out: &mut Vec<Line<'static>>,
-    gutter: Gutter<'_>,
-    gutter_style: Style,
-    text: &str,
-    style: Style,
-    width: u16,
-) {
-    let inner = usize::from(width)
-        .saturating_sub(display_width(gutter.first))
-        .max(1);
-    let wrapped = textwrap::wrap(text, inner);
-    if wrapped.is_empty() {
-        out.push(Line::from(Span::styled(
-            gutter.first.to_string(),
-            gutter_style,
-        )));
-        return;
-    }
-    for (index, chunk) in wrapped.into_iter().enumerate() {
-        let prefix = if index == 0 {
-            gutter.first
-        } else {
-            gutter.rest
-        };
-        out.push(Line::from(vec![
-            Span::styled(prefix.to_string(), gutter_style),
-            Span::styled(chunk.into_owned(), style),
-        ]));
-    }
-}
-
-fn result_gutter() -> Gutter<'static> {
-    Gutter {
-        first: RESULT_FIRST,
-        rest: RESULT_REST,
-    }
-}
-
-fn call_row(block: &ToolBlock, theme: &Theme) -> (String, Style) {
+fn call_row(block: &ToolBlock, theme: &Theme) -> DetailRow {
     let command = escape_controls_single_line(&block.command);
-    match block.state {
+    let (text, style) = match block.state {
         ToolState::Running { .. } => (format!("$ {command} …"), theme.aside_style()),
         ToolState::Finished { exit_code, .. } if exit_code != 0 => (
             format!("$ {command}  [exit:{exit_code}]"),
             theme.error_style(),
         ),
         ToolState::Finished { .. } => (format!("$ {command}"), theme.code_style()),
-    }
+    };
+    DetailRow::cut(text, style)
 }
 
-fn compaction_row(block: &CompactionBlock, theme: &Theme) -> (String, Style) {
+/// The first line of what the sub-agent wrote in one message; `None` for a blank one.
+fn message_row(text: &str, theme: &Theme) -> Option<DetailRow> {
+    let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(DetailRow::cut(
+        escape_controls_single_line(first).into_owned(),
+        theme.aside_style(),
+    ))
+}
+
+fn compaction_row(block: &CompactionBlock, theme: &Theme) -> DetailRow {
     let text = match block.timing {
         BlockTiming::Live { started_at } => format!(
             "compacting history… ({})",
@@ -596,22 +439,13 @@ fn compaction_row(block: &CompactionBlock, theme: &Theme) -> (String, Style) {
             format!("compacted history in {}", elapsed_text(elapsed))
         }
     };
-    (text, theme.aside_style())
+    DetailRow::cut(text, theme.aside_style())
 }
 
-/// `{lead}{task}{tail}` in `cols` columns, the task cut to fit but kept to at
-/// least [`MIN_TASK_COLS`].
-fn fitted_row(lead: &str, task: &str, tail: &str, cols: usize) -> String {
-    let room = cols
-        .saturating_sub(display_width(lead) + display_width(tail))
-        .max(MIN_TASK_COLS);
-    format!(
-        "{lead}{}{tail}",
-        ellipsize(&escape_controls_single_line(task), room)
+fn report_row(answer_file: &Path, theme: &Theme) -> DetailRow {
+    let path = answer_file.to_string_lossy();
+    DetailRow::wrapped(
+        format!("report saved to {}", escape_controls_single_line(&path)),
+        theme.meta_style(),
     )
-}
-
-/// Columns left for text in a `width`-wide pane behind `gutter`.
-fn block_cols(width: u16, gutter: &str) -> usize {
-    usize::from(width).saturating_sub(display_width(gutter))
 }

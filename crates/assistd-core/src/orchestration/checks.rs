@@ -65,7 +65,7 @@ impl Orchestrator {
         }
         let web_tasks: Vec<&str> = plan
             .steps()
-            .filter(|step| step.spec.capabilities.web)
+            .filter(|step| step.spec.capabilities.web_access)
             .map(|step| step.brief.task.as_str())
             .collect();
         let declined = !self.web_tasks_confirmed(&web_tasks, turn).await;
@@ -110,7 +110,7 @@ impl Orchestrator {
         let reads: Vec<(usize, bool, Vec<MountedInput>)> = plan
             .steps()
             .enumerate()
-            .filter(|(_, step)| step.spec.capabilities.files)
+            .filter(|(_, step)| step.spec.capabilities.read)
             .map(|(index, step)| (index + 1, step.search_only, step.inputs.clone()))
             .collect();
         let (limit, target) = (self.input_limit_tokens(), self.input_target_tokens());
@@ -141,7 +141,7 @@ impl Orchestrator {
         let granted = turn.granted_hosts()?;
         let mut web_steps = plan
             .steps()
-            .filter(|step| step.spec.capabilities.web)
+            .filter(|step| step.spec.capabilities.web_access)
             .peekable();
         web_steps.peek()?;
         let sites_left = turn.unplanned_sites_left();

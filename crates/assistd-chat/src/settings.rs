@@ -31,14 +31,18 @@ mod server_form;
 mod server_list;
 mod theme_list;
 
+pub(crate) use agent_box::{agent_detail, agent_rows};
 pub(crate) use form::{FieldValue, Form, FormAction, FormFields};
 pub(crate) use form_box::{form_hint, render_form};
 pub(crate) use list_editor::{ListAction, ListEditor};
-pub(crate) use panel::{PanelHost, SettingsPanel};
+pub(crate) use panel::{Feedback, PanelHost, SettingsPanel};
 pub(crate) use render::{
-    editor_window, list_hint, place_cursor, render_list_editor, render_settings,
-    render_wrapped_editor, titled_box,
+    confirm_delete_line, editor_window, list_hint, place_cursor, pointed_line, render_feedback,
+    render_list_editor, render_settings, render_wrapped_editor, titled_box,
 };
+pub(crate) use server_box::{render_server_list, server_hint};
+pub(crate) use server_form::ServerEntry;
+pub(crate) use server_list::{ServerList, ServerListAction, ServerListState, server_name};
 
 #[derive(Debug, Args)]
 pub struct SettingsArgs {

@@ -34,6 +34,7 @@ use self::logging::{StderrRedirect, init_file_tracing};
 use self::terminal::{TerminalGuard, TerminalInput, probe_graphics, sync_window_title};
 use self::theme::Theme;
 
+mod agents;
 mod app;
 mod bus;
 mod choice_list;

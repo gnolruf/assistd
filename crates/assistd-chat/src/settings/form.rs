@@ -1,11 +1,11 @@
-//! A form of labelled fields, each text, a choice or a list: focus, the keys every field
-//! kind takes, and the list box open over a list field.
+//! A form of labelled fields, each text, a choice, a list or prose: focus, the keys every
+//! field kind takes, and the box open over a list or prose field.
 
 use assistd_config::ListItem;
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::super::selection::cycled;
-use super::super::text_editor::TextEditor;
+use super::super::text_editor::{EditAction, EditorShape, TextEditor};
 use super::list_editor::{ListAction, ListEditor, entry_text};
 
 /// What a field holds, as the form draws it.
@@ -20,6 +20,8 @@ pub(crate) enum FieldValue<'a> {
         entries: &'a [String],
         summary: String,
     },
+    /// Text of several lines, edited in a text box.
+    Prose(&'a str),
 }
 
 /// What a key in a form asks of whatever holds it.
@@ -64,15 +66,21 @@ pub(crate) trait FormFields {
         Ok(text)
     }
 
+    /// The text behind a prose field; `None` for the other kinds.
+    fn prose_mut(&mut self, _field: Self::Field) -> Option<&mut String> {
+        None
+    }
+
     /// What the fields describe, or why they describe nothing.
     fn output(&self) -> Result<Self::Output, String>;
 }
 
-/// `F`'s fields with one focused, and at most one list field open in a list box.
+/// `F`'s fields with one focused, and at most one list or prose field open in a box.
 pub(crate) struct Form<F: FormFields> {
     fields: F,
     focus: F::Field,
     open_list: Option<ListEditor>,
+    open_prose: Option<TextEditor>,
 }
 
 impl<F: FormFields> Form<F> {
@@ -83,11 +91,16 @@ impl<F: FormFields> Form<F> {
             fields,
             focus,
             open_list: None,
+            open_prose: None,
         }
     }
 
     pub(crate) fn fields(&self) -> &F {
         &self.fields
+    }
+
+    pub(crate) fn fields_mut(&mut self) -> &mut F {
+        &mut self.fields
     }
 
     pub(crate) fn focus(&self) -> F::Field {
@@ -99,21 +112,40 @@ impl<F: FormFields> Form<F> {
         self.open_list.as_ref()
     }
 
+    /// The text box open over the focused field.
+    pub(crate) fn open_prose(&self) -> Option<&TextEditor> {
+        self.open_prose.as_ref()
+    }
+
+    /// Records the columns the open text box wraps at, so ↑/↓ move by the rows on screen.
+    pub(crate) fn set_prose_width(&mut self, width: u16) {
+        if let Some(editor) = &mut self.open_prose {
+            editor.set_wrap_width(width);
+        }
+    }
+
     /// The focused field's entries as a list box's; empty for a field that is no list.
     pub(crate) fn list_entries(&self) -> Vec<toml::Value> {
         match self.fields.value(self.focus) {
             FieldValue::List { entries, .. } => {
                 entries.iter().cloned().map(toml::Value::from).collect()
             }
-            FieldValue::Text(_) | FieldValue::Secret(_) | FieldValue::Choice(_) => Vec::new(),
+            FieldValue::Text(_)
+            | FieldValue::Secret(_)
+            | FieldValue::Choice(_)
+            | FieldValue::Prose(_) => Vec::new(),
         }
     }
 
     /// ↑/↓ and Tab move between fields, ←/→ switch a choice, typing edits a text field,
-    /// Enter opens a list field and elsewhere applies the form, and Esc drops it.
+    /// Enter opens a list or prose field and elsewhere applies the form, and Esc drops it.
     pub(crate) fn on_key(&mut self, ev: KeyEvent) -> FormAction<F::Output> {
         if self.open_list.is_some() {
             return self.on_list_key(ev);
+        }
+        if self.open_prose.is_some() {
+            self.on_prose_key(ev);
+            return FormAction::Pending;
         }
         match (ev.code, self.fields.value(self.focus)) {
             (KeyCode::Up | KeyCode::BackTab, _) => self.move_focus(false),
@@ -122,6 +154,10 @@ impl<F: FormFields> Form<F> {
             (KeyCode::Right, FieldValue::Choice(_)) => self.fields.cycle(self.focus, true),
             (KeyCode::Enter, FieldValue::List { .. }) => {
                 self.open_list = Some(ListEditor::new(ListItem::Text));
+            }
+            (KeyCode::Enter, FieldValue::Prose(text)) => {
+                let shape = EditorShape::Box { wrap_width: 0 };
+                self.open_prose = Some(TextEditor::new(text.to_string(), shape));
             }
             (KeyCode::Enter, _) => {
                 return match self.fields.output() {
@@ -141,6 +177,24 @@ impl<F: FormFields> Form<F> {
 
     fn move_focus(&mut self, forward: bool) {
         self.focus = cycled(&self.fields.fields(), self.focus, forward);
+    }
+
+    /// Enter keeps the box's text as the focused field's and Esc drops it.
+    fn on_prose_key(&mut self, ev: KeyEvent) {
+        let Some(editor) = &mut self.open_prose else {
+            return;
+        };
+        match editor.on_key(ev) {
+            EditAction::Pending => {}
+            EditAction::Cancel => self.open_prose = None,
+            EditAction::Apply => {
+                let text = editor.take_text();
+                if let Some(prose) = self.fields.prose_mut(self.focus) {
+                    *prose = text;
+                }
+                self.open_prose = None;
+            }
+        }
     }
 
     fn on_list_key(&mut self, ev: KeyEvent) -> FormAction<F::Output> {

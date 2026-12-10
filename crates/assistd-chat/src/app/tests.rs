@@ -773,7 +773,7 @@ fn an_offline_daemon_limits_slash_commands_to_those_that_run_locally() {
         .iter()
         .map(|(cmd, _)| *cmd)
         .collect();
-    assert_eq!(offered, ["/exit", "/settings"]);
+    assert_eq!(offered, ["/agents", "/exit", "/settings"]);
 
     for c in "new".chars() {
         app.on_key(typed(c));

@@ -21,7 +21,6 @@ use super::ui::{compact_duration, turn_summary};
 
 mod relay;
 
-pub(super) use relay::RelayStepTrace;
 use relay::{RelayRun, render_relay_block};
 
 /// Rows an inline thumbnail reserves.
@@ -419,7 +418,7 @@ impl OutputPane {
         }
     }
 
-    /// Draw `body` as sub-agent `agent` of the latest relay streamed it.
+    /// Record `body` as sub-agent `agent` of the latest relay streamed it.
     pub(super) fn apply_sub_agent_event(&mut self, agent: AgentId, body: EventBody) {
         self.update_relay(|run| run.apply(agent, body));
     }
@@ -488,34 +487,6 @@ impl OutputPane {
                 OutputItem::Tool(block) => Some((idx, block)),
                 _ => None,
             })
-    }
-
-    /// Every sub-agent that has started, oldest first.
-    pub(super) fn agents(&self) -> Vec<&RelayStepTrace> {
-        self.items
-            .iter()
-            .filter_map(|item| match item {
-                OutputItem::Tool(ToolBlock {
-                    relay: Some(run), ..
-                }) => Some(run),
-                _ => None,
-            })
-            .flat_map(RelayRun::started)
-            .collect()
-    }
-
-    /// The sub-agent at `index` of [`Self::agents`].
-    pub(super) fn agent_mut(&mut self, index: usize) -> Option<&mut RelayStepTrace> {
-        self.items
-            .iter_mut()
-            .filter_map(|item| match item {
-                OutputItem::Tool(ToolBlock {
-                    relay: Some(run), ..
-                }) => Some(run),
-                _ => None,
-            })
-            .flat_map(RelayRun::started_mut)
-            .nth(index)
     }
 
     /// A result whose call was never announced gets a finished block of its
@@ -1244,14 +1215,8 @@ fn render_tool_block(
 ) {
     if let Some(run) = &b.relay {
         let running = matches!(b.state, ToolState::Running { .. });
-        render_relay_block(
-            out,
-            run,
-            &b.state,
-            !verbose && (running || !b.expanded),
-            width,
-            theme,
-        );
+        let collapsed = !verbose && (running || !b.expanded);
+        render_relay_block(out, run, !running, collapsed, width, theme);
         return;
     }
     let inner_w = width.saturating_sub(2).max(1);

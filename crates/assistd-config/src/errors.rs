@@ -192,6 +192,15 @@ pub enum AgentFileIssue {
     #[error("cannot be read: {0}")]
     Read(#[source] std::io::Error),
 
+    #[error("cannot be written: {0}")]
+    Write(#[source] std::io::Error),
+
+    #[error("cannot be written as TOML: {0}")]
+    Serialize(#[source] toml::ser::Error),
+
+    #[error("another agent file already has this name")]
+    NameTaken,
+
     #[error(
         "holds {bytes} bytes, more than the {} an agent file may",
         MAX_AGENT_FILE_BYTES
@@ -217,7 +226,9 @@ pub enum AgentFileIssue {
     #[error("`description` must say when to pick this agent")]
     BlankDescription,
 
-    #[error("`capabilities` lists `{0}`, which is not one of `files`, `web` and `index`")]
+    #[error(
+        "`capabilities` lists `{0}`, which is not one of `read`, `web_access` and `index_search`"
+    )]
     UnknownCapability(String),
 
     #[error("`commands` lists `{0}`, which is not a command a sub-agent can run")]
@@ -229,21 +240,8 @@ pub enum AgentFileIssue {
     #[error("`sites` lists `{0}`, which is not a host name such as `docs.rs`")]
     NotAHost(String),
 
-    #[error("`sites` needs `web` in `capabilities`: this agent has no network")]
+    #[error("`sites` needs `web_access` in `capabilities`: this agent has no network")]
     SitesWithoutWeb,
-
-    #[error("`{field}` ({value}) must be at most the daemon's own limit of {max}")]
-    LimitAboveDaemon {
-        field: &'static str,
-        value: u32,
-        max: u32,
-    },
-
-    #[error(
-        "the thinking limit ({thinking}) must be below the reply limit ({reply}): set \
-         `thinking_tokens` or raise `reply_tokens`"
-    )]
-    ThinkingNotBelowReply { thinking: u32, reply: u32 },
 }
 
 /// A tool directory left unset on a machine with nowhere to default it to.

@@ -28,8 +28,8 @@ pub mod values;
 pub mod voice;
 
 pub use agents::{
-    AgentCapabilities, AgentCatalog, AgentCommand, AgentName, AgentOrigin, AgentSpec,
-    AgentSpecLimits, FORK_AGENT_NAME, MAX_TOOL_STEPS,
+    AgentCapabilities, AgentCatalog, AgentCommand, AgentFile, AgentName, AgentOrigin, AgentSpec,
+    FORK_AGENT_NAME, MAX_TOOL_STEPS,
 };
 pub use chat::ChatConfig;
 pub use compositor::{Compositor, CompositorConfig, CompositorType};

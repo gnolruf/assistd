@@ -1,19 +1,19 @@
 //! Sub-agent definitions: the ones assistd ships, and one per `<name>.toml` file in the
 //! `agents` directory beside the config.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io::{self, Read};
-use std::num::NonZeroU32;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use assistd_utils::fs::open_regular;
+use assistd_utils::fs::{open_regular, replace_private_file};
 use assistd_utils::net::normalized_host_name;
 
 use crate::errors::{AgentFileError, AgentFileIssue};
 use crate::mcp::McpServerName;
-use crate::top::Config;
+use crate::top::{CONFIG_DIR_MODE, Config};
 
 /// Most tool-calling steps one turn of any agent may take.
 pub const MAX_TOOL_STEPS: u32 = 200;
@@ -65,7 +65,6 @@ pub struct AgentSpec {
     /// Web hosts it is handed on every run; valid host names, empty unless it reaches the
     /// web.
     pub sites: Vec<String>,
-    pub limits: AgentSpecLimits,
 }
 
 impl AgentSpec {
@@ -77,30 +76,21 @@ impl AgentSpec {
                 "For documents, logs and code too large to read here.",
                 "You review local files handed to you: documents, logs and code.",
                 AgentCapabilities {
-                    files: true,
+                    read: true,
                     ..AgentCapabilities::default()
                 },
             ),
             Self::built_in(
                 "web_research",
-                "For research and reading web pages.",
+                "For research and reading web pages, alone or beside local files it is handed, \
+                 such as checking a project's dependencies for advisories or a config against \
+                 its upstream documentation.",
                 "You research on the web: search, read the pages that answer the task, and \
-                 name the URLs your report relies on.",
+                 name the URLs your report relies on. When you are handed local files, read \
+                 what the task needs from them too and name the paths you relied on.",
                 AgentCapabilities {
-                    web: true,
-                    ..AgentCapabilities::default()
-                },
-            ),
-            Self::built_in(
-                "file_web_research",
-                "For a task that needs local files and the web together, such as checking a \
-                 project's dependencies for advisories or a config against its upstream \
-                 documentation.",
-                "You work from local files handed to you and from the web: read what the task \
-                 needs from each, and name the paths and URLs your report relies on.",
-                AgentCapabilities {
-                    files: true,
-                    web: true,
+                    read: true,
+                    web_access: true,
                     ..AgentCapabilities::default()
                 },
             ),
@@ -121,42 +111,49 @@ impl AgentSpec {
             capabilities,
             commands: None,
             sites: Vec::new(),
-            limits: AgentSpecLimits::default(),
         }
     }
 
     /// The definition the file at `path` holds, named for the file. Errors when the file
     /// cannot be read or breaks a rule of [`AgentFileIssue`] under `config`.
     fn from_file(path: &Path, config: &Config) -> Result<Self, AgentFileIssue> {
-        let name = agent_name(path)?;
+        let stem = path
+            .file_stem()
+            .map_or_default(|stem| stem.to_string_lossy().into_owned());
+        let name = file_agent_name(&stem)?;
         let text = read_capped(path)?;
-        let raw: RawAgentFile = toml::from_str(&text).map_err(|error| AgentFileIssue::Parse {
+        let file: AgentFile = toml::from_str(&text).map_err(|error| AgentFileIssue::Parse {
             line: error_line(&text, &error),
             message: error.message().to_owned(),
         })?;
-        let description = raw.description.trim().to_owned();
+        Self::checked(name, AgentOrigin::File(path.to_path_buf()), file, config)
+    }
+
+    /// The definition `file` makes of the agent `name`. Errors when a key breaks a rule of
+    /// [`AgentFileIssue`] under `config`.
+    fn checked(
+        name: AgentName,
+        origin: AgentOrigin,
+        file: AgentFile,
+        config: &Config,
+    ) -> Result<Self, AgentFileIssue> {
+        let description = file.description.trim().to_owned();
         if description.is_empty() {
             return Err(AgentFileIssue::BlankDescription);
         }
-        let capabilities = AgentCapabilities::parse(&raw.capabilities, raw.mcp_servers, config)?;
-        let sites = parse_sites(&raw.sites)?;
-        if !sites.is_empty() && !capabilities.web {
+        let capabilities = AgentCapabilities::parse(&file.capabilities, file.mcp_servers, config)?;
+        let sites = parse_sites(&file.sites)?;
+        if !sites.is_empty() && !capabilities.web_access {
             return Err(AgentFileIssue::SitesWithoutWeb);
         }
         Ok(Self {
             name,
-            origin: AgentOrigin::File(path.to_path_buf()),
+            origin,
             description,
-            prompt: raw.prompt.trim().to_owned(),
+            prompt: file.prompt.trim().to_owned(),
             capabilities,
-            commands: raw.commands.as_deref().map(parse_commands).transpose()?,
+            commands: file.commands.as_deref().map(parse_commands).transpose()?,
             sites,
-            limits: AgentSpecLimits {
-                tool_steps: raw.tool_steps,
-                reply_tokens: raw.reply_tokens,
-                thinking_tokens: raw.thinking_tokens,
-            }
-            .within(config)?,
         })
     }
 }
@@ -172,11 +169,11 @@ pub enum AgentOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgentCapabilities {
     /// Read the inputs it is handed.
-    pub files: bool,
+    pub read: bool,
     /// Search the web and fetch pages.
-    pub web: bool,
+    pub web_access: bool,
     /// Query the document index, saved memories and past sessions, read-only.
-    pub index: bool,
+    pub index_search: bool,
     /// The MCP servers whose tools it may call.
     pub mcp_servers: Vec<McpServerName>,
 }
@@ -190,9 +187,9 @@ impl AgentCapabilities {
         let mut parsed = Self::default();
         for capability in capabilities {
             match capability.as_str() {
-                "files" => parsed.files = true,
-                "web" => parsed.web = true,
-                "index" => parsed.index = true,
+                "read" => parsed.read = true,
+                "web_access" => parsed.web_access = true,
+                "index_search" => parsed.index_search = true,
                 unknown => return Err(AgentFileIssue::UnknownCapability(unknown.to_owned())),
             }
         }
@@ -215,9 +212,9 @@ impl AgentCapabilities {
     /// The names a file's `capabilities` lists for these.
     pub fn names(&self) -> Vec<&'static str> {
         [
-            (self.files, "files"),
-            (self.web, "web"),
-            (self.index, "index"),
+            (self.read, "read"),
+            (self.web_access, "web_access"),
+            (self.index_search, "index_search"),
         ]
         .into_iter()
         .filter_map(|(held, name)| held.then_some(name))
@@ -283,52 +280,6 @@ impl AgentCommand {
     }
 }
 
-/// The limits a definition sets below the daemon's own; `None` keeps the daemon's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct AgentSpecLimits {
-    /// Tool-calling steps one run may take, at most [`MAX_TOOL_STEPS`].
-    pub tool_steps: Option<NonZeroU32>,
-    /// Tokens per model response, thinking included, at most `chat.max_response_tokens`.
-    pub reply_tokens: Option<NonZeroU32>,
-    /// Tokens the model may think for in one response, at most `chat.max_reasoning_tokens`
-    /// and below the reply limit in force.
-    pub thinking_tokens: Option<NonZeroU32>,
-}
-
-impl AgentSpecLimits {
-    /// These limits when none is above the daemon's under `config`.
-    fn within(self, config: &Config) -> Result<Self, AgentFileIssue> {
-        let chat = &config.chat;
-        let checked = [
-            ("tool_steps", self.tool_steps, MAX_TOOL_STEPS),
-            (
-                "reply_tokens",
-                self.reply_tokens,
-                chat.max_response_tokens.get(),
-            ),
-            (
-                "thinking_tokens",
-                self.thinking_tokens,
-                chat.max_reasoning_tokens.get(),
-            ),
-        ];
-        for (field, value, max) in checked {
-            if let Some(value) = value.map(NonZeroU32::get).filter(|value| *value > max) {
-                return Err(AgentFileIssue::LimitAboveDaemon { field, value, max });
-            }
-        }
-        let reply = self.reply_tokens.unwrap_or(chat.max_response_tokens).get();
-        let thinking = self
-            .thinking_tokens
-            .unwrap_or(chat.max_reasoning_tokens)
-            .get();
-        if thinking >= reply {
-            return Err(AgentFileIssue::ThinkingNotBelowReply { thinking, reply });
-        }
-        Ok(self)
-    }
-}
-
 /// The sub-agents a daemon offers: the built-in definitions, then each file that was
 /// accepted, by name; and why each other file was refused.
 #[derive(Debug)]
@@ -371,25 +322,48 @@ impl AgentCatalog {
         }
         catalog
     }
+
+    /// Writes `file` as agent `name` to `<name>.toml` in `dir`, creating `dir`, and returns
+    /// the path. `replacing`, the file the agent was read from, is removed when the name
+    /// changed. Errors, writing nothing, as a load of the file would, or when the name is taken.
+    pub fn store(
+        dir: &Path,
+        name: &str,
+        file: &AgentFile,
+        replacing: Option<&Path>,
+        config: &Config,
+    ) -> Result<PathBuf, AgentFileError> {
+        let path = dir.join(format!("{name}.{AGENT_FILE_EXTENSION}"));
+        let overwrites = replacing == Some(path.as_path());
+        let stored = file_text(name, &path, file, config).and_then(|text| {
+            if !overwrites && path.exists() {
+                return Err(AgentFileIssue::NameTaken);
+            }
+            let renamed_from = replacing.filter(|_| !overwrites);
+            write_agent_file(dir, &path, &text, renamed_from).map_err(AgentFileIssue::Write)
+        });
+        match stored {
+            Ok(()) => Ok(path),
+            Err(issue) => Err(AgentFileError { path, issue }),
+        }
+    }
 }
 
-/// An agent file as written.
-#[derive(Deserialize)]
+/// An agent file's keys as written.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawAgentFile {
-    description: String,
-    #[serde(default)]
-    prompt: String,
-    #[serde(default)]
-    capabilities: Vec<String>,
-    #[serde(default)]
-    mcp_servers: Vec<String>,
-    commands: Option<Vec<String>>,
-    #[serde(default)]
-    sites: Vec<String>,
-    tool_steps: Option<NonZeroU32>,
-    reply_tokens: Option<NonZeroU32>,
-    thinking_tokens: Option<NonZeroU32>,
+pub struct AgentFile {
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt: String,
 }
 
 /// The `.toml` files directly in `dir`, sorted by path; none when `dir` does not exist.
@@ -412,20 +386,60 @@ fn agent_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// The agent the file at `path` defines, named by its file stem.
-fn agent_name(path: &Path) -> Result<AgentName, AgentFileIssue> {
-    let stem = path
-        .file_stem()
-        .map_or_default(|stem| stem.to_string_lossy().into_owned());
-    let name = AgentName::parse(&stem)
-        .ok_or_else(|| AgentFileIssue::InvalidName { name: stem.clone() })?;
+/// `name` as the name of an agent a file defines, which no built-in has.
+fn file_agent_name(name: &str) -> Result<AgentName, AgentFileIssue> {
+    let parsed = AgentName::parse(name).ok_or_else(|| AgentFileIssue::InvalidName {
+        name: name.to_owned(),
+    })?;
     let built_in = AgentSpec::built_ins()
         .iter()
-        .any(|built_in| built_in.name == name);
-    if built_in || name.as_str() == FORK_AGENT_NAME {
-        return Err(AgentFileIssue::BuiltInName(stem));
+        .any(|built_in| built_in.name == parsed);
+    if built_in || name == FORK_AGENT_NAME {
+        return Err(AgentFileIssue::BuiltInName(name.to_owned()));
     }
-    Ok(name)
+    Ok(parsed)
+}
+
+/// The text of the file at `path` that defines agent `name` as `file`, its prompt closed by
+/// a line break. Errors when a load of that file would under `config`.
+fn file_text(
+    name: &str,
+    path: &Path,
+    file: &AgentFile,
+    config: &Config,
+) -> Result<String, AgentFileIssue> {
+    let name = file_agent_name(name)?;
+    let origin = AgentOrigin::File(path.to_path_buf());
+    let agent = AgentSpec::checked(name, origin, file.clone(), config)?;
+    let written = AgentFile {
+        description: agent.description,
+        prompt: match agent.prompt.as_str() {
+            "" => String::new(),
+            prompt => format!("{prompt}\n"),
+        },
+        ..file.clone()
+    };
+    let text = toml::to_string(&written).map_err(AgentFileIssue::Serialize)?;
+    let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    if bytes > MAX_AGENT_FILE_BYTES {
+        return Err(AgentFileIssue::TooLarge { bytes });
+    }
+    Ok(text)
+}
+
+/// Writes `text` to `path` in `dir`, creating `dir`, then removes `renamed_from`.
+fn write_agent_file(
+    dir: &Path,
+    path: &Path,
+    text: &str,
+    renamed_from: Option<&Path>,
+) -> io::Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(CONFIG_DIR_MODE)
+        .create(dir)?;
+    replace_private_file(path, text.as_bytes())?;
+    renamed_from.map_or(Ok(()), fs::remove_file)
 }
 
 /// The text of the regular file at `path`, refused past [`MAX_AGENT_FILE_BYTES`].
@@ -473,16 +487,12 @@ fn parse_sites(sites: &[String]) -> Result<Vec<String>, AgentFileIssue> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::defaults::nz32;
 
     const REVIEWER: &str = "\
         description = \"For reviewing Rust changes against my checklist.\"\n\
-        capabilities = [\"files\", \"web\"]\n\
+        capabilities = [\"read\", \"web_access\"]\n\
         commands = [\"cat\", \"grep\", \"web\"]\n\
         sites = [\"Docs.RS\"]\n\
-        tool_steps = 40\n\
-        reply_tokens = 800\n\
-        thinking_tokens = 300\n\
         prompt = '''\n\
         You review Rust changes.\n\
         Match paths with \\.rs$ only.\n\
@@ -522,7 +532,7 @@ mod tests {
             agent.prompt,
             "You review Rust changes.\nMatch paths with \\.rs$ only."
         );
-        assert_eq!(agent.capabilities.names(), ["files", "web"]);
+        assert_eq!(agent.capabilities.names(), ["read", "web_access"]);
         assert_eq!(
             agent.commands,
             Some(vec![
@@ -532,14 +542,44 @@ mod tests {
             ])
         );
         assert_eq!(agent.sites, ["docs.rs"]);
+    }
+
+    #[test]
+    fn a_stored_agent_loads_as_written_and_a_refused_one_writes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("agents");
+        let config = Config::default();
+        let file: AgentFile = toml::from_str(REVIEWER).unwrap();
+
+        let path = AgentCatalog::store(&dir, "rust_review", &file, None, &config).unwrap();
+        let taken = AgentCatalog::store(&dir, "rust_review", &file, None, &config);
+        assert!(matches!(
+            taken.map_err(|refused| refused.issue),
+            Err(AgentFileIssue::NameTaken)
+        ));
+        let unknown = AgentFile {
+            commands: Some(vec!["curl".to_owned()]),
+            ..file.clone()
+        };
+        let refused = AgentCatalog::store(&dir, "other", &unknown, None, &config);
+        assert!(matches!(
+            refused.map_err(|refused| refused.issue),
+            Err(AgentFileIssue::UnknownCommand(_))
+        ));
+        let renamed = AgentCatalog::store(&dir, "reviewer", &file, Some(&path), &config).unwrap();
+
+        let catalog = AgentCatalog::load(&dir, &config);
+        assert!(catalog.refused.is_empty(), "{:?}", catalog.refused);
+        let [stored] = &catalog.agents[AgentSpec::built_ins().len()..] else {
+            panic!("one file must be left: {:?}", catalog.agents);
+        };
+        assert_eq!(stored.name.as_str(), "reviewer");
+        assert_eq!(stored.origin, AgentOrigin::File(renamed));
         assert_eq!(
-            agent.limits,
-            AgentSpecLimits {
-                tool_steps: Some(nz32(40)),
-                reply_tokens: Some(nz32(800)),
-                thinking_tokens: Some(nz32(300)),
-            }
+            stored.prompt,
+            "You review Rust changes.\nMatch paths with \\.rs$ only."
         );
+        assert_eq!(stored.sites, ["docs.rs"]);
     }
 
     #[test]
@@ -572,7 +612,7 @@ mod tests {
             matches!(&prose, Err(AgentFileIssue::Parse { line: Some(1), .. })),
             "{prose:?}"
         );
-        let mistyped = loaded("mistyped", &with_keys("capabilties = [\"web\"]"));
+        let mistyped = loaded("mistyped", &with_keys("capabilties = [\"web_access\"]"));
         assert!(
             matches!(
                 &mistyped,
@@ -587,7 +627,7 @@ mod tests {
     fn a_file_is_refused_for_what_it_names_that_does_not_exist() {
         let refused = |keys: &str| loaded("agent", &with_keys(keys));
         assert!(matches!(
-            refused("capabilities = [\"files\", \"shell\"]"),
+            refused("capabilities = [\"read\", \"shell\"]"),
             Err(AgentFileIssue::UnknownCapability(name)) if name == "shell"
         ));
         assert!(matches!(
@@ -599,45 +639,12 @@ mod tests {
             Err(AgentFileIssue::UnknownMcpServer(name)) if name == "github"
         ));
         assert!(matches!(
-            refused("capabilities = [\"web\"]\nsites = [\"https://docs.rs/\"]"),
+            refused("capabilities = [\"web_access\"]\nsites = [\"https://docs.rs/\"]"),
             Err(AgentFileIssue::NotAHost(site)) if site == "https://docs.rs/"
         ));
         assert!(matches!(
-            refused("capabilities = [\"files\"]\nsites = [\"docs.rs\"]"),
+            refused("capabilities = [\"read\"]\nsites = [\"docs.rs\"]"),
             Err(AgentFileIssue::SitesWithoutWeb)
         ));
-    }
-
-    #[test]
-    fn a_file_is_refused_for_a_limit_above_the_daemons() {
-        let chat = Config::default().chat;
-        let (reply, thinking) = (
-            chat.max_response_tokens.get(),
-            chat.max_reasoning_tokens.get(),
-        );
-        let refused = |limits: &str| loaded("agent", &with_keys(limits));
-        assert!(matches!(
-            refused("tool_steps = 201"),
-            Err(AgentFileIssue::LimitAboveDaemon {
-                field: "tool_steps",
-                value: 201,
-                max: 200
-            })
-        ));
-        assert!(matches!(
-            refused(&format!("reply_tokens = {}", reply + 1)),
-            Err(AgentFileIssue::LimitAboveDaemon { field: "reply_tokens", max, .. })
-                if max == reply
-        ));
-        assert!(matches!(
-            refused(&format!("thinking_tokens = {}", thinking + 1)),
-            Err(AgentFileIssue::LimitAboveDaemon { field: "thinking_tokens", max, .. })
-                if max == thinking
-        ));
-        assert!(matches!(
-            refused(&format!("reply_tokens = {thinking}")),
-            Err(AgentFileIssue::ThinkingNotBelowReply { .. })
-        ));
-        assert!(refused("tool_steps = 200").is_ok());
     }
 }

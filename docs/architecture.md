@@ -524,12 +524,17 @@ a model step is cut off and runs again) reach the client, never the model.
 What is the relay's own stays an event of its tool call: `RelayPlanned` with
 the plan, each step with the `after` it was parsed to, `RelayStepStarted`
 naming the sub-agent a step was handed to, and `RelayStepEnded` with the
-answer file or the failure and how long the step ran. The TUI draws a
-sub-agent's events with the code that draws a turn's, into that sub-agent's
-own transcript; the `relay` tool block shows a compact view of it, a plan's
-row naming the steps its step is handed (`after 1, 2`, or `after none`) unless
-that is just the step before it, and `/agents` opens it in full. The backend
-is dropped when the run ends, so none of it reaches the main history. Each run
+answer file or the failure and how long the step ran. The TUI reduces a
+sub-agent's events with the code that reduces a turn's and draws the `relay`
+tool block from them: one line per sub-agent behind a marker, `>` or, for a
+step that waits on another or is waited on, its number in the plan, with the
+steps it is handed (`after 1, 2`, or `after none`) unless that is just the
+step before it. The marker takes the color of how the step stands. A running
+sub-agent shows its four latest turns beneath its line, each tool call or
+message on one row, and a finished one how it ended (`Done (5 tool uses ·
+14.0k tokens · 1m 2s)`, or why it failed); expanded, the block lists every
+turn and the file each report was saved to. The report's text is never drawn.
+The backend is dropped when the run ends, so none of it reaches the main history. Each run
 is stored with the relay's tool result: a row in `agent_runs`, which keeps its
 `after`, and its history as messages of its own, drafted from its events by
 the code that drafts a turn's and written in the tool result's transaction.
@@ -701,30 +706,33 @@ of `assistd-config`: its name, when the model should pick it, its own
 instructions, which follow the part of its system prompt the daemon writes,
 and its capabilities, which the sub-agent's `AgentDefinition` holds as
 `Permissions`. Each permission adds to the sub-agent's registry and a
-sentence to its prompt: `files` has it handed `inputs`, `web` gives its
-quarantine an `Egress`, `index` adds the main agent's `docs` and `search`
+sentence to its prompt: `read` has it handed `inputs`, `web_access` gives its
+quarantine an `Egress`, `index_search` adds the main agent's `docs` and `search`
 commands (which also rank past sessions), and each MCP server named adds that
 server's tools out of those the calling agent is offered, with the prompts
 and output cap they have there. An MCP server reachable from a quarantine is a
-way out of it, so a role names servers one by one. Three specs are built in:
-`file_review` holds `files` alone, seeing its `inputs` read-only with no
-network; `web_research` holds `web` alone; `file_web_research` holds both. No
-built-in role holds `index` or an MCP server. The rest come from the
+way out of it, so a role names servers one by one. Two specs are built in:
+`file_review` holds `read` alone, seeing its `inputs` read-only with no
+network; `web_research` holds `read` and `web_access`. No
+built-in role holds `index_search` or an MCP server. The rest come from the
 `<name>.toml` files of the `agents` directory beside the config
 ([sub-agents](agents.md)), which `AgentCatalog::load` reads at daemon start.
 A file is refused, with a typed
 `AgentFileIssue` the daemon logs, when its name is not an identifier or is a
 built-in's, or it names a capability, command or MCP server that does not
-exist, or sets a limit above the daemon's; the other files still load. A spec
-may also narrow `run` to a list of commands, name sites every run is handed,
-and lower the tool-step limit and the reply and thinking token limits, which
-its backend takes as `ReplyLimits`. The config directory is read-only in the
+exist; the other files still load. A spec may also narrow `run` to a list of
+commands and name sites every run is handed; every sub-agent runs under the
+daemon's own limits. The config directory is read-only in the
 tool sandbox, so the model cannot write a definition. `assistd agents` and
 the settings panel list the same catalog by reading the directory
-themselves.
+themselves, and the chat's `/agents` panel changes it: its form writes a file
+with `AgentCatalog::store`, which makes every check a load makes before it
+writes, and a built-in definition opens in no form. The form's MCP servers
+row opens the settings panel's server list over the config's servers, ticks
+the ones the agent may call, and saves a change to a server to the config.
 The tool's schema and description list the roles, and the wire and the
 database carry a step's role by name. A step naming inputs for a role without
-`files`, or sites for one without `web`, is refused as invalid arguments
+`read`, or sites for one without `web_access`, is refused as invalid arguments
 before a quarantine or backend exists. Every file step's inputs are
 checked before the first step starts: a missing input, one that is neither a
 file nor a directory, or two given one `as` refuse the whole plan, so a
@@ -1191,8 +1199,8 @@ asks about every URL, approved host or not, with no "always allow", and `relay`
 asks before a plan with a web step starts, showing those steps' tasks: either
 could carry what was read. `Tool::reads_host` decides what counts: every tool
 and `run` command does except `web`, a `cat` of nothing but the saved files of
-relays that held none of this machine's data, a `relay` of web steps only,
-`remember`, and the plan-mode tools. The record (`HostReads`) travels in the
+relays that held none of this machine's data, a `relay` whose steps are shown
+none of it (no inputs, index or MCP server), `remember`, and the plan-mode tools. The record (`HostReads`) travels in the
 `TurnContext`. The
 user's turns keep one between them. Each tool result is saved with whether its
 call read this machine (`messages.tool_read_host`), decided by the tools the

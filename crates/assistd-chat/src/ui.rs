@@ -77,10 +77,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
             wakeword::render_wake_word_panel(frame, main_area, panel, &theme);
         }
         Some(Panel::Settings(panel)) => render_settings(frame, main_area, panel),
-        Some(Panel::Agents(panel)) => {
-            let panel = *panel;
-            agents::render_agent_panel(frame, main_area, app, panel, &theme);
-        }
+        Some(Panel::Agents(panel)) => agents::render_agents_panel(frame, main_area, panel, &theme),
         Some(Panel::Tasks(panel)) => tasks::render_tasks_panel(frame, main_area, panel, &theme),
         None => render_chat(frame, main_area, app, &theme),
     }
@@ -819,7 +816,7 @@ fn status_hint(app: &App) -> Option<String> {
     match app.shown_panel() {
         Some(Panel::Resume(_)) => Some(RESUME_HINT.to_string()),
         Some(Panel::WakeWord(panel)) => Some(wakeword::wake_word_hint(&panel.view).to_string()),
-        Some(Panel::Agents(panel)) => Some(agents::agent_panel_hint(*panel).to_string()),
+        Some(Panel::Agents(panel)) => Some(agents::agents_panel_hint(panel).to_string()),
         Some(Panel::Tasks(panel)) => Some(tasks::tasks_panel_hint(panel).to_string()),
         Some(Panel::Settings(_)) | None => chat_hint(app),
     }

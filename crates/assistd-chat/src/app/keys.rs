@@ -28,12 +28,8 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
 impl App {
     pub(crate) fn on_mouse(&mut self, ev: MouseEvent) {
         match ev.kind {
-            MouseEventKind::ScrollUp => {
-                self.scroll_shown_pane(|pane| pane.scroll_lines_up(MOUSE_WHEEL_STEP));
-            }
-            MouseEventKind::ScrollDown => {
-                self.scroll_shown_pane(|pane| pane.scroll_lines_down(MOUSE_WHEEL_STEP));
-            }
+            MouseEventKind::ScrollUp => self.output.scroll_lines_up(MOUSE_WHEEL_STEP),
+            MouseEventKind::ScrollDown => self.output.scroll_lines_down(MOUSE_WHEEL_STEP),
             _ => {}
         }
     }
@@ -63,7 +59,7 @@ impl App {
             Some(Panel::Resume(_)) => self.on_resume_picker_key(ev),
             Some(Panel::WakeWord(_)) => self.on_wake_word_key(ev),
             Some(Panel::Settings(_)) => self.on_settings_key(ev),
-            Some(Panel::Agents(_)) => self.on_agent_panel_key(ev),
+            Some(Panel::Agents(_)) => self.on_agents_key(ev),
             Some(Panel::Tasks(_)) => self.on_tasks_key(ev),
             None => self.on_chat_key(ev),
         }

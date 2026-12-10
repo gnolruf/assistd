@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use assistd_config::{ThemeColor, ThemeConfig};
-use assistd_ipc::RelayStepEnd;
+use assistd_ipc::{RelayStepEnd, ToolReport};
 use ratatui_image::picker::Picker;
 
 use super::*;
@@ -465,7 +465,7 @@ fn streamed_text_expands_tabs_and_joins_a_crlf_split_across_deltas() {
 }
 
 #[test]
-fn sub_agent_events_draw_in_its_own_transcript_and_a_discard_drops_the_step_in_flight() {
+fn a_running_sub_agent_shows_its_four_latest_turns_and_a_discard_drops_the_step_in_flight() {
     let sub_agent = AgentId(7);
     let mut p = OutputPane::new();
     p.apply_agent_event(EventBody::ToolCall {
@@ -481,7 +481,22 @@ fn sub_agent_events_draw_in_its_own_transcript_and_a_discard_drops_the_step_in_f
         }],
     });
     p.apply_agent_event(EventBody::RelayStepStarted { step: 1, sub_agent });
+    let call = |command: &str| EventBody::ToolCall {
+        name: "run".into(),
+        args: serde_json::json!({ "command": command }),
+    };
+    let result = || EventBody::ToolResult {
+        name: "run".into(),
+        result: ToolReport {
+            output: "out".into(),
+            ..ToolReport::default()
+        },
+    };
     let streamed = [
+        call("ls"),
+        result(),
+        call("wc -l a.txt"),
+        result(),
         EventBody::ReasoningDelta {
             text: "look first".into(),
         },
@@ -489,10 +504,14 @@ fn sub_agent_events_draw_in_its_own_transcript_and_a_discard_drops_the_step_in_f
             text: "The cau".into(),
         },
         EventBody::StepDiscarded,
-        EventBody::ToolCall {
-            name: "run".into(),
-            args: serde_json::json!({ "command": "ls" }),
+        EventBody::Delta {
+            text: "Two files so far.\nMore soon.".into(),
         },
+        call("head a.txt"),
+        result(),
+        call("grep -n cause a.txt"),
+        result(),
+        call("tail a.txt"),
     ];
     for body in streamed {
         p.apply_sub_agent_event(sub_agent, body);
@@ -505,17 +524,21 @@ fn sub_agent_events_draw_in_its_own_transcript_and_a_discard_drops_the_step_in_f
     );
 
     assert_eq!(p.items.len(), 1, "{:?}", item_texts(&p));
-    let agents = p.agents();
     assert_eq!(
-        item_texts(agents[0].transcript()),
-        ["> find it", "", "[tool:ls]"]
+        rendered_lines(&mut p, 60, 10),
+        [
+            "> file_review · find it · 5 tool uses · 0s",
+            "  Two files so far.",
+            "  $ head a.txt",
+            "  $ grep -n cause a.txt",
+            "  $ tail a.txt …",
+            "",
+        ]
     );
-    let block = rendered_lines(&mut p, 60, 10);
-    assert!(block.iter().any(|row| row.contains("$ ls …")), "{block:?}");
 }
 
 #[test]
-fn a_plan_step_names_the_steps_it_is_handed_unless_that_is_just_the_one_before_it() {
+fn a_step_is_numbered_when_it_waits_on_another_or_is_waited_on() {
     let step = |description: &str, after: &[u32]| RelayStepPlan {
         description: description.into(),
         task: description.into(),
@@ -533,22 +556,19 @@ fn a_plan_step_names_the_steps_it_is_handed_unless_that_is_just_the_one_before_i
             step("reviews", &[]),
             step("compare", &[1, 2]),
             step("write up", &[3]),
+            step("notes", &[]),
         ],
     });
 
-    let block = rendered_lines(&mut p, 60, 10);
-    let steps: Vec<&str> = block
-        .iter()
-        .filter_map(|row| row.split_once("file_review · "))
-        .map(|(_, step)| step)
-        .collect();
     assert_eq!(
-        steps,
+        rendered_lines(&mut p, 60, 10),
         [
-            "prices",
-            "reviews · after none",
-            "compare · after 1, 2",
-            "write up"
+            "1. file_review · prices",
+            "2. file_review · reviews · after none",
+            "3. file_review · compare · after 1, 2",
+            "4. file_review · write up",
+            ">  file_review · notes",
+            "",
         ]
     );
 }
@@ -570,26 +590,28 @@ fn stored(role: Role, content: &str, command: Option<&str>) -> EventBody {
 }
 
 #[test]
-fn a_replayed_relay_draws_its_sub_agent_under_the_row_it_follows() {
-    let sub_agent = AgentId(1);
+fn a_finished_sub_agent_shows_how_it_ended_and_its_turns_only_when_expanded() {
     let mut p = OutputPane::new();
-    p.push_history_entry(stored(Role::Tool, "report", Some("relay it")));
+    p.push_history_entry(stored(Role::Tool, "the whole report", Some("relay it")));
+    let planned = |description: &str| RelayStepPlan {
+        description: description.into(),
+        task: description.into(),
+        agent: "file_review".into(),
+        after: Vec::new(),
+    };
     p.apply_agent_event(EventBody::RelayPlanned {
-        steps: vec![RelayStepPlan {
-            description: "find it".into(),
-            task: "find it".into(),
-            agent: "file_review".into(),
-            after: Vec::new(),
-        }],
+        steps: vec![planned("find it"), planned("count it")],
     });
-    p.apply_agent_event(EventBody::RelayStepStarted { step: 1, sub_agent });
+    for (step, sub_agent) in [(1, AgentId(1)), (2, AgentId(2))] {
+        p.apply_agent_event(EventBody::RelayStepStarted { step, sub_agent });
+    }
     let history = [
         stored(Role::Assistant, "Looking.", None),
         stored(Role::Tool, "a.txt", Some("ls")),
         stored(Role::Assistant, "Found it.", None),
     ];
     for entry in history {
-        p.apply_sub_agent_event(sub_agent, entry);
+        p.apply_sub_agent_event(AgentId(1), entry);
     }
     p.apply_agent_event(EventBody::RelayStepEnded {
         step: 1,
@@ -598,20 +620,35 @@ fn a_replayed_relay_draws_its_sub_agent_under_the_row_it_follows() {
         },
         duration_ms: 41_000,
     });
+    p.apply_agent_event(EventBody::RelayStepEnded {
+        step: 2,
+        end: RelayStepEnd::Failed {
+            message: "the model stopped".into(),
+        },
+        duration_ms: 2_000,
+    });
 
     assert_eq!(p.items.len(), 1, "{:?}", item_texts(&p));
-    let agents = p.agents();
     assert_eq!(
-        item_texts(agents[0].transcript()),
+        rendered_lines(&mut p, 60, 10),
         [
-            "> find it",
+            "> file_review · find it",
+            "  Done (1 tool use · 41s)",
+            "> file_review · count it",
+            "  Failed: the model stopped (0 tool uses · 2s)",
             "",
-            "Looking.",
-            "",
-            "[tool:ls]",
-            "Found it.",
-            ""
         ]
     );
-    assert_eq!(agents[0].status(), "Done (1 tool use · 41s)");
+    p.set_verbose(true);
+    assert_eq!(
+        rendered_lines(&mut p, 60, 10)[..6],
+        [
+            "> file_review · find it",
+            "  Looking.",
+            "  $ ls",
+            "  Found it.",
+            "  Done (1 tool use · 41s)",
+            "  report saved to /data/relay-1.txt",
+        ]
+    );
 }

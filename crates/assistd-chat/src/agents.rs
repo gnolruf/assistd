@@ -1,0 +1,510 @@
+//! The `/agents` panel: the sub-agents a daemon started now would offer, and the form that
+//! writes the user's own to the agent files.
+
+use std::fs;
+use std::mem;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+
+use assistd_config::{
+    AgentCatalog, AgentFileError, AgentOrigin, AgentSpec, ConfigDocument, ConfigError,
+};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+use self::form::AgentFields;
+use super::selection::Selection;
+use super::settings::{
+    Feedback, Form, FormAction, ServerEntry, ServerList, ServerListAction, ServerListState,
+    server_name,
+};
+
+mod form;
+
+pub(crate) use form::{AgentDraft, AgentField, AgentForm};
+
+const RESTART_NOTE: &str = "restart the daemon (systemctl --user restart assistd) to apply";
+/// The config key of the MCP server tables.
+const SERVERS_KEY: &str = "mcp.servers";
+
+/// What a row of the list holds.
+pub(crate) enum AgentRow<'a> {
+    Agent(&'a AgentSpec),
+    Refused(&'a AgentFileError),
+    /// The row that adds an agent.
+    Add,
+}
+
+impl AgentRow<'_> {
+    /// The agent file behind the row, which a built-in agent and the add row have none of.
+    pub(crate) fn file(&self) -> Option<&Path> {
+        match self {
+            Self::Agent(AgentSpec {
+                origin: AgentOrigin::File(path),
+                ..
+            }) => Some(path),
+            Self::Refused(refused) => Some(&refused.path),
+            Self::Agent(_) | Self::Add => None,
+        }
+    }
+}
+
+/// What the panel is doing with the selected row.
+pub(crate) enum AgentsState {
+    Browse,
+    /// Changing its agent, or adding one when the add row is selected.
+    Form(Box<AgentForm>),
+    /// Choosing the MCP servers the agent in `form` may call, out of the config's.
+    Servers {
+        form: Box<AgentForm>,
+        list: ServerList,
+    },
+    /// Waiting for y or n before deleting its file.
+    ConfirmDelete,
+}
+
+/// The agents list over the agent files beside a config file.
+pub(crate) struct AgentsPanel {
+    /// The config the files are checked against, saved at each change to its MCP servers.
+    document: ConfigDocument,
+    dir: PathBuf,
+    catalog: AgentCatalog,
+    /// Index into the catalog's agents, then its refused files, then the add row.
+    selected: Selection,
+    state: AgentsState,
+    feedback: Option<Feedback>,
+}
+
+impl AgentsPanel {
+    /// The agents of the directory beside the config at `config_path`. Errors when that
+    /// config cannot be read or parsed.
+    pub(crate) fn open(config_path: &Path) -> Result<Self, ConfigError> {
+        let document = ConfigDocument::open(config_path)?;
+        let dir = AgentCatalog::dir_beside(config_path);
+        let catalog = AgentCatalog::load(&dir, document.config());
+        Ok(Self {
+            document,
+            dir,
+            catalog,
+            selected: Selection::default(),
+            state: AgentsState::Browse,
+            feedback: None,
+        })
+    }
+
+    pub(crate) fn catalog(&self) -> &AgentCatalog {
+        &self.catalog
+    }
+
+    /// The directory the agent files are kept in.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn selected(&self) -> usize {
+        self.selected.index()
+    }
+
+    pub(crate) fn state(&self) -> &AgentsState {
+        &self.state
+    }
+
+    /// The open agent form, unless the server list is open over it.
+    pub(crate) fn form_mut(&mut self) -> Option<&mut AgentForm> {
+        match &mut self.state {
+            AgentsState::Form(form) => Some(form),
+            AgentsState::Browse | AgentsState::Servers { .. } | AgentsState::ConfirmDelete => None,
+        }
+    }
+
+    /// The `[[mcp.servers]]` entries in effect.
+    pub(crate) fn servers(&self) -> &[toml::Value] {
+        self.document
+            .file_value(SERVERS_KEY)
+            .or_else(|| self.document.default_value(SERVERS_KEY))
+            .and_then(toml::Value::as_array)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn feedback(&self) -> Option<&Feedback> {
+        self.feedback.as_ref()
+    }
+
+    pub(crate) fn selected_row(&self) -> AgentRow<'_> {
+        let index = self.selected.index();
+        let refused = index.checked_sub(self.catalog.agents.len());
+        match (self.catalog.agents.get(index), refused) {
+            (Some(agent), _) => AgentRow::Agent(agent),
+            (None, Some(index)) => self
+                .catalog
+                .refused
+                .get(index)
+                .map_or(AgentRow::Add, AgentRow::Refused),
+            (None, None) => AgentRow::Add,
+        }
+    }
+
+    fn add_row(&self) -> usize {
+        self.catalog.agents.len() + self.catalog.refused.len()
+    }
+
+    /// Breaks when the panel closes.
+    pub(crate) fn on_key(&mut self, ev: KeyEvent) -> ControlFlow<()> {
+        if !matches!(ev.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            return ControlFlow::Continue(());
+        }
+        match &mut self.state {
+            AgentsState::Browse => return self.on_browse_key(ev),
+            AgentsState::ConfirmDelete => self.on_confirm_delete_key(ev),
+            AgentsState::Servers { .. } => self.on_servers_key(ev),
+            AgentsState::Form(form) if opens_servers(form, ev) => self.open_servers(),
+            AgentsState::Form(form) => match form.on_key(ev) {
+                FormAction::Pending => {}
+                FormAction::Cancel => {
+                    self.state = AgentsState::Browse;
+                    self.feedback = None;
+                }
+                FormAction::Apply(draft) => self.store(&draft),
+                FormAction::Refused(reason) => self.feedback = Some(Feedback::Error(reason)),
+            },
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn on_browse_key(&mut self, ev: KeyEvent) -> ControlFlow<()> {
+        let add_row = self.add_row();
+        let has_file = self.selected_row().file().is_some();
+        match ev.code {
+            KeyCode::Char('c') if ev.modifiers.contains(KeyModifiers::CONTROL) => {
+                return ControlFlow::Break(());
+            }
+            KeyCode::Esc | KeyCode::Char('q') => return ControlFlow::Break(()),
+            KeyCode::Up | KeyCode::Char('k') => self.selected.previous(),
+            KeyCode::Down | KeyCode::Char('j') => self.selected.next(add_row + 1),
+            KeyCode::Home => self.selected = Selection::default(),
+            KeyCode::End => self.selected = Selection::at(add_row),
+            KeyCode::Enter => self.open_selected(),
+            KeyCode::Char('a') | KeyCode::Insert => {
+                self.selected = Selection::at(add_row);
+                self.open_selected();
+            }
+            KeyCode::Char('d') | KeyCode::Delete | KeyCode::Backspace if has_file => {
+                self.state = AgentsState::ConfirmDelete;
+                self.feedback = None;
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Opens the form on the selected agent file or a blank one; a built-in agent and a
+    /// refused file only say why they stay as they are.
+    fn open_selected(&mut self) {
+        let fields = match self.selected_row() {
+            AgentRow::Add => AgentFields::blank(),
+            AgentRow::Agent(agent) if matches!(agent.origin, AgentOrigin::File(_)) => {
+                AgentFields::of(agent)
+            }
+            AgentRow::Agent(agent) => {
+                let note = format!("{} is built in and cannot be changed", agent.name.as_str());
+                self.feedback = Some(Feedback::Note(note));
+                return;
+            }
+            AgentRow::Refused(refused) => {
+                let reason = format!("fix {} by hand: {}", refused.path.display(), refused.issue);
+                self.feedback = Some(Feedback::Error(reason));
+                return;
+            }
+        };
+        self.state = AgentsState::Form(Box::new(Form::new(fields)));
+        self.feedback = None;
+    }
+
+    fn open_servers(&mut self) {
+        if let AgentsState::Form(form) = mem::replace(&mut self.state, AgentsState::Browse) {
+            let list = ServerList::new();
+            self.state = AgentsState::Servers { form, list };
+        }
+        self.feedback = None;
+    }
+
+    /// Space allows the selected server or stops allowing it; every other key is the
+    /// server list's, whose changes are saved to the config at once.
+    fn on_servers_key(&mut self, ev: KeyEvent) {
+        let servers = self.servers().to_vec();
+        let AgentsState::Servers { form, list } = &mut self.state else {
+            return;
+        };
+        let selected = servers.get(list.selected()).map(server_name);
+        let browsing = matches!(list.state(), ServerListState::Browse);
+        if let (KeyCode::Char(' '), true, Some(name)) = (ev.code, browsing, selected) {
+            form.fields_mut().toggle_mcp_server(name);
+            return;
+        }
+        match list.on_key(ev, &servers) {
+            ServerListAction::Pending => {}
+            ServerListAction::Close => self.close_servers(),
+            ServerListAction::Store { index, server } => {
+                let renamed = entry_name(&server).map(str::to_owned);
+                self.change_servers(selected, renamed.as_deref(), |document| {
+                    document.put_table(SERVERS_KEY, index, &server)
+                });
+            }
+            ServerListAction::Delete(index) => {
+                self.change_servers(selected, None, |document| {
+                    document.remove_table(SERVERS_KEY, index)
+                });
+            }
+            ServerListAction::Refused(reason) => self.feedback = Some(Feedback::Error(reason)),
+        }
+    }
+
+    fn close_servers(&mut self) {
+        if let AgentsState::Servers { form, .. } =
+            mem::replace(&mut self.state, AgentsState::Browse)
+        {
+            self.state = AgentsState::Form(form);
+        }
+        self.feedback = None;
+    }
+
+    /// Makes `edit` to the config's servers and saves it, the server once called `old`
+    /// staying allowed as `new`; a refused edit leaves the server's form open with the reason.
+    fn change_servers(
+        &mut self,
+        old: Option<&str>,
+        new: Option<&str>,
+        edit: impl FnOnce(&mut ConfigDocument) -> Result<(), ConfigError>,
+    ) {
+        let mut changed = self.document.clone();
+        if let Err(refused) = edit(&mut changed).and_then(|()| changed.save().map(drop)) {
+            self.feedback = Some(Feedback::Error(format!("not saved: {refused}")));
+            return;
+        }
+        self.document = changed;
+        self.catalog = AgentCatalog::load(&self.dir, self.document.config());
+        if let AgentsState::Servers { form, list } = &mut self.state {
+            list.close_form();
+            if let Some(old) = old {
+                form.fields_mut().rename_mcp_server(old, new);
+            }
+        }
+        self.feedback = Some(Feedback::Note(format!(
+            "servers saved to {}; {RESTART_NOTE}",
+            self.document.path().display()
+        )));
+    }
+
+    fn on_confirm_delete_key(&mut self, ev: KeyEvent) {
+        match ev.code {
+            KeyCode::Char('y' | 'Y') => self.delete_selected(),
+            KeyCode::Char('n' | 'N') | KeyCode::Esc => self.state = AgentsState::Browse,
+            _ => {}
+        }
+    }
+
+    /// Writes `draft` over the selected agent's file, or as a new one, and lists it; a
+    /// draft the daemon would refuse stays in the form with the reason.
+    fn store(&mut self, draft: &AgentDraft) {
+        let replacing = self.selected_row().file().map(Path::to_path_buf);
+        let stored = AgentCatalog::store(
+            &self.dir,
+            &draft.name,
+            &draft.file,
+            replacing.as_deref(),
+            self.document.config(),
+        );
+        match stored {
+            Ok(_) => {
+                self.reload();
+                let stored_at = self
+                    .catalog
+                    .agents
+                    .iter()
+                    .position(|agent| agent.name.as_str() == draft.name);
+                self.selected = Selection::at(stored_at.unwrap_or(0));
+                self.feedback = Some(Feedback::Note(format!(
+                    "saved {}; {RESTART_NOTE}",
+                    draft.name
+                )));
+            }
+            Err(refused) => self.feedback = Some(Feedback::Error(refused.issue.to_string())),
+        }
+    }
+
+    fn delete_selected(&mut self) {
+        let Some(path) = self.selected_row().file().map(Path::to_path_buf) else {
+            self.state = AgentsState::Browse;
+            return;
+        };
+        let deleted = fs::remove_file(&path);
+        self.reload();
+        self.selected.clamp(self.add_row() + 1);
+        self.feedback = Some(match deleted {
+            Ok(()) => Feedback::Note(format!("deleted {}; {RESTART_NOTE}", path.display())),
+            Err(error) => Feedback::Error(format!("{} not deleted: {error}", path.display())),
+        });
+    }
+
+    /// Reads the agent files again and returns to the list.
+    fn reload(&mut self) {
+        self.catalog = AgentCatalog::load(&self.dir, self.document.config());
+        self.state = AgentsState::Browse;
+    }
+}
+
+/// Whether `ev` is the Enter that opens the server list from `form`'s MCP servers row.
+fn opens_servers(form: &AgentForm, ev: KeyEvent) -> bool {
+    ev.code == KeyCode::Enter && form.focus() == AgentField::McpServers
+}
+
+/// The name `server` gives its `[[mcp.servers]]` entry.
+fn entry_name(server: &ServerEntry) -> Option<&str> {
+    server
+        .iter()
+        .find_map(|(key, value)| (key == "name").then(|| value.as_str()).flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::slice;
+
+    use assistd_config::Config;
+
+    use super::*;
+
+    fn press(panel: &mut AgentsPanel, code: KeyCode) {
+        let _ = panel.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn typed(panel: &mut AgentsPanel, text: &str) {
+        for c in text.chars() {
+            press(panel, KeyCode::Char(c));
+        }
+    }
+
+    fn file_agents(panel: &AgentsPanel) -> Vec<&AgentSpec> {
+        panel.catalog().agents[AgentSpec::built_ins().len()..]
+            .iter()
+            .collect()
+    }
+
+    #[test]
+    fn an_agent_is_added_refused_renamed_and_deleted_through_the_form() {
+        let root = tempfile::tempdir().unwrap();
+        let mut panel = AgentsPanel::open(&root.path().join("config.toml")).unwrap();
+
+        press(&mut panel, KeyCode::Enter);
+        assert!(matches!(panel.feedback(), Some(Feedback::Note(_))));
+        assert!(matches!(panel.state(), AgentsState::Browse));
+
+        press(&mut panel, KeyCode::Char('a'));
+        typed(&mut panel, "web_research");
+        press(&mut panel, KeyCode::Down);
+        typed(&mut panel, "For reading release notes.");
+        press(&mut panel, KeyCode::Down);
+        press(&mut panel, KeyCode::Enter);
+        typed(&mut panel, "Read the notes.");
+        press(&mut panel, KeyCode::Enter);
+        for _ in ["read", "web access"] {
+            press(&mut panel, KeyCode::Down);
+        }
+        press(&mut panel, KeyCode::Right);
+        press(&mut panel, KeyCode::Down);
+        press(&mut panel, KeyCode::Enter);
+        press(&mut panel, KeyCode::Enter);
+        typed(&mut panel, "docs.rs");
+        press(&mut panel, KeyCode::Enter);
+        press(&mut panel, KeyCode::Esc);
+        press(&mut panel, KeyCode::Down);
+        press(&mut panel, KeyCode::Enter);
+        assert!(matches!(panel.feedback(), Some(Feedback::Error(_))));
+        assert!(file_agents(&panel).is_empty());
+
+        for _ in [
+            "sites",
+            "web access",
+            "read",
+            "prompt",
+            "description",
+            "name",
+        ] {
+            press(&mut panel, KeyCode::Up);
+        }
+        for _ in "web_research".chars() {
+            press(&mut panel, KeyCode::Backspace);
+        }
+        typed(&mut panel, "notes");
+        press(&mut panel, KeyCode::Enter);
+        let [notes] = file_agents(&panel)[..] else {
+            panic!("one agent must be saved: {:?}", panel.catalog().agents);
+        };
+        assert_eq!(notes.name.as_str(), "notes");
+        assert_eq!(notes.prompt, "Read the notes.");
+        assert!(notes.capabilities.web_access && !notes.capabilities.read);
+        assert_eq!(notes.sites, ["docs.rs"]);
+        assert!(matches!(panel.selected_row(), AgentRow::Agent(agent) if agent.name == notes.name));
+
+        press(&mut panel, KeyCode::Enter);
+        typed(&mut panel, "_reader");
+        press(&mut panel, KeyCode::Enter);
+        let names: Vec<&str> = file_agents(&panel)
+            .iter()
+            .map(|agent| agent.name.as_str())
+            .collect();
+        assert_eq!(names, ["notes_reader"]);
+
+        press(&mut panel, KeyCode::Char('d'));
+        press(&mut panel, KeyCode::Char('y'));
+        let loaded = AgentCatalog::load(panel.dir(), &Config::default());
+        assert_eq!(loaded.agents, AgentSpec::built_ins());
+        assert!(loaded.refused.is_empty());
+    }
+
+    #[test]
+    fn an_agents_mcp_servers_are_ticked_in_the_configs_list_and_follow_a_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("config.toml");
+        fs::write(
+            &config_path,
+            "[[mcp.servers]]\nname = \"files\"\ncommand = \"npx\"\n",
+        )
+        .unwrap();
+        let mut panel = AgentsPanel::open(&config_path).unwrap();
+
+        press(&mut panel, KeyCode::Char('a'));
+        typed(&mut panel, "notes");
+        press(&mut panel, KeyCode::Down);
+        typed(&mut panel, "For reading my notes.");
+        for _ in [
+            "prompt",
+            "read",
+            "web access",
+            "index search",
+            "mcp servers",
+        ] {
+            press(&mut panel, KeyCode::Down);
+        }
+        press(&mut panel, KeyCode::Enter);
+        press(&mut panel, KeyCode::Char(' '));
+        press(&mut panel, KeyCode::Enter);
+        typed(&mut panel, "_ro");
+        press(&mut panel, KeyCode::Enter);
+        assert!(matches!(panel.feedback(), Some(Feedback::Note(_))));
+        press(&mut panel, KeyCode::Esc);
+        press(&mut panel, KeyCode::Up);
+        press(&mut panel, KeyCode::Enter);
+
+        let saved = Config::load(&config_path).unwrap();
+        let [server] = saved.mcp.servers.as_slice() else {
+            panic!("one server must be saved: {:?}", saved.mcp.servers);
+        };
+        assert_eq!(server.name.as_str(), "files_ro");
+        let [notes] = file_agents(&panel)[..] else {
+            panic!("one agent must be saved: {:?}", panel.catalog().agents);
+        };
+        assert_eq!(
+            notes.capabilities.mcp_servers,
+            slice::from_ref(&server.name)
+        );
+    }
+}

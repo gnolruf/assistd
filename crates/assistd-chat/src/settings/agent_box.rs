@@ -31,13 +31,7 @@ pub(super) fn render_agent_list(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let width = usize::from(inner.width).saturating_sub(NO_POINTER.len());
-    let agents = catalog.agents.iter().map(|agent| agent_spans(agent, theme));
-    let refused = catalog
-        .refused
-        .iter()
-        .map(|refused| refused_spans(refused, width, theme));
-    let mut lines: Vec<Line<'static>> = agents
-        .chain(refused)
+    let mut lines: Vec<Line<'static>> = agent_rows(catalog, width, theme)
         .enumerate()
         .map(|(index, spans)| pointed_line(index == selected, theme, spans))
         .collect();
@@ -47,9 +41,23 @@ pub(super) fn render_agent_list(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// One row per agent of `catalog`, then per refused file cut to `width` columns.
+pub(crate) fn agent_rows<'a>(
+    catalog: &'a AgentCatalog,
+    width: usize,
+    theme: &'a Theme,
+) -> impl Iterator<Item = Vec<Span<'static>>> + 'a {
+    let agents = catalog.agents.iter().map(|agent| agent_spans(agent, theme));
+    let refused = catalog
+        .refused
+        .iter()
+        .map(move |refused| refused_spans(refused, width, theme));
+    agents.chain(refused)
+}
+
 /// What the detail line says of entry `selected` of `catalog`: an agent's description, or
 /// why a file was refused.
-pub(super) fn agent_detail(catalog: &AgentCatalog, selected: usize) -> String {
+pub(crate) fn agent_detail(catalog: &AgentCatalog, selected: usize) -> String {
     let refused = selected.checked_sub(catalog.agents.len());
     match (catalog.agents.get(selected), refused) {
         (Some(agent), _) => format!("{} : {}", agent.name.as_str(), agent.description),
@@ -61,7 +69,7 @@ pub(super) fn agent_detail(catalog: &AgentCatalog, selected: usize) -> String {
     }
 }
 
-/// The agent's name, then where it comes from and what it may reach.
+/// The agent's name, then where it comes from and the permissions it holds.
 fn agent_spans(agent: &AgentSpec, theme: &Theme) -> Vec<Span<'static>> {
     let name = format!("{:NAME_WIDTH$} ", agent.name.as_str());
     let origin = match agent.origin {
@@ -73,10 +81,14 @@ fn agent_spans(agent: &AgentSpec, theme: &Theme) -> Vec<Span<'static>> {
         reach.push_str(&format!(", mcp:{}", server.as_str()));
     }
     let reach = reach.trim_start_matches(", ");
-    let reach = if reach.is_empty() { "nothing" } else { reach };
+    let reach = if reach.is_empty() {
+        "no permissions"
+    } else {
+        reach
+    };
     vec![
         Span::raw(name),
-        Span::styled(format!("{origin:9} reaches {reach}"), theme.meta_style()),
+        Span::styled(format!("{origin:9} {reach}"), theme.meta_style()),
     ]
 }
 

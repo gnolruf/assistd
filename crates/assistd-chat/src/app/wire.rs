@@ -392,7 +392,6 @@ impl App {
             self.set_notice("nothing to undo");
             return;
         }
-        self.close_agent_panel();
         self.output.pop_last_user_exchange();
         let preview = last_user_text.map_or_default(|t| t.chars().take(48).collect::<String>());
         if preview.is_empty() {
