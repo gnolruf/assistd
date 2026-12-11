@@ -1,5 +1,6 @@
 //! `cat`: print text files or stdin, refusing binary files and asking before sensitive ones.
 
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,10 +13,18 @@ use crate::chain::Word;
 use crate::command::{Command, CommandError, CommandInput, CommandOutput, Hint, Usage};
 use crate::commands::{read_regular_file, read_regular_head, reads_of};
 use crate::policy::{ConfirmationGate, FileScope, ReadPolicy, SandboxInfo};
+use crate::presentation::{ReadRoom, count_lines};
 
-/// `cat [-bn] [FILE]...`: concatenate files, or echo stdin if none are
+const NAME: &str = "cat";
+
+const FROM_FLAG: &str = "--from";
+
+const USAGE_HINT: &str = "cat -n FILE, cat -b FILE or cat --from N FILE";
+
+/// `cat [-bn] [--from N] [FILE]...`: concatenate files, or echo stdin if none are
 /// given. Binary files are rejected so their bytes stay out of the context,
-/// and a sensitive file's content is read only once the user agrees.
+/// and a sensitive file's content is read only once the user agrees. One file
+/// read for the model comes a result's worth at a time.
 #[derive(Debug)]
 pub struct CatCommand {
     policy: ReadPolicy,
@@ -29,54 +38,16 @@ impl CatCommand {
             policy: ReadPolicy { sandbox, gate },
         }
     }
-}
 
-#[derive(Default)]
-struct Flags {
-    metadata_only: bool,
-    number_lines: bool,
-}
-
-#[async_trait]
-impl Command for CatCommand {
-    fn name(&self) -> &'static str {
-        "cat"
-    }
-
-    fn summary(&self) -> &'static str {
-        "read text files or stdin (-n numbers lines); binary rejected"
-    }
-
-    fn usage(&self) -> Usage {
-        Usage::new(
-            "[-bn] [FILE]...",
-            "Concatenate files, or echo stdin if no files given. Binary files \
-         are rejected so their raw bytes don't pollute the model's context. \
-         Credentials and files in $HOME only their owner may read ask the user \
-         first; a refusal exits 126.\n\
-         \n\
-         Flags:\n  \
-           -b  print metadata (mime, size) instead of content (safe for binary files)\n  \
-           -n  prefix each output line with its 1-based line number\n\
-         \n\
-         For image files, use `see PATH` to attach them as a vision input.\n",
-        )
-    }
-
-    /// Reading the piped input, or only files written as absolute paths below a
-    /// directory the sandbox keeps free of this machine's data, reads none of it.
-    fn reads_host(&self, args: &[Word]) -> bool {
-        let host_free = &self.policy.sandbox.protected.host_free;
-        parse_flags(args).map_or(true, |(_, files)| {
-            !files
-                .iter()
-                .all(|file| written_below(file.as_str(), host_free))
-        })
-    }
-
-    async fn run(&self, input: CommandInput) -> Result<CommandOutput, CommandError> {
-        let (flags, files) = parse_flags(&input.args)
-            .map_err(|what| CommandError::usage(what, "cat -b FILE or cat -n FILE"))?;
+    /// Read as `input` asks: one text file a page of `page_room` at a time, and
+    /// whole when there is none because another stage reads it.
+    async fn read(
+        &self,
+        input: CommandInput,
+        page_room: Option<ReadRoom>,
+    ) -> Result<CommandOutput, CommandError> {
+        let (flags, files) =
+            parse_flags(&input.args).map_err(|what| CommandError::usage(what, USAGE_HINT))?;
 
         if files.is_empty() {
             let Some(stdin) = input.stdin else {
@@ -94,8 +65,11 @@ impl Command for CatCommand {
 
         if !flags.metadata_only {
             self.policy
-                .authorize(&input.turn, "cat", &input.scope, &files)
+                .authorize(&input.turn, NAME, &input.scope, &files)
                 .await?;
+        }
+        if let ([file], false) = (files.as_slice(), flags.metadata_only) {
+            return read_one_file(&input.scope, file, &flags, page_room).await;
         }
         let mut out = Vec::new();
         let mut read = Vec::new();
@@ -114,6 +88,170 @@ impl Command for CatCommand {
         let accesses = reads_of(&input.scope, read).await;
         Ok(CommandOutput::ok(number_if(out, &flags)).touching(accesses))
     }
+}
+
+#[derive(Default)]
+struct Flags {
+    metadata_only: bool,
+    number_lines: bool,
+    from_line: Option<NonZeroUsize>,
+}
+
+impl Flags {
+    fn first_line(&self) -> usize {
+        self.from_line.map_or(1, NonZeroUsize::get)
+    }
+}
+
+/// The lines of a file one read showed, counted from 1, and how many the file has.
+#[derive(Debug, Clone, Copy)]
+struct ShownLines {
+    first: usize,
+    last: usize,
+    total: usize,
+}
+
+#[async_trait]
+impl Command for CatCommand {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn summary(&self) -> &'static str {
+        "read text files or stdin, a long file a page at a time; binary rejected"
+    }
+
+    fn usage(&self) -> Usage {
+        Usage::new(
+            "[-bn] [--from N] [FILE]...",
+            "Concatenate files, or echo stdin if no files given. Binary files \
+         are rejected so their raw bytes don't pollute the model's context. \
+         Credentials and files in $HOME only their owner may read ask the user \
+         first; a refusal exits 126.\n\
+         \n\
+         One file that is too long for one result is printed a page at a time: \
+         a `[note]` on stderr names the lines shown and how many the file has, \
+         and gives the `cat --from N` command that prints what follows. Run \
+         that command, and the one each later note gives, until a note says \
+         the file has ended. In a pipeline the next stage gets the whole file.\n\
+         \n\
+         Flags:\n  \
+           -b        print metadata (mime, size) instead of content (safe for binary files)\n  \
+           -n        prefix each output line with its line number, counted from 1\n  \
+           --from N  start at line N of the one FILE, counted from 1\n\
+         \n\
+         Exit 1 when N is past the last line of the file.\n\
+         \n\
+         For image files, use `see PATH` to attach them as a vision input.\n",
+        )
+    }
+
+    /// Reading the piped input, or only files written as absolute paths below a
+    /// directory the sandbox keeps free of this machine's data, reads none of it.
+    fn reads_host(&self, args: &[Word]) -> bool {
+        let host_free = &self.policy.sandbox.protected.host_free;
+        parse_flags(args).map_or(true, |(_, files)| {
+            !files
+                .iter()
+                .all(|file| written_below(file.as_str(), host_free))
+        })
+    }
+
+    async fn run(&self, input: CommandInput) -> Result<CommandOutput, CommandError> {
+        self.read(input, None).await
+    }
+
+    async fn run_paged(
+        &self,
+        input: CommandInput,
+        room: ReadRoom,
+    ) -> Result<CommandOutput, CommandError> {
+        self.read(input, Some(room)).await
+    }
+}
+
+/// The text file at `path` from the line `flags` start at: all of it for another
+/// stage, else what `page_room` holds, with a note on stderr unless that is the
+/// whole file. A line too long for a page is left to the result's own cut.
+async fn read_one_file(
+    scope: &FileScope,
+    path: &Word,
+    flags: &Flags,
+    page_room: Option<ReadRoom>,
+) -> Result<CommandOutput, CommandError> {
+    let bytes = read_text(scope, path).await?;
+    let accesses = reads_of(scope, [path.as_str()]).await;
+    let total = count_lines(&String::from_utf8_lossy(&bytes));
+    let first = flags.first_line();
+    let rest = from_line(&bytes, first).ok_or_else(|| past_the_end(path, first, total))?;
+    let text = number_from(rest.to_vec(), flags, first);
+    let Some(room) = page_room else {
+        return Ok(CommandOutput::ok(text).touching(accesses));
+    };
+    let readable = String::from_utf8_lossy(&text);
+    let page = room.head_of(&readable);
+    let cut_inside_a_line = page.len() < readable.len() && !page.ends_with('\n');
+    let shown = ShownLines {
+        first,
+        last: (first + count_lines(&page)).saturating_sub(1),
+        total,
+    };
+    if cut_inside_a_line || (shown.first == 1 && shown.last == shown.total) {
+        return Ok(CommandOutput::ok(text).touching(accesses));
+    }
+    Ok(CommandOutput {
+        stdout: page.into_bytes(),
+        stderr: shown_note(path, flags, shown).into_bytes(),
+        accesses,
+        ..CommandOutput::default()
+    })
+}
+
+/// `bytes` from its line `first`, counted from 1; `None` when it has no such line,
+/// which an empty file's first line is not.
+fn from_line(bytes: &[u8], first: usize) -> Option<&[u8]> {
+    let Some(newlines_before) = first.checked_sub(2) else {
+        return Some(bytes);
+    };
+    let newline = bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b'\n')
+        .map(|(index, _)| index)
+        .nth(newlines_before)?;
+    Some(&bytes[newline + 1..]).filter(|rest| !rest.is_empty())
+}
+
+fn past_the_end(path: &Word, first: usize, total: usize) -> CommandError {
+    CommandError::failed(
+        format_args!("line {first} is past the end of {path}, which has {total} lines"),
+        Hint::Use,
+        format_args!("cat {} to read it from the top", quoted(path)),
+    )
+}
+
+/// The note a paged read of `path` leaves on stderr: the lines `shown` and the
+/// command that continues after them.
+fn shown_note(path: &Word, flags: &Flags, shown: ShownLines) -> String {
+    let ShownLines { first, last, total } = shown;
+    if last == total {
+        return format!(
+            "[note] {NAME}: showed lines {first}-{last} of {total}. That is the end of the file\n"
+        );
+    }
+    let next = last + 1;
+    let numbering = if flags.number_lines { "-n " } else { "" };
+    format!(
+        "[note] {NAME}: showed lines {first}-{last} of {total}; lines {next}-{total} are NOT \
+         shown. {}: cat {numbering}{FROM_FLAG} {next} {} for what follows\n",
+        Hint::Use,
+        quoted(path),
+    )
+}
+
+/// `path` in double quotes, so one with spaces stays a single argument.
+fn quoted(path: &Word) -> String {
+    format!("\"{path}\"")
 }
 
 async fn read_metadata(scope: &FileScope, path: &Word) -> Result<Vec<u8>, CommandError> {
@@ -147,21 +285,34 @@ async fn read_text(scope: &FileScope, path: &Word) -> Result<Vec<u8>, CommandErr
 }
 
 fn number_if(bytes: Vec<u8>, flags: &Flags) -> Vec<u8> {
+    number_from(bytes, flags, 1)
+}
+
+/// `bytes` with each line prefixed by its number, the first being `first`, when
+/// `flags` ask for numbers.
+fn number_from(bytes: Vec<u8>, flags: &Flags, first: usize) -> Vec<u8> {
     if !flags.number_lines {
         return bytes;
     }
     let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 16);
     for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
-        out.extend_from_slice(format!("{}\t", index + 1).as_bytes());
+        out.extend_from_slice(format!("{}\t", first + index).as_bytes());
         out.extend_from_slice(line);
     }
     out
 }
 
+/// The flags and files of `argv`. `--from` is refused unless there is exactly one
+/// file whose text is to be printed.
 fn parse_flags(argv: &[Word]) -> Result<(Flags, Vec<&Word>), String> {
     let mut flags = Flags::default();
     let mut files = Vec::with_capacity(argv.len());
-    for arg in argv {
+    let mut args = argv.iter();
+    while let Some(arg) = args.next() {
+        if arg.text == FROM_FLAG {
+            flags.from_line = Some(parse_from_line(args.next())?);
+            continue;
+        }
         let Some(letters) = arg.text.strip_prefix('-').filter(|l| !l.is_empty()) else {
             files.push(arg);
             continue;
@@ -174,7 +325,16 @@ fn parse_flags(argv: &[Word]) -> Result<(Flags, Vec<&Word>), String> {
             }
         }
     }
+    if flags.from_line.is_some() && (files.len() != 1 || flags.metadata_only) {
+        return Err(format!("{FROM_FLAG} reads the text of exactly one FILE"));
+    }
     Ok((flags, files))
+}
+
+fn parse_from_line(value: Option<&Word>) -> Result<NonZeroUsize, String> {
+    let raw = value.map_or("", Word::as_str);
+    raw.parse()
+        .map_err(|_| format!("{FROM_FLAG} takes a line number from 1, got '{raw}'"))
 }
 
 /// Whether `file` is, as written, an absolute path below one of `dirs` with no `..` to
@@ -209,7 +369,7 @@ mod tests {
     use super::*;
     use crate::TurnContext;
     use crate::Unattended;
-    use crate::command::run_rendered;
+    use crate::command::{run_paged_rendered, run_rendered};
     use crate::commands::{
         FILE_READ_MAX, RecordingGate, hold_fifo_open, make_fifo, test_cat, test_sandbox,
     };
@@ -228,6 +388,20 @@ mod tests {
                 scope: FileScope::Host,
                 turn: TurnContext::default(),
             },
+        )
+        .await
+    }
+
+    async fn run_cat_paged(args: &[&str], room: ReadRoom) -> CommandOutput {
+        run_paged_rendered(
+            &test_cat(),
+            CommandInput {
+                args: args.iter().copied().map(Word::bare).collect(),
+                stdin: None,
+                scope: FileScope::Host,
+                turn: TurnContext::default(),
+            },
+            room,
         )
         .await
     }
@@ -279,6 +453,43 @@ mod tests {
         let described = run_cat_as(&cat, &["-b", &key], None).await;
         assert_eq!(described.exit_code, 1, "{described:?}");
         assert_eq!(gate.prompts().len(), 1, "metadata alone does not ask");
+    }
+
+    #[tokio::test]
+    async fn cat_pages_one_long_file_for_the_model_and_says_how_to_continue() {
+        let dir = tempdir().unwrap();
+        let text: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        let path = write_file(&dir, "long.txt", text.as_bytes());
+        let room = ReadRoom {
+            bytes: 1024,
+            lines: 4,
+        };
+
+        let first = run_cat_paged(&[&path], room).await;
+        assert_eq!(first.stdout, b"line 1\nline 2\nline 3\nline 4\n");
+        assert_eq!(
+            String::from_utf8(first.stderr).unwrap(),
+            format!(
+                "[note] cat: showed lines 1-4 of 10; lines 5-10 are NOT shown. \
+                 Use: cat --from 5 \"{path}\" for what follows\n"
+            )
+        );
+
+        let last = run_cat_paged(&["-n", "--from", "9", &path], room).await;
+        assert_eq!(last.stdout, b"9\tline 9\n10\tline 10\n");
+        assert_eq!(
+            String::from_utf8(last.stderr).unwrap(),
+            "[note] cat: showed lines 9-10 of 10. That is the end of the file\n"
+        );
+
+        let piped = run_cat(&[&path], None).await;
+        assert_eq!(piped.stdout, text.as_bytes());
+        assert!(piped.stderr.is_empty(), "{piped:?}");
+
+        let past_the_end = run_cat_paged(&["--from", "11", &path], room).await;
+        assert_eq!(past_the_end.exit_code, 1, "{past_the_end:?}");
+        let two_files = run_cat_paged(&["--from", "2", &path, &path], room).await;
+        assert_eq!(two_files.exit_code, 2, "{two_files:?}");
     }
 
     #[tokio::test]

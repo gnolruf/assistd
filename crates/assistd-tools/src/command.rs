@@ -14,6 +14,7 @@ use assistd_ipc::{Access, Attachment};
 use crate::TurnContext;
 use crate::chain::Word;
 use crate::policy::{ConfinedRoot, FileScope};
+use crate::presentation::ReadRoom;
 
 /// The recovery label on an error line: `Use`/`Try` offer an alternative,
 /// `Check`/`Available` a diagnostic, `Install` a package, `Note` a condition.
@@ -286,6 +287,16 @@ pub trait Command: fmt::Debug + Send + Sync + 'static {
     /// Execute the command. `Err` is a failure with nothing else to report;
     /// one that still has output sets the exit code of an `Ok`.
     async fn run(&self, input: CommandInput) -> Result<CommandOutput, CommandError>;
+    /// Execute the command as the stage whose stdout the model reads rather than another
+    /// stage. A command that reads a file may print `room` of it and, on stderr, the
+    /// command that continues; any other runs as [`Command::run`] does.
+    async fn run_paged(
+        &self,
+        input: CommandInput,
+        _room: ReadRoom,
+    ) -> Result<CommandOutput, CommandError> {
+        self.run(input).await
+    }
 }
 
 /// Lookup table of registered commands, keyed by name, and the
@@ -357,9 +368,23 @@ impl CommandRegistry {
 /// Run `cmd` on `input`, turning a [`CommandError`] into its exit code and
 /// stderr line.
 pub async fn run_rendered<C: Command + ?Sized>(cmd: &C, input: CommandInput) -> CommandOutput {
-    cmd.run(input)
-        .await
-        .unwrap_or_else(|error| CommandOutput::failed(error.exit, error.line(cmd.name())))
+    rendered(cmd, cmd.run(input).await)
+}
+
+/// [`run_rendered`] through [`Command::run_paged`], with `room` for a read.
+pub(crate) async fn run_paged_rendered<C: Command + ?Sized>(
+    cmd: &C,
+    input: CommandInput,
+    room: ReadRoom,
+) -> CommandOutput {
+    rendered(cmd, cmd.run_paged(input, room).await)
+}
+
+fn rendered<C: Command + ?Sized>(
+    cmd: &C,
+    result: Result<CommandOutput, CommandError>,
+) -> CommandOutput {
+    result.unwrap_or_else(|error| CommandOutput::failed(error.exit, error.line(cmd.name())))
 }
 
 #[cfg(test)]

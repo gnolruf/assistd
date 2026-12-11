@@ -149,6 +149,7 @@ mod tests {
     use crate::command::CommandRegistry;
     use crate::commands::{RecordingGate, register_readers, test_sandbox};
     use crate::exec::{POLICY_DENIED_EXIT, SPAWN_FAILED_EXIT};
+    use crate::presentation::{PresentSpec, ReadRoom};
     use crate::test_support::bash_policy;
 
     /// The readers over a sandbox that starts nothing: a line the policy lets through exits
@@ -166,6 +167,7 @@ mod tests {
             &parse_chain(line).expect("parses"),
             registry,
             &TurnContext::default(),
+            ReadRoom::within(&PresentSpec::default()),
         )
         .await
     }

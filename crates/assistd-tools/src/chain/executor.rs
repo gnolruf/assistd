@@ -10,8 +10,10 @@ use super::expand::{ExpandError, expand_args};
 use super::{Chain, Word};
 use crate::TurnContext;
 use crate::command::{
-    CommandInput, CommandOutput, CommandRegistry, Hint, error_line, run_rendered,
+    CommandInput, CommandOutput, CommandRegistry, Hint, error_line, run_paged_rendered,
+    run_rendered,
 };
+use crate::presentation::ReadRoom;
 
 /// Most bytes of stdout, or of stderr, that one stage or a whole chain may
 /// hold. Overflow exits 141, the SIGPIPE code, so `||` fallbacks still fire.
@@ -74,6 +76,15 @@ impl AttachmentBudget {
     }
 }
 
+/// Where a stage's stdout goes.
+#[derive(Debug, Clone, Copy)]
+enum Stdout {
+    /// Into the result the model reads, which has this room for a read that pages itself.
+    Result(ReadRoom),
+    /// Into the next stage, which needs all of it.
+    Pipe,
+}
+
 /// Execute a parsed chain, piping stages in sequence with `pipefail` exit status and stderr lines
 /// prefixed `[name]\t`. Output past [`OUTPUT_MAX`] fails with an overflow; attachments past the
 /// first four or 32 MiB in all are dropped and their stage exits 141.
@@ -81,9 +92,10 @@ pub async fn execute(
     chain: &Chain,
     registry: &CommandRegistry,
     turn: &TurnContext,
+    room: ReadRoom,
 ) -> CommandOutput {
     let mut budget = AttachmentBudget::new();
-    execute_within(chain, registry, turn, &mut budget).await
+    execute_within(chain, registry, turn, &mut budget, Stdout::Result(room)).await
 }
 
 fn execute_within<'a>(
@@ -91,10 +103,11 @@ fn execute_within<'a>(
     registry: &'a CommandRegistry,
     turn: &'a TurnContext,
     budget: &'a mut AttachmentBudget,
+    stdout: Stdout,
 ) -> Pin<Box<dyn Future<Output = CommandOutput> + Send + 'a>> {
-    Box::pin(
-        async move { within_output_max(execute_uncapped(chain, registry, turn, budget).await) },
-    )
+    Box::pin(async move {
+        within_output_max(execute_uncapped(chain, registry, turn, budget, stdout).await)
+    })
 }
 
 fn execute_uncapped<'a>(
@@ -102,31 +115,34 @@ fn execute_uncapped<'a>(
     registry: &'a CommandRegistry,
     turn: &'a TurnContext,
     budget: &'a mut AttachmentBudget,
+    stdout: Stdout,
 ) -> Pin<Box<dyn Future<Output = CommandOutput> + Send + 'a>> {
     Box::pin(async move {
         match chain {
-            Chain::Command(argv) => budget.admit(run_command(argv, registry, turn, None).await),
+            Chain::Command(argv) => {
+                budget.admit(run_command(argv, registry, turn, None, stdout).await)
+            }
             Chain::Pipe(l, argv) => {
-                let mut left = execute_uncapped(l, registry, turn, budget).await;
+                let mut left = execute_uncapped(l, registry, turn, budget, Stdout::Pipe).await;
                 let piped = std::mem::take(&mut left.stdout);
                 if piped.len() > OUTPUT_MAX {
                     return left.then(pipe_overflow());
                 }
-                let right = budget.admit(run_command(argv, registry, turn, Some(piped)).await);
-                pipe_join(left, right)
+                let right = run_command(argv, registry, turn, Some(piped), stdout).await;
+                pipe_join(left, budget.admit(right))
             }
             Chain::And(l, r) | Chain::Or(l, r) => {
-                let left = execute_within(l, registry, turn, budget).await;
+                let left = execute_within(l, registry, turn, budget, stdout).await;
                 let run_right = matches!(chain, Chain::And(..)) == (left.exit_code == 0);
                 if !run_right {
                     return left;
                 }
-                let right = execute_within(r, registry, turn, budget).await;
+                let right = execute_within(r, registry, turn, budget, stdout).await;
                 left.then(right)
             }
             Chain::Seq(l, r) => {
-                let left = execute_within(l, registry, turn, budget).await;
-                let right = execute_within(r, registry, turn, budget).await;
+                let left = execute_within(l, registry, turn, budget, stdout).await;
+                let right = execute_within(r, registry, turn, budget, stdout).await;
                 left.then(right)
             }
         }
@@ -205,6 +221,7 @@ async fn run_command(
     registry: &CommandRegistry,
     turn: &TurnContext,
     stdin: Option<Vec<u8>>,
+    stdout: Stdout,
 ) -> CommandOutput {
     let name = words.first().map_or_default(|w| w.text.as_str());
     if name.is_empty() {
@@ -244,7 +261,10 @@ async fn run_command(
         scope: registry.scope().clone(),
         turn: turn.clone(),
     };
-    let out = run_rendered(cmd, input).await;
+    let out = match stdout {
+        Stdout::Result(room) => run_paged_rendered(cmd, input, room).await,
+        Stdout::Pipe => run_rendered(cmd, input).await,
+    };
 
     let stderr = if out.stderr.is_empty() {
         Vec::new()
@@ -303,6 +323,7 @@ mod tests {
     use crate::command::{
         Command, CommandError, CommandInput, CommandOutput, CommandRegistry, Usage,
     };
+    use crate::presentation::PresentSpec;
 
     /// Emits fixed stdout, stderr and exit code, ignoring its input.
     #[derive(Debug)]
@@ -470,7 +491,8 @@ mod tests {
 
     async fn run_line(line: &str, registry: &CommandRegistry) -> CommandOutput {
         let chain = parse_chain(line).unwrap();
-        execute(&chain, registry, &TurnContext::default()).await
+        let room = ReadRoom::within(&PresentSpec::default());
+        execute(&chain, registry, &TurnContext::default(), room).await
     }
 
     #[tokio::test]

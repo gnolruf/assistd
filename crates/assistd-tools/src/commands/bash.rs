@@ -245,6 +245,7 @@ mod tests {
     use crate::commands::{RecordingGate, test_sandbox};
     use crate::exec::POLICY_DENIED_EXIT;
     use crate::policy::{Approval, ConfirmRouter, IpcConfirmationGate, WatchedPath};
+    use crate::presentation::{PresentSpec, ReadRoom};
     use crate::test_support::{DenyAllGate, bash_policy};
 
     /// Bash over a sandbox that starts nothing: a script the policy lets through exits
@@ -272,7 +273,8 @@ mod tests {
         let mut registry = CommandRegistry::new();
         registry.register(bash_asking(gate.clone()));
         let chain = parse_chain(line).expect("parses");
-        let out = execute(&chain, &registry, &TurnContext::default()).await;
+        let room = ReadRoom::within(&PresentSpec::default());
+        let out = execute(&chain, &registry, &TurnContext::default(), room).await;
         assert_eq!(out.exit_code, POLICY_DENIED_EXIT, "{out:?}");
         let prompts = gate.prompts();
         let [(_, script, _)] = prompts.as_slice() else {
