@@ -379,7 +379,9 @@ impl Orchestrator {
             .map_err(RunError::Images)?;
         touched.extend(images_read);
         let permissions = Permissions::from(&step.spec.capabilities);
-        let egress = permissions.web.then(|| self.egress(Arc::clone(&gate)));
+        let egress = permissions
+            .web_access
+            .then(|| self.egress(Arc::clone(&gate)));
         let host_reads =
             subagent_host_reads(&permissions, &step.inputs, !images.is_empty(), handed);
         let mut inputs = step.inputs;

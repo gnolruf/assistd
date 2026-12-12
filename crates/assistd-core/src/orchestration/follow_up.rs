@@ -31,7 +31,7 @@ impl Orchestrator {
                 return CallEnd::refused(format!("[error] relay: {error}"));
             }
         };
-        let on_web = sub_agent.spec.capabilities.web;
+        let on_web = sub_agent.spec.capabilities.web_access;
         if on_web && !self.web_tasks_confirmed(&[&brief.task], turn).await {
             kept::keep(Some(name), sub_agent);
             return CallEnd::refused(WEB_RELAY_DECLINED);

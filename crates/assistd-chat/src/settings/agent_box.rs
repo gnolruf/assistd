@@ -14,8 +14,10 @@ use super::render::{NO_POINTER, SCROLL_MARGIN, pointed_line, titled_box};
 
 pub(super) const AGENTS_HINT: &str = "↑/↓ move · Esc done";
 
-/// Columns an agent's name is padded to in the list.
+/// Columns an agent's display name is cut and padded to in the list.
 const NAME_WIDTH: usize = 24;
+/// Columns an agent's identifier is padded to in the list.
+const IDENTIFIER_WIDTH: usize = 24;
 const TITLE: &str = "Sub-agents";
 
 /// The agents of `catalog`, then its refused files, in a box, with entry `selected`
@@ -31,13 +33,7 @@ pub(super) fn render_agent_list(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let width = usize::from(inner.width).saturating_sub(NO_POINTER.len());
-    let agents = catalog.agents.iter().map(|agent| agent_spans(agent, theme));
-    let refused = catalog
-        .refused
-        .iter()
-        .map(|refused| refused_spans(refused, width, theme));
-    let mut lines: Vec<Line<'static>> = agents
-        .chain(refused)
+    let mut lines: Vec<Line<'static>> = agent_rows(&catalog.agents, &catalog.refused, width, theme)
         .enumerate()
         .map(|(index, spans)| pointed_line(index == selected, theme, spans))
         .collect();
@@ -47,23 +43,41 @@ pub(super) fn render_agent_list(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// What the detail line says of entry `selected` of `catalog`: an agent's description, or
-/// why a file was refused.
-pub(super) fn agent_detail(catalog: &AgentCatalog, selected: usize) -> String {
-    let refused = selected.checked_sub(catalog.agents.len());
-    match (catalog.agents.get(selected), refused) {
-        (Some(agent), _) => format!("{} : {}", agent.name.as_str(), agent.description),
-        (None, Some(index)) => catalog
-            .refused
-            .get(index)
-            .map_or_default(ToString::to_string),
+/// One row per agent of `agents`, then per file of `refused` cut to `width` columns.
+pub(crate) fn agent_rows<'a>(
+    agents: &'a [AgentSpec],
+    refused: &'a [AgentFileError],
+    width: usize,
+    theme: &'a Theme,
+) -> impl Iterator<Item = Vec<Span<'static>>> + 'a {
+    let agents = agents.iter().map(|agent| agent_spans(agent, theme));
+    let refused = refused
+        .iter()
+        .map(move |refused| refused_spans(refused, width, theme));
+    agents.chain(refused)
+}
+
+/// What the detail line says of entry `selected` of `agents` then `refused`: an agent's
+/// description, or why a file was refused.
+pub(crate) fn agent_detail(
+    agents: &[AgentSpec],
+    refused: &[AgentFileError],
+    selected: usize,
+) -> String {
+    let refused_index = selected.checked_sub(agents.len());
+    match (agents.get(selected), refused_index) {
+        (Some(agent), _) => format!("{} : {}", agent.display_name, agent.description),
+        (None, Some(index)) => refused.get(index).map_or_default(ToString::to_string),
         (None, None) => String::new(),
     }
 }
 
-/// The agent's name, then where it comes from and what it may reach.
+/// The agent's display name, then its identifier, where it comes from and the permissions
+/// it holds.
 fn agent_spans(agent: &AgentSpec, theme: &Theme) -> Vec<Span<'static>> {
-    let name = format!("{:NAME_WIDTH$} ", agent.name.as_str());
+    let display_name = escape_controls_single_line(&agent.display_name);
+    let name = format!("{:NAME_WIDTH$} ", ellipsize(&display_name, NAME_WIDTH));
+    let identifier = agent.name.as_str();
     let origin = match agent.origin {
         AgentOrigin::BuiltIn => "built-in",
         AgentOrigin::File(_) => "file",
@@ -73,10 +87,17 @@ fn agent_spans(agent: &AgentSpec, theme: &Theme) -> Vec<Span<'static>> {
         reach.push_str(&format!(", mcp:{}", server.as_str()));
     }
     let reach = reach.trim_start_matches(", ");
-    let reach = if reach.is_empty() { "nothing" } else { reach };
+    let reach = if reach.is_empty() {
+        "no permissions"
+    } else {
+        reach
+    };
     vec![
         Span::raw(name),
-        Span::styled(format!("{origin:9} reaches {reach}"), theme.meta_style()),
+        Span::styled(
+            format!("{identifier:IDENTIFIER_WIDTH$} {origin:9} {reach}"),
+            theme.meta_style(),
+        ),
     ]
 }
 

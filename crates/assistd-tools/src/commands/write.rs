@@ -654,6 +654,7 @@ mod tests {
     use crate::command::run_rendered;
     use crate::commands::test_support::{RecordingGate, RecordingParking, router_in, test_sandbox};
     use crate::policy::{ConfirmRouter, GuardRoots, IpcConfirmationGate, SharedDirs};
+    use crate::presentation::{PresentSpec, ReadRoom};
     use crate::test_support::{AlwaysAllowGate, DenyAllGate, inert_sandbox};
 
     fn cfg_from<P: AsRef<Path>>(paths: &[P]) -> Arc<WritePolicyCfg> {
@@ -932,6 +933,7 @@ mod tests {
                     &crate::chain::parse_chain(&line).unwrap(),
                     registry,
                     &TurnContext::default(),
+                    ReadRoom::within(&PresentSpec::default()),
                 )
                 .await
             }

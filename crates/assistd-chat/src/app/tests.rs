@@ -397,7 +397,7 @@ async fn confirm_response(writer_rx: &mut mpsc::Receiver<Request>) -> (bool, boo
 #[tokio::test]
 async fn a_typed_message_denies_the_prompt_and_is_sent_only_from_its_own_row() {
     let (mut app, _rx, mut writer_rx) = app_with_prompt(Vec::new());
-    for ev in "y 1".chars().map(typed).chain([key(KeyCode::Enter)]) {
+    for ev in "3y 1".chars().map(typed).chain([key(KeyCode::Enter)]) {
         app.on_key(ev);
     }
     assert_eq!(
@@ -407,6 +407,7 @@ async fn a_typed_message_denies_the_prompt_and_is_sent_only_from_its_own_row() {
 
     let (mut app, _rx, mut writer_rx) = app_with_prompt(Vec::new());
     for ev in [
+        typed('3'),
         typed('o'),
         key(KeyCode::Up),
         key(KeyCode::Up),
@@ -421,35 +422,25 @@ async fn a_typed_message_denies_the_prompt_and_is_sent_only_from_its_own_row() {
 async fn prompt_answers_match_the_numbered_choices_on_screen() {
     let offering_cargo = || vec!["cargo".to_string()];
     for (always_allow, keys, expected) in [
-        (Vec::new(), vec![key(KeyCode::Enter)], (false, false)),
+        (Vec::new(), vec![key(KeyCode::Enter)], (true, false)),
+        (Vec::new(), vec![typed('1')], (true, false)),
+        (Vec::new(), vec![typed('2')], (false, false)),
         (
             Vec::new(),
-            vec![key(KeyCode::Up), typed('1')],
-            (true, false),
-        ),
-        (
-            Vec::new(),
-            vec![key(KeyCode::Up), typed('2')],
+            vec![key(KeyCode::Down), key(KeyCode::Enter)],
             (false, false),
         ),
         (
             Vec::new(),
-            vec![key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Enter)],
-            (true, false),
-        ),
-        (
-            offering_cargo(),
-            vec![key(KeyCode::Up), typed('2')],
-            (true, true),
-        ),
-        (
-            offering_cargo(),
-            vec![key(KeyCode::Up), typed('3')],
+            vec![typed('3'), key(KeyCode::Enter)],
             (false, false),
         ),
+        (offering_cargo(), vec![key(KeyCode::Enter)], (true, false)),
+        (offering_cargo(), vec![typed('2')], (true, true)),
+        (offering_cargo(), vec![typed('3')], (false, false)),
         (
             offering_cargo(),
-            vec![key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Enter)],
+            vec![key(KeyCode::Down), key(KeyCode::Enter)],
             (true, true),
         ),
         (offering_cargo(), vec![key(KeyCode::Esc)], (false, false)),
@@ -508,7 +499,7 @@ async fn keys_typed_as_a_prompt_opens_go_to_the_input_line_instead_of_answering(
 #[tokio::test]
 async fn prompt_swallows_typing_without_answering() {
     let (mut app, _rx, mut writer_rx) = app_with_prompt(vec!["cargo".into()]);
-    for c in ['1', 'y', 'a', 'x', '0', '4'] {
+    for c in ['y', 'a', 'x', '0', '5'] {
         app.on_key(typed(c));
     }
     app.on_key(key(KeyCode::Tab));
@@ -773,7 +764,7 @@ fn an_offline_daemon_limits_slash_commands_to_those_that_run_locally() {
         .iter()
         .map(|(cmd, _)| *cmd)
         .collect();
-    assert_eq!(offered, ["/exit", "/settings"]);
+    assert_eq!(offered, ["/agents", "/exit", "/settings"]);
 
     for c in "new".chars() {
         app.on_key(typed(c));

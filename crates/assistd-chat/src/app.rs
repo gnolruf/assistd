@@ -20,6 +20,7 @@ use ratatui_image::protocol::StatefulProtocol;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinSet};
 
+use super::agents::AgentsPanel;
 use super::choice_list::ChoiceList;
 use super::input::InputLine;
 use super::output::OutputPane;
@@ -41,7 +42,6 @@ mod tasks;
 mod wakeword;
 mod wire;
 
-pub(super) use agents::AgentPanel;
 pub(super) use connection::request_capabilities;
 pub(super) use modal::TypeAheadGuard;
 pub(super) use plan_mode::{ChatMode, PlanChoice, PlanReview};
@@ -223,7 +223,7 @@ pub(super) struct ConfirmationPrompt {
 }
 
 impl ConfirmationPrompt {
-    /// A prompt with the message row selected, so a stray Enter denies.
+    /// A prompt with "Yes" selected, so Enter runs the command once.
     pub(super) fn new(confirm_id: String, request: ConfirmationRequest) -> Self {
         Self::answered_to(confirm_id, request, AnswerTo::Reply)
     }
@@ -252,7 +252,7 @@ impl ConfirmationPrompt {
             request,
             confirm_id,
             answer_to,
-            choices: ChoiceList::new(choices, ConfirmChoice::Deny),
+            choices: ChoiceList::on_first_row(choices, ConfirmChoice::Deny),
             expanded: false,
             scroll: 0,
         }
@@ -277,7 +277,7 @@ pub(super) enum Panel {
     Resume(ResumePicker),
     WakeWord(WakeWordPanel),
     Settings(Box<SettingsPanel>),
-    Agents(AgentPanel),
+    Agents(Box<AgentsPanel>),
     Tasks(Box<TasksPanel>),
 }
 
@@ -676,9 +676,6 @@ impl App {
         {
             self.notice = None;
         }
-        if let Some(agent) = self.viewed_agent_mut() {
-            agent.transcript_mut().refresh_live_block();
-        }
         let live_secs = self.output.live_block_seconds();
         if live_secs != self.last_live_seconds {
             self.last_live_seconds = live_secs;
@@ -687,6 +684,19 @@ impl App {
             }
         }
         Ok(timed)
+    }
+
+    /// Whether a thinking block, compaction line or refining status on screen is animating.
+    pub(crate) fn glyph_live(&self) -> bool {
+        self.output.glyph_live()
+            || matches!(&self.panel, Some(Panel::Tasks(panel)) if panel.refining())
+    }
+
+    pub(crate) fn advance_live_glyphs(&mut self) {
+        self.output.advance_live_glyphs();
+        if let Some(Panel::Tasks(panel)) = self.panel.as_mut() {
+            panel.advance_refine_dots();
+        }
     }
 
     /// Whether anything on screen moves with the clock: a spinner, a timer, a notice
@@ -701,7 +711,6 @@ impl App {
     }
 
     fn reset_transcript(&mut self) {
-        self.close_agent_panel();
         self.output.clear();
         self.output.push_banner(self.model_name.clone());
         self.push_mcp_notices();

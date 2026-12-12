@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use assistd_config::{AgentCapabilities, AgentSpecLimits, MAX_TOOL_STEPS, McpServerName};
-use assistd_llm::{ReplyLimits, SlotAssignment};
+use assistd_config::{AgentCapabilities, MAX_TOOL_STEPS, McpServerName};
+use assistd_llm::SlotAssignment;
 use assistd_tools::{MCP_TOOL_NAME_PREFIX, ToolRegistry};
 
 /// Consecutive identical tool calls after which the model is treated as stuck.
@@ -19,8 +19,6 @@ pub struct AgentDefinition {
     /// Offered in place of `tools` while the turn plans.
     pub planning_tools: Option<Arc<ToolRegistry>>,
     pub limits: AgentLimits,
-    /// What each response of a child is held to in place of the server backend's limits.
-    pub reply: ReplyLimits,
     pub slot: SlotAssignment,
 }
 
@@ -34,7 +32,6 @@ impl AgentDefinition {
             tools,
             planning_tools: None,
             limits: AgentLimits::default(),
-            reply: ReplyLimits::default(),
             slot,
         }
     }
@@ -46,11 +43,11 @@ impl AgentDefinition {
 pub struct Permissions {
     /// Read files: this machine's for the main agent, the inputs it is handed for a
     /// sub-agent.
-    pub files: bool,
+    pub read: bool,
     /// Search the web and fetch pages.
-    pub web: bool,
+    pub web_access: bool,
     /// Query the document index, saved memories and past sessions, read-only.
-    pub index: bool,
+    pub index_search: bool,
     pub mcp: McpAccess,
 }
 
@@ -58,25 +55,25 @@ impl Permissions {
     /// Everything, as the main agent holds.
     pub fn all() -> Self {
         Self {
-            files: true,
-            web: true,
-            index: true,
+            read: true,
+            web_access: true,
+            index_search: true,
             mcp: McpAccess::All,
         }
     }
 
     /// Whether what the agent reaches can hold data from this machine.
     pub fn reaches_host_data(&self) -> bool {
-        self.files || self.index || self.mcp != McpAccess::default()
+        self.read || self.index_search || self.mcp != McpAccess::default()
     }
 }
 
 impl From<&AgentCapabilities> for Permissions {
     fn from(capabilities: &AgentCapabilities) -> Self {
         Self {
-            files: capabilities.files,
-            web: capabilities.web,
-            index: capabilities.index,
+            read: capabilities.read,
+            web_access: capabilities.web_access,
+            index_search: capabilities.index_search,
             mcp: McpAccess::Servers(capabilities.mcp_servers.clone()),
         }
     }
@@ -127,18 +124,6 @@ impl Default for AgentLimits {
         Self {
             tool_steps: MAX_TOOL_STEPS,
             duplicate_calls: DUPLICATE_CALL_LIMIT,
-        }
-    }
-}
-
-impl From<AgentSpecLimits> for AgentLimits {
-    /// The defaults, with the tool steps `limits` sets in their place.
-    fn from(limits: AgentSpecLimits) -> Self {
-        Self {
-            tool_steps: limits
-                .tool_steps
-                .map_or(Self::default().tool_steps, u32::from),
-            ..Self::default()
         }
     }
 }

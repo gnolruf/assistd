@@ -11,7 +11,7 @@ use assistd_ipc::{HostName, RelayStepPlan};
 use assistd_tools::{MountedInput, ToolError};
 
 use super::brief::{Brief, parse_inputs};
-use crate::agent::{Permissions, kept};
+use crate::agent::kept;
 
 /// Most steps one `relay` call may run.
 pub(crate) const MAX_PLAN_STEPS: usize = 16;
@@ -60,10 +60,9 @@ impl Call {
     /// alone reports what the web returned.
     pub(crate) fn brings_host_data(&self) -> bool {
         match self {
-            Self::Plan(plan) => plan.steps().any(|step| {
-                Permissions::from(&step.spec.capabilities).reaches_host_data()
-                    || step.brief.has_images()
-            }),
+            Self::Plan(plan) => plan
+                .steps()
+                .any(|step| step.reaches_host_data() || step.brief.has_images()),
             Self::Fork(_) => true,
             Self::Continue(follow_up) => {
                 follow_up.has_images() || kept::brings_host_data(&follow_up.name)
@@ -150,6 +149,13 @@ pub(super) struct Step {
 }
 
 impl Step {
+    /// Whether the sub-agent is shown anything of this machine's: inputs, the index, or
+    /// the tools of an MCP server.
+    fn reaches_host_data(&self) -> bool {
+        let capabilities = &self.spec.capabilities;
+        !self.inputs.is_empty() || capabilities.index_search || !capabilities.mcp_servers.is_empty()
+    }
+
     /// The step `args` describes as step `number` of its plan, counted from 1. Refuses an
     /// `agent` that is not one of `agents`, inputs for one that may read no files, inputs
     /// that are not absolute after `~` expansion, sites that are not host names or are
@@ -176,12 +182,12 @@ impl Step {
                 )
             })?;
         let capabilities = &spec.capabilities;
-        if !capabilities.files && !inputs.is_empty() {
+        if !capabilities.read && !inputs.is_empty() {
             return Err(format!(
                 "a \"{}\" relay gets no `inputs`: it is handed no files. Relay the files \
                  with {} instead.",
                 spec.name.as_str(),
-                quoted_names(agents, |capabilities| capabilities.files)
+                quoted_names(agents, |capabilities| capabilities.read)
             ));
         }
         let search_only = args
@@ -189,7 +195,7 @@ impl Step {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let step_sites = parse_sites(args)?;
-        if !capabilities.web && !step_sites.is_empty() {
+        if !capabilities.web_access && !step_sites.is_empty() {
             return Err(format!(
                 "a \"{}\" relay gets no `sites`: it has no network",
                 spec.name.as_str()

@@ -23,6 +23,16 @@ const SPILL_STEM: &str = "cmd";
 
 const STDERR_PREFIX: &str = "[stderr] ";
 
+/// Bytes of one result a read that pages itself keeps free of the text it
+/// shows, for a header, its note on stderr and the footer.
+const READ_RESERVED_BYTES: usize = 1024;
+
+/// Lines of one result a read that pages itself keeps free for the same three.
+const READ_RESERVED_LINES: usize = 3;
+
+/// Fewest lines a read that pages itself has for text.
+const MIN_READ_LINES: usize = 2;
+
 /// Limits and destinations for output rendering.
 #[derive(Debug, Clone)]
 pub struct PresentSpec {
@@ -51,6 +61,39 @@ impl Default for PresentSpec {
     fn default() -> Self {
         let overflow_dir = env::temp_dir().join("assistd").join("output");
         Self::from_config(&ToolsOutputConfig::default(), overflow_dir)
+    }
+}
+
+/// The text one result has room for from a command that pages its own reads.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadRoom {
+    pub bytes: usize,
+    pub lines: usize,
+}
+
+impl ReadRoom {
+    /// What is left of one result of `output` once the reserve for a header, a note
+    /// and the footer is set aside: never less than half its bytes, or two lines.
+    pub fn within(output: &PresentSpec) -> Self {
+        Self {
+            bytes: output
+                .max_bytes
+                .saturating_sub(READ_RESERVED_BYTES)
+                .max(output.max_bytes / 2),
+            lines: output
+                .max_lines
+                .saturating_sub(READ_RESERVED_LINES)
+                .max(MIN_READ_LINES),
+        }
+    }
+
+    /// All of `text` when it fits, else its leading whole lines that do.
+    pub(crate) fn head_of(self, text: &str) -> String {
+        if text.len() <= self.bytes && count_lines(text) <= self.lines {
+            text.to_owned()
+        } else {
+            truncate_to_whole_lines(text, self.lines, self.bytes)
+        }
     }
 }
 
@@ -121,7 +164,7 @@ impl OutputCap {
         let room = budget
             .saturating_sub(widest.cost())
             .saturating_sub(Budget::NEWLINE);
-        let head = truncate_lines_bytes(&text, room.lines, room.bytes);
+        let head = truncate_to_whole_lines(&text, room.lines, room.bytes);
         let truncation = Truncation::new(label, count_lines(&head), full, spill);
         StreamCut {
             head,
@@ -253,10 +296,7 @@ impl Truncation {
                 let path = path.display();
                 notice.push_str(&format!("Full {label}: {path}\n"));
                 if shown > 0 {
-                    notice.push_str(&format!(
-                        "Next page: cat {path} | head -n {} | tail -n {shown}\n",
-                        2 * shown
-                    ));
+                    notice.push_str(&format!("Next page: cat --from {} {path}\n", shown + 1));
                 }
                 notice.push_str(&format!("Search it: cat {path} | grep PATTERN\n"));
             }
@@ -433,6 +473,16 @@ pub(crate) fn truncate_lines_bytes(s: &str, max_lines: usize, max_bytes: usize) 
     s[..cut].to_string()
 }
 
+/// The head of `s`, which is past one of the caps, ending on a line boundary
+/// unless its first line alone is past `max_bytes`.
+fn truncate_to_whole_lines(s: &str, max_lines: usize, max_bytes: usize) -> String {
+    let mut head = truncate_lines_bytes(s, max_lines, max_bytes);
+    if let Some(newline) = head.rfind('\n') {
+        head.truncate(newline + 1);
+    }
+    head
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
@@ -546,7 +596,7 @@ mod tests {
                  [OUTPUT TRUNCATED] Lines 195-5000 were left out. Do not treat the lines above as \
                  the whole output.\n\
                  Full output: {p}\n\
-                 Next page: cat {p} | head -n 388 | tail -n 194\n\
+                 Next page: cat --from 195 {p}\n\
                  Search it: cat {p} | grep PATTERN\n\
                  [exit:0 | 9ms]",
             )
@@ -632,6 +682,8 @@ mod tests {
         );
         assert!(r.output.contains("\nerr 1\n"));
         assert!(r.output.ends_with("[exit:1 | 5ms]"));
+        assert!(r.stdout_raw.ends_with('\n'), "{:?}", r.stdout_raw);
+        assert!(r.stderr_raw.ends_with('\n'), "{:?}", r.stderr_raw);
         assert_eq!(std::fs::read(r.overflow_file.unwrap()).unwrap(), stdout);
         assert_eq!(
             std::fs::read(r.stderr_overflow_file.unwrap()).unwrap(),
@@ -665,7 +717,7 @@ mod tests {
                  [STDERR TRUNCATED] Lines 194-5000 were left out. Do not treat the lines above as \
                  the whole stderr.\n\
                  Full stderr: {p}\n\
-                 Next page: cat {p} | head -n 386 | tail -n 193\n\
+                 Next page: cat --from 194 {p}\n\
                  Search it: cat {p} | grep PATTERN\n\
                  [exit:1 | 3ms]",
             )

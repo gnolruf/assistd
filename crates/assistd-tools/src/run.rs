@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::TurnContext;
 use crate::chain::{ParseError, Redirection, execute, parse_chain};
 use crate::command::{CommandOutput, CommandRegistry, Hint, error_line};
-use crate::presentation::{OutputCap, PresentResult, PresentSpec, present};
+use crate::presentation::{OutputCap, PresentResult, PresentSpec, ReadRoom, present};
 use crate::{RawStreams, Tool, ToolError, ToolOutput};
 
 /// The LLM-facing `run` tool, dispatching a command line through the chain
@@ -75,9 +75,14 @@ fn build_description(
          heads and each cut stream saved in full. A cut stream opens with \
          an `[OUTPUT TRUNCATED]` or `[STDERR TRUNCATED]` banner and ends \
          with a notice giving a `Full output:` or `Full stderr:` path under \
-         `{dir}/cmd-N.txt` and a `Next page:` command; when reading a file, \
-         page through it before drawing conclusions about its contents. \
-         No such file exists for a result under those limits.\n\nCommands \
+         `{dir}/cmd-N.txt` and a `Next page:` command; no such file exists \
+         for a result under those limits. `cat FILE` on a file past those \
+         limits prints one page of it instead, with a `[note]` on stderr \
+         naming the lines shown and how many the file has, and giving the \
+         `cat --from N FILE` command that prints what follows. Run that \
+         command, and the one each later note gives, until a note says the \
+         file has ended, before drawing conclusions about the file's \
+         contents.\n\nCommands \
          (first word of `command`):\n",
         max_lines = spec.max_lines,
         max_size = human_size(spec.max_bytes as u64),
@@ -170,7 +175,10 @@ impl Tool for RunTool {
 
         let start = Instant::now();
         let mut out = match parse_chain(command) {
-            Ok(chain) => execute(&chain, &self.registry, turn).await,
+            Ok(chain) => {
+                let room = ReadRoom::within(self.output_cap.spec());
+                execute(&chain, &self.registry, turn, room).await
+            }
             Err(e) => CommandOutput::failed(2, parse_error_line(&e).into_bytes()),
         };
         let accesses = std::mem::take(&mut out.accesses);
@@ -484,34 +492,53 @@ mod tests {
         assert!(result.get("overflow_file").is_none());
     }
 
-    /// The next-page hint in the truncation notice must run as printed and
-    /// return the lines right after the ones shown.
+    /// The command a cut result or a paged read gives as its continuation.
+    fn continuation(output: &str) -> Option<&str> {
+        output.lines().find_map(|line| {
+            line.strip_prefix("Next page: ").or_else(|| {
+                let (_, command) = line.split_once("Use: ")?;
+                command.strip_suffix(" for what follows")
+            })
+        })
+    }
+
+    /// Following each continuation as printed must read every line of a long
+    /// output once and end by saying so, while a pipe still gets all of it.
     #[test]
-    fn run_overflow_next_page_hint_runs_as_printed() {
-        let Some(sandbox) = probed_sandbox(SharedDirs::default()) else {
-            return;
-        };
+    fn run_overflow_continuations_read_every_line_once() {
         let mut reg = CommandRegistry::new();
-        reg.register(Lines(5000));
-        register_test_readers(&mut reg, &sandbox);
+        reg.register(Lines(1000));
+        reg.register(ByteCount);
+        register_test_readers(&mut reg, &test_sandbox());
         let dir = fresh_dir();
         let tool = tool_with(dir.path(), Arc::new(reg));
+        let expected: String = (1..=1000).map(|i| format!("line {i}\n")).collect();
 
-        let first = invoke(&tool, "lines");
-        let shown = first["stdout"].as_str().unwrap().lines().count();
-        let hint = first["output"]
-            .as_str()
-            .unwrap()
-            .lines()
-            .find_map(|l| l.strip_prefix("Next page: "))
-            .expect("next-page hint in notice");
+        let mut read = String::new();
+        let mut pages = 0;
+        let mut command = "lines".to_owned();
+        let last = loop {
+            let page = invoke(&tool, &command);
+            assert_eq!(page["exit_code"], 0, "{page}");
+            read.push_str(page["stdout"].as_str().unwrap());
+            pages += 1;
+            match continuation(page["output"].as_str().unwrap()) {
+                Some(next) => command = next.to_owned(),
+                None => break page,
+            }
+        };
 
-        let followup = invoke(&tool, hint);
-        assert_eq!(followup["exit_code"], 0, "{followup}");
-        let expected: String = (shown + 1..=2 * shown)
-            .map(|i| format!("line {i}\n"))
-            .collect();
-        assert_eq!(followup["stdout"], expected);
+        assert_eq!(read, expected);
+        assert!(pages > 2, "{pages}");
+        let last = last["output"].as_str().unwrap();
+        assert!(
+            last.contains("of 1000. That is the end of the file"),
+            "{last}"
+        );
+
+        let spill = dir.path().join("cmd-1.txt");
+        let piped = invoke(&tool, &format!("cat {} | bytecount", spill.display()));
+        assert_eq!(piped["stdout"], format!("{}\n", expected.len()));
     }
 
     /// `/dev/stdin` is the daemon's own terminal; reading it would block the

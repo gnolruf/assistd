@@ -27,7 +27,7 @@ use crate::timeouts::TimeoutsConfig;
 use crate::tools::{ToolsConfig, ToolsOutputConfig};
 use crate::voice::VoiceConfig;
 
-const CONFIG_DIR_MODE: u32 = 0o700;
+pub(crate) const CONFIG_DIR_MODE: u32 = 0o700;
 const CONFIG_FILE_MODE: u32 = 0o600;
 const GROUP_OR_WORLD_READABLE: u32 = 0o044;
 const SAMPLE_CONFIG: &str = include_str!("../../../config/config.sample.toml");

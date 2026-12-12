@@ -31,8 +31,8 @@ const LABEL_GAP: usize = 2;
 const RULE: &str = "─";
 /// Label of the row that opens the sub-agents.
 const AGENTS_LABEL: &str = "agents";
-const CHECKED: &str = "[✓]";
-const UNCHECKED: &str = "[ ]";
+pub(super) const CHECKED: &str = "[✓]";
+pub(super) const UNCHECKED: &str = "[ ]";
 /// Field labels of a search engine entry, padded to one width.
 const ENGINE_LABEL: &str = "engine        ";
 const KEY_FILE_LABEL: &str = "API key file  ";
@@ -291,7 +291,8 @@ fn heading_line(
     Line::styled(text, style)
 }
 
-pub(super) fn pointed_line(
+/// `spans` behind the pointer when `selected`, else indented to line up with it.
+pub(crate) fn pointed_line(
     selected: bool,
     theme: &Theme,
     mut spans: Vec<Span<'static>>,
@@ -375,7 +376,10 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, panel: &SettingsPanel, theme
 /// files are read from when their row is selected.
 fn render_agents_detail(frame: &mut Frame<'_>, area: Rect, panel: &SettingsPanel, theme: &Theme) {
     let detail = match panel.mode() {
-        PanelMode::Agents(selected) => agent_detail(panel.agents(), selected.index()),
+        PanelMode::Agents(selected) => {
+            let catalog = panel.agents();
+            agent_detail(&catalog.agents, &catalog.refused, selected.index())
+        }
         _ if panel.agents_selected() => format!(
             "{} : one <name>.toml file per sub-agent, read when the daemon starts",
             panel.agents_dir().display()
@@ -392,7 +396,13 @@ fn render_agents_detail(frame: &mut Frame<'_>, area: Rect, panel: &SettingsPanel
     );
 }
 
-fn render_feedback(frame: &mut Frame<'_>, area: Rect, feedback: Option<&Feedback>, theme: &Theme) {
+/// The outcome of the last action on one row: a note, or an error with its controls escaped.
+pub(crate) fn render_feedback(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    feedback: Option<&Feedback>,
+    theme: &Theme,
+) {
     let span = match feedback {
         Some(Feedback::Note(text)) => Span::styled(text.clone(), theme.success_style()),
         Some(Feedback::Error(text)) => Span::styled(
@@ -584,7 +594,7 @@ fn render_server_box(frame: &mut Frame<'_>, area: Rect, panel: &SettingsPanel, t
         return;
     };
     let servers = panel.list_entries(setting.key);
-    render_server_list(frame, area, list, servers, setting.label(), theme);
+    render_server_list(frame, area, list, servers, None, setting.label(), theme);
 }
 
 /// The keys the list box takes in `state`.
@@ -782,7 +792,7 @@ fn list_box_line(
 }
 
 /// The entry awaiting deletion, asking y or n.
-pub(super) fn confirm_delete_line(
+pub(crate) fn confirm_delete_line(
     entry: &toml::Value,
     width: usize,
     theme: &Theme,

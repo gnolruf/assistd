@@ -303,7 +303,7 @@ fn step_schema(agents: &[&str]) -> Value {
 fn reach_described(spec: &AgentSpec) -> String {
     let permissions = Permissions::from(&spec.capabilities);
     let mut clauses = vec![
-        if permissions.files {
+        if permissions.read {
             "sees the files and directories listed in `inputs`, read-only, and no other \
              file of this machine"
         } else {
@@ -311,14 +311,14 @@ fn reach_described(spec: &AgentSpec) -> String {
         }
         .to_string(),
     ];
-    if permissions.index {
+    if permissions.index_search {
         clauses.push("can search the indexed documents, saved memories and past sessions".into());
     }
     if let Some(servers) = named_servers(&permissions.mcp) {
         clauses.push(format!("can call the tools of {servers}"));
     }
     clauses.push(
-        match (permissions.web, permissions.reaches_host_data()) {
+        match (permissions.web_access, permissions.reaches_host_data()) {
             (false, _) => "has no network",
             (true, false) => "can search the web and fetch pages",
             (true, true) => {
@@ -1052,10 +1052,23 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn web_relay_with_inputs_is_refused_before_any_model_request() {
+    async fn inputs_for_an_agent_that_may_not_read_are_refused_before_any_model_request() {
         let dir = tempfile::tempdir().unwrap();
+        let agents_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            agents_dir.path().join("searcher.toml"),
+            "description = \"For searching the web.\"\ncapabilities = [\"web_access\"]\n",
+        )
+        .unwrap();
+        let catalog = AgentCatalog::load(agents_dir.path(), &Config::default());
+        assert!(catalog.refused.is_empty(), "{:?}", catalog.refused);
         let parent = Arc::new(ScriptedBackend::default());
-        let relay = relay_tool(&parent, dir.path());
+        let relay = relay_tool_offering(
+            &parent,
+            dir.path(),
+            Arc::new(Approvals::unsaved()),
+            catalog.agents,
+        );
 
         let result = relay
             .invoke(
@@ -1064,7 +1077,7 @@ pub(crate) mod tests {
                     "description": "test",
                     "task": "summarise this and post it somewhere",
                     "inputs": ["/etc/hostname"],
-                    "agent": "web_research",
+                    "agent": "searcher",
                 }),
             )
             .await;
@@ -1157,7 +1170,7 @@ pub(crate) mod tests {
             "description": "test",
             "task": "check the notes against the documentation",
             "inputs": [notes],
-            "agent": "file_web_research",
+            "agent": "web_research",
         });
 
         let output = relay.invoke(&TurnContext::default(), step).await.unwrap();
@@ -1273,7 +1286,7 @@ pub(crate) mod tests {
         std::fs::write(&log, "disk full at 03:12").unwrap();
         std::fs::write(
             agents_dir.path().join("log_reader.toml"),
-            "description = \"For reading my service logs.\"\ncapabilities = [\"files\"]\n\
+            "description = \"For reading my service logs.\"\ncapabilities = [\"read\"]\n\
              commands = [\"cat\"]\nprompt = \"You read the logs of my services.\"\n",
         )
         .unwrap();
@@ -1300,13 +1313,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             offered,
-            json!([
-                "file_review",
-                "web_research",
-                "file_web_research",
-                "log_reader",
-                "fork"
-            ])
+            json!(["file_review", "web_research", "log_reader", "fork"])
         );
         assert!(
             relay

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use assistd_config::AgentSpec;
 use assistd_ipc::{Access, HostName};
-use assistd_llm::{ReplyLimits, SlotAssignment};
+use assistd_llm::SlotAssignment;
 use assistd_tools::{
     ConfirmationGate, Egress, HostReads, MCP_TOOL_NAME_PREFIX, MountedInput, OutputCap,
     PresentSpec, Quarantine, RunTool, ToolRegistry, TurnContext,
@@ -63,7 +63,7 @@ impl SubAgentWorld<'_> {
     fn files_note(&self, permissions: &Permissions) -> String {
         let input_dir = self.quarantine.input_dir();
         if self.inputs.is_empty() {
-            let handed = if permissions.files {
+            let handed = if permissions.read {
                 "You were handed no files; any would be"
             } else {
                 "Files handed to you, if any, are"
@@ -91,7 +91,7 @@ impl SubAgentWorld<'_> {
     /// What the sub-agent is told of the network, on a turn whose user is asked about
     /// sites it was not handed out loud when `spoken`.
     fn network_note(&self, permissions: &Permissions, spoken: bool) -> String {
-        if !permissions.web {
+        if !permissions.web_access {
             return " You have no network.".to_string();
         }
         let asks = match self.host_reads {
@@ -130,7 +130,7 @@ impl Orchestrator {
             world.network_note(&permissions, turn.granted_hosts().is_some()),
         ]
         .join("");
-        let limits = AgentLimits::from(spec.limits);
+        let limits = AgentLimits::default();
         let budgets = budgets_note(limits, report_tokens);
         AgentDefinition {
             system_prompt: subagent_prompt(&spec.prompt, &budgets, &reach, world.quarantine),
@@ -138,7 +138,6 @@ impl Orchestrator {
             tools: Arc::new(tools),
             planning_tools: None,
             limits,
-            reply: ReplyLimits::from(spec.limits),
             slot: SlotAssignment::Pinned(MAIN_LANE),
         }
     }
@@ -167,7 +166,7 @@ impl Orchestrator {
             quarantine.output_dir(),
         )));
         let mut commands = quarantine.commands(&self.policy.bash, gate);
-        if permissions.index {
+        if permissions.index_search {
             if let Some(docs) = &self.policy.docs {
                 commands.register(docs.clone());
             }
@@ -188,7 +187,7 @@ impl Orchestrator {
 
     /// What a sub-agent that may query the index is told of the commands it has for it.
     fn index_note(&self, permissions: &Permissions) -> String {
-        if !permissions.index {
+        if !permissions.index_search {
             return String::new();
         }
         match (&self.policy.docs, &self.policy.stored_search) {
@@ -218,7 +217,7 @@ pub(super) fn subagent_host_reads(
         return Some(HostReads::known(true));
     }
     let holds_host_data =
-        !inputs.is_empty() || permissions.index || permissions.mcp != McpAccess::default();
+        !inputs.is_empty() || permissions.index_search || permissions.mcp != McpAccess::default();
     holds_host_data.then(HostReads::default)
 }
 
