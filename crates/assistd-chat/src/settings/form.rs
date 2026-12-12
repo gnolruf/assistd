@@ -184,7 +184,6 @@ impl<F: FormFields> Form<F> {
         self.focus = cycled(&self.fields.fields(), self.focus, forward);
     }
 
-    /// Enter keeps the box's text as the focused field's and Esc drops it.
     fn on_prose_key(&mut self, ev: KeyEvent) {
         let Some(editor) = &mut self.open_prose else {
             return;

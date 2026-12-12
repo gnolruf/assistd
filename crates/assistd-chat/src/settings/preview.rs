@@ -207,7 +207,6 @@ fn popup_entry(command: &str, hint: &str, style: Style, hint_style: Style) -> Li
     ])
 }
 
-/// A sub-agent's line, its marker in `color`.
 fn sub_agent_row(color: Color, text: &str) -> Line<'static> {
     let marker = Style::default().fg(color).add_modifier(Modifier::BOLD);
     Line::from(vec![

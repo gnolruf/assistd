@@ -287,6 +287,7 @@ pub trait Command: fmt::Debug + Send + Sync + 'static {
     /// Execute the command. `Err` is a failure with nothing else to report;
     /// one that still has output sets the exit code of an `Ok`.
     async fn run(&self, input: CommandInput) -> Result<CommandOutput, CommandError>;
+
     /// Execute the command as the stage whose stdout the model reads rather than another
     /// stage. A command that reads a file may print `room` of it and, on stderr, the
     /// command that continues; any other runs as [`Command::run`] does.

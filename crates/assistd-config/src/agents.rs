@@ -460,7 +460,6 @@ fn file_text(
     Ok(text)
 }
 
-/// Writes `text` to `path` in `dir`, creating `dir`, then removes `renamed_from`.
 fn write_agent_file(
     dir: &Path,
     path: &Path,

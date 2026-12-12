@@ -526,15 +526,13 @@ the plan, each step with the `after` it was parsed to, `RelayStepStarted`
 naming the sub-agent a step was handed to, and `RelayStepEnded` with the
 answer file or the failure and how long the step ran. The TUI reduces a
 sub-agent's events with the code that reduces a turn's and draws the `relay`
-tool block from them: one line per sub-agent behind a marker, `>` or, for a
-step that waits on another or is waited on, its number in the plan, with the
-steps it is handed (`after 1, 2`, or `after none`) unless that is just the
-step before it. The marker takes the color of how the step stands. A running
-sub-agent shows its four latest turns beneath its line, each tool call or
-message on one row, and a finished one how it ended (`Done (5 tool uses ·
-14.0k tokens · 1m 2s)`, or why it failed); expanded, the block lists every
-turn and the file each report was saved to. The report's text is never drawn.
-The backend is dropped when the run ends, so none of it reaches the main history. Each run
+tool block from them: one line per sub-agent, numbered when its step waits on
+another or is waited on, with the steps it is handed (`after 1, 2`, or
+`after none`) unless that is just the step before it. A running sub-agent
+shows its latest turns beneath its line and a finished one how it ended;
+expanded, the block lists every turn and the file each report was saved to.
+The report's text is never drawn. The backend is dropped when the run ends,
+so none of it reaches the main history. Each run
 is stored with the relay's tool result: a row in `agent_runs`, which keeps its
 `after`, and its history as messages of its own, drafted from its events by
 the code that drafts a turn's and written in the tool result's transaction.
@@ -1200,8 +1198,8 @@ asks before a plan with a web step starts, showing those steps' tasks: either
 could carry what was read. `Tool::reads_host` decides what counts: every tool
 and `run` command does except `web`, a `cat` of nothing but the saved files of
 relays that held none of this machine's data, a `relay` whose steps are shown
-none of it (no inputs, index or MCP server), `remember`, and the plan-mode tools. The record (`HostReads`) travels in the
-`TurnContext`. The
+none of it (no inputs, index or MCP server), `remember`, and the plan-mode
+tools. The record (`HostReads`) travels in the `TurnContext`. The
 user's turns keep one between them. Each tool result is saved with whether its
 call read this machine (`messages.tool_read_host`), decided by the tools the
 call ran on, and when another branch becomes active the record is read back

@@ -6,7 +6,6 @@ use assistd_config::{AgentCapabilities, AgentCommand, AgentFile, AgentName, Agen
 use crate::settings::{FieldValue, Form, FormFields};
 use crate::text_editor::{EditorShape, TextEditor};
 
-/// The form over one agent's fields.
 pub(crate) type AgentForm = Form<AgentFields>;
 
 /// An agent as the form leaves it: its identifier and the keys of its file.

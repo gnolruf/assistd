@@ -42,8 +42,7 @@ impl RelayRun {
         let steps = (1..)
             .zip(plan)
             .map(|(step, planned)| {
-                let linked = !planned.after.is_empty()
-                    || u32::try_from(step).is_ok_and(|step| waited_on.contains(&step));
+                let linked = !planned.after.is_empty() || waited_on.contains(&step);
                 RelayStepTrace::pending(planned, step, linked)
             })
             .collect();
@@ -95,7 +94,7 @@ struct RelayStepTrace {
     description: String,
     agent: String,
     /// Position in the plan, counted from 1.
-    step: usize,
+    step: u32,
     /// The positions of the steps whose reports it is handed.
     after: Vec<u32>,
     /// It waits on another step or another waits on it, so it is marked with its position.
@@ -108,7 +107,7 @@ struct RelayStepTrace {
 }
 
 impl RelayStepTrace {
-    fn pending(planned: RelayStepPlan, step: usize, linked: bool) -> Self {
+    fn pending(planned: RelayStepPlan, step: u32, linked: bool) -> Self {
         Self {
             description: planned.description,
             agent: planned.agent,
@@ -166,7 +165,6 @@ impl RelayStepTrace {
         }
     }
 
-    /// The marker's style: dim until the step starts, then the color of how it stands.
     fn marker_style(&self, theme: &Theme) -> Style {
         let color = match &self.state {
             StepState::Pending => return theme.meta_style().add_modifier(Modifier::DIM),
@@ -186,9 +184,7 @@ impl RelayStepTrace {
     /// ` · after 1, 2`, or ` · after none` for a later step handed nothing; empty for a step
     /// handed just the step before it, as a chain's are, and for one marked as unordered.
     fn handed(&self) -> String {
-        let before = (1..self.step)
-            .next_back()
-            .and_then(|before| u32::try_from(before).ok());
+        let before = self.step.checked_sub(1).filter(|before| *before > 0);
         if !self.linked || self.after.iter().copied().eq(before) {
             return String::new();
         }
@@ -389,7 +385,6 @@ fn step_spans(
     ]
 }
 
-/// `row` indented by `indent` columns, in `cols` columns of text.
 fn push_detail_row(out: &mut Vec<Line<'static>>, row: &DetailRow, indent: usize, cols: usize) {
     let texts: Vec<String> = if row.wraps {
         textwrap::wrap(&row.text, cols)

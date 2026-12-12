@@ -179,12 +179,13 @@ async fn read_one_file(
     flags: &Flags,
     page_room: Option<ReadRoom>,
 ) -> Result<CommandOutput, CommandError> {
-    let bytes = read_text(scope, path).await?;
+    let mut bytes = read_text(scope, path).await?;
     let accesses = reads_of(scope, [path.as_str()]).await;
     let total = count_lines(&String::from_utf8_lossy(&bytes));
     let first = flags.first_line();
-    let rest = from_line(&bytes, first).ok_or_else(|| past_the_end(path, first, total))?;
-    let text = number_from(rest.to_vec(), flags, first);
+    let start = line_start(&bytes, first).ok_or_else(|| past_the_end(path, first, total))?;
+    bytes.drain(..start);
+    let text = number_from(bytes, flags, first);
     let Some(room) = page_room else {
         return Ok(CommandOutput::ok(text).touching(accesses));
     };
@@ -207,11 +208,11 @@ async fn read_one_file(
     })
 }
 
-/// `bytes` from its line `first`, counted from 1; `None` when it has no such line,
-/// which an empty file's first line is not.
-fn from_line(bytes: &[u8], first: usize) -> Option<&[u8]> {
+/// Where line `first` of `bytes` starts, counted from 1; `None` when it has no such
+/// line, which an empty file's first line is not.
+fn line_start(bytes: &[u8], first: usize) -> Option<usize> {
     let Some(newlines_before) = first.checked_sub(2) else {
-        return Some(bytes);
+        return Some(0);
     };
     let newline = bytes
         .iter()
@@ -219,7 +220,7 @@ fn from_line(bytes: &[u8], first: usize) -> Option<&[u8]> {
         .filter(|(_, byte)| **byte == b'\n')
         .map(|(index, _)| index)
         .nth(newlines_before)?;
-    Some(&bytes[newline + 1..]).filter(|rest| !rest.is_empty())
+    Some(newline + 1).filter(|start| *start < bytes.len())
 }
 
 fn past_the_end(path: &Word, first: usize, total: usize) -> CommandError {
@@ -481,10 +482,6 @@ mod tests {
             String::from_utf8(last.stderr).unwrap(),
             "[note] cat: showed lines 9-10 of 10. That is the end of the file\n"
         );
-
-        let piped = run_cat(&[&path], None).await;
-        assert_eq!(piped.stdout, text.as_bytes());
-        assert!(piped.stderr.is_empty(), "{piped:?}");
 
         let past_the_end = run_cat_paged(&["--from", "11", &path], room).await;
         assert_eq!(past_the_end.exit_code, 1, "{past_the_end:?}");

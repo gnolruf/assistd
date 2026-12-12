@@ -111,7 +111,6 @@ pub(super) fn agents_panel_hint(panel: &AgentsPanel) -> &'static str {
     }
 }
 
-/// The keys the form takes on its focused field, or its open box in its state.
 fn field_hint(form: &AgentForm) -> &'static str {
     if form.open_list().is_some() || form.open_prose().is_some() {
         return form_hint(form);

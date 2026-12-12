@@ -23,14 +23,12 @@ mod form;
 pub(crate) use form::{AgentDraft, AgentField, AgentForm};
 
 const RESTART_NOTE: &str = "restart the daemon (systemctl --user restart assistd) to apply";
-/// The config key of the MCP server tables.
 const SERVERS_KEY: &str = "mcp.servers";
 
 /// What a row of the list holds.
 pub(crate) enum AgentRow<'a> {
     Agent(&'a AgentSpec),
     Refused(&'a AgentFileError),
-    /// The row that adds an agent.
     Add,
 }
 
@@ -239,8 +237,6 @@ impl AgentsPanel {
         self.feedback = None;
     }
 
-    /// Opens the form on the selected agent file or a blank one; a built-in agent and a
-    /// refused file only say why they stay as they are.
     fn open_selected(&mut self) {
         let fields = match self.selected_row() {
             AgentRow::Add => AgentFields::blank(),
@@ -262,7 +258,6 @@ impl AgentsPanel {
         self.feedback = None;
     }
 
-    /// Stores what the open form holds; one that cannot be stored stays open with the reason.
     fn save_form(&mut self) {
         let AgentsState::Form(form) = &self.state else {
             return;
@@ -273,7 +268,6 @@ impl AgentsPanel {
         }
     }
 
-    /// Returns to the list, asking first when the form holds unsaved changes.
     fn leave_form(&mut self) {
         if let AgentsState::Form(form) = mem::replace(&mut self.state, AgentsState::Browse)
             && form.fields().is_modified()
@@ -283,7 +277,6 @@ impl AgentsPanel {
         self.feedback = None;
     }
 
-    /// Enter saves then returns to the list, `d` returns without saving, Esc keeps editing.
     fn on_unsaved_key(&mut self, ev: KeyEvent) {
         match ev.code {
             KeyCode::Enter => {
@@ -310,8 +303,6 @@ impl AgentsPanel {
         self.feedback = None;
     }
 
-    /// Space allows the selected server or stops allowing it; every other key is the
-    /// server list's, whose changes are saved to the config at once.
     fn on_servers_key(&mut self, ev: KeyEvent) {
         let servers = self.servers().to_vec();
         let AgentsState::Servers { form, list } = &mut self.state else {
@@ -385,8 +376,6 @@ impl AgentsPanel {
         }
     }
 
-    /// Writes `draft` over the selected agent's file, or as a new one, and lists it; a
-    /// draft the daemon would refuse stays in the form with the reason.
     fn store(&mut self, draft: &AgentDraft) {
         let replacing = self.selected_row().file().map(Path::to_path_buf);
         let stored = AgentCatalog::store(
@@ -427,7 +416,6 @@ impl AgentsPanel {
         });
     }
 
-    /// Reads the agent files again and returns to the list.
     fn reload(&mut self) {
         self.catalog = AgentCatalog::load(&self.dir, self.document.config());
         self.state = AgentsState::Browse;
