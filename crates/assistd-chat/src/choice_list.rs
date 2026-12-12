@@ -23,13 +23,22 @@ pub(crate) struct ChoiceList<C> {
 }
 
 impl<C: Copy> ChoiceList<C> {
+    /// `choices`, which must not be empty, with the first row selected, so Enter answers
+    /// with it and every row's number is live.
+    pub(crate) fn on_first_row(choices: Vec<C>, dismissal: C) -> Self {
+        Self::starting_at(0, choices, dismissal)
+    }
+
     /// `choices`, which must not be empty, with the last row selected so a stray Enter
     /// answers with it.
-    pub(crate) fn new(choices: Vec<C>, dismissal: C) -> Self {
-        let selected = Selection::at(choices.len().saturating_sub(1));
+    pub(crate) fn on_text_row(choices: Vec<C>, dismissal: C) -> Self {
+        Self::starting_at(choices.len().saturating_sub(1), choices, dismissal)
+    }
+
+    fn starting_at(row: usize, choices: Vec<C>, dismissal: C) -> Self {
         Self {
             choices,
-            selected,
+            selected: Selection::at(row),
             typed: String::new(),
             dismissal,
         }

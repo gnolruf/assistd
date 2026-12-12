@@ -223,7 +223,7 @@ pub(super) struct ConfirmationPrompt {
 }
 
 impl ConfirmationPrompt {
-    /// A prompt with the message row selected, so a stray Enter denies.
+    /// A prompt with "Yes" selected, so Enter runs the command once.
     pub(super) fn new(confirm_id: String, request: ConfirmationRequest) -> Self {
         Self::answered_to(confirm_id, request, AnswerTo::Reply)
     }
@@ -252,7 +252,7 @@ impl ConfirmationPrompt {
             request,
             confirm_id,
             answer_to,
-            choices: ChoiceList::new(choices, ConfirmChoice::Deny),
+            choices: ChoiceList::on_first_row(choices, ConfirmChoice::Deny),
             expanded: false,
             scroll: 0,
         }

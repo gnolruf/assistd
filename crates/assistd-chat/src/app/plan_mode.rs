@@ -47,7 +47,7 @@ impl PlanReview {
             .collect();
         Self {
             review_id,
-            choices: ChoiceList::new(choices, PlanChoice::KeepPlanning),
+            choices: ChoiceList::on_text_row(choices, PlanChoice::KeepPlanning),
         }
     }
 
