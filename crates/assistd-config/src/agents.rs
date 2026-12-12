@@ -28,6 +28,8 @@ pub const FORK_AGENT_NAME: &str = "fork";
 pub const MAX_AGENT_FILE_BYTES: u64 = 64 * 1024;
 
 const AGENTS_DIR: &str = "agents";
+/// Put before an identifier that would otherwise start with a digit.
+const LEADING_DIGIT_PREFIX: &str = "agent_";
 const AGENT_FILE_EXTENSION: &str = "toml";
 
 /// What a relay's `agent` names: a lowercase ASCII letter, then lowercase letters, digits
@@ -38,6 +40,23 @@ pub struct AgentName(String);
 impl AgentName {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The identifier of an agent shown as `display_name`: its ASCII letters and digits in
+    /// lowercase, each run of anything else as one `_`, cut to [`MAX_AGENT_NAME_BYTES`].
+    /// `None` when `display_name` holds no ASCII letter or digit.
+    pub fn from_display_name(display_name: &str) -> Option<Self> {
+        let words: Vec<String> = display_name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let mut identifier = words.join("_");
+        if identifier.starts_with(|c: char| c.is_ascii_digit()) {
+            identifier.insert_str(0, LEADING_DIGIT_PREFIX);
+        }
+        identifier.truncate(MAX_AGENT_NAME_BYTES);
+        Self::parse(identifier.trim_end_matches('_'))
     }
 
     fn parse(name: &str) -> Option<Self> {
@@ -53,6 +72,8 @@ impl AgentName {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSpec {
     pub name: AgentName,
+    /// What lists show it as; its name when its file gives none.
+    pub display_name: String,
     pub origin: AgentOrigin,
     /// When to pick it, as the calling model is told.
     pub description: String,
@@ -73,6 +94,7 @@ impl AgentSpec {
         vec![
             Self::built_in(
                 "file_review",
+                "File Review",
                 "For documents, logs and code too large to read here.",
                 "You review local files handed to you: documents, logs and code.",
                 AgentCapabilities {
@@ -82,6 +104,7 @@ impl AgentSpec {
             ),
             Self::built_in(
                 "web_research",
+                "Web Research",
                 "For research and reading web pages, alone or beside local files it is handed, \
                  such as checking a project's dependencies for advisories or a config against \
                  its upstream documentation.",
@@ -99,12 +122,14 @@ impl AgentSpec {
 
     fn built_in(
         name: &str,
+        display_name: &str,
         description: &str,
         prompt: &str,
         capabilities: AgentCapabilities,
     ) -> Self {
         Self {
             name: AgentName(name.to_owned()),
+            display_name: display_name.to_owned(),
             origin: AgentOrigin::BuiltIn,
             description: description.to_owned(),
             prompt: prompt.to_owned(),
@@ -146,8 +171,13 @@ impl AgentSpec {
         if !sites.is_empty() && !capabilities.web_access {
             return Err(AgentFileIssue::SitesWithoutWeb);
         }
+        let display_name = match file.name.trim() {
+            "" => name.as_str().to_owned(),
+            display_name => display_name.to_owned(),
+        };
         Ok(Self {
             name,
+            display_name,
             origin,
             description,
             prompt: file.prompt.trim().to_owned(),
@@ -353,6 +383,9 @@ impl AgentCatalog {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentFile {
+    /// What lists show the agent as; empty shows the file's name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub description: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
@@ -489,6 +522,7 @@ mod tests {
     use super::*;
 
     const REVIEWER: &str = "\
+        name = \"Rust Review\"\n\
         description = \"For reviewing Rust changes against my checklist.\"\n\
         capabilities = [\"read\", \"web_access\"]\n\
         commands = [\"cat\", \"grep\", \"web\"]\n\
@@ -523,6 +557,7 @@ mod tests {
         let agent = loaded("rust_review", REVIEWER).unwrap();
 
         assert_eq!(agent.name.as_str(), "rust_review");
+        assert_eq!(agent.display_name, "Rust Review");
         assert!(matches!(agent.origin, AgentOrigin::File(_)));
         assert_eq!(
             agent.description,
@@ -580,6 +615,31 @@ mod tests {
             "You review Rust changes.\nMatch paths with \\.rs$ only."
         );
         assert_eq!(stored.sites, ["docs.rs"]);
+    }
+
+    #[test]
+    fn an_identifier_made_from_a_display_name_is_always_a_valid_agent_name() {
+        let identifier = |display_name: &str| {
+            let name = AgentName::from_display_name(display_name)?;
+            assert_eq!(AgentName::parse(name.as_str()).as_ref(), Some(&name));
+            Some(name.0)
+        };
+
+        assert_eq!(identifier("Rust Review").as_deref(), Some("rust_review"));
+        assert_eq!(
+            identifier("  C++ / code-review (v2)! ").as_deref(),
+            Some("c_code_review_v2")
+        );
+        assert_eq!(
+            identifier("3D Printing").as_deref(),
+            Some("agent_3d_printing")
+        );
+        assert_eq!(identifier("Café").as_deref(), Some("caf"));
+        assert_eq!(identifier("rust_review").as_deref(), Some("rust_review"));
+        let cut = identifier(&format!("{} b", "a".repeat(MAX_AGENT_NAME_BYTES - 1))).unwrap();
+        assert_eq!(cut, "a".repeat(MAX_AGENT_NAME_BYTES - 1));
+        assert_eq!(identifier(" -- "), None);
+        assert_eq!(identifier("日本語"), None);
     }
 
     #[test]

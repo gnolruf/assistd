@@ -1,7 +1,7 @@
 //! The form one agent is written in: its name, when to pick it, its prompt, what it may
 //! reach and the commands it is offered.
 
-use assistd_config::{AgentCapabilities, AgentCommand, AgentFile, AgentSpec};
+use assistd_config::{AgentCapabilities, AgentCommand, AgentFile, AgentName, AgentSpec};
 
 use crate::settings::{FieldValue, Form, FormFields};
 use crate::text_editor::{EditorShape, TextEditor};
@@ -9,9 +9,9 @@ use crate::text_editor::{EditorShape, TextEditor};
 /// The form over one agent's fields.
 pub(crate) type AgentForm = Form<AgentFields>;
 
-/// An agent as the form leaves it: its name and the keys of its file.
+/// An agent as the form leaves it: its identifier and the keys of its file.
 pub(crate) struct AgentDraft {
-    pub name: String,
+    pub name: AgentName,
     pub file: AgentFile,
 }
 
@@ -49,16 +49,39 @@ impl AgentField {
     /// One line on what the field holds, shown while it is focused.
     pub(crate) fn help(self) -> String {
         let help = match self {
-            Self::Name => "what the model calls it: a lowercase letter, then letters, digits or _",
-            Self::Description => "when to pick this agent; the main model reads it to choose",
-            Self::Prompt => "its own instructions, added to what every sub-agent is told",
-            Self::Read => "on lets it read the files and directories it is handed",
-            Self::WebAccess => "on lets it search the web and fetch pages",
-            Self::Sites => "host names, such as docs.rs, it is told to read on every run",
-            Self::IndexSearch => "on lets it search your documents, memories and past sessions",
-            Self::McpServers => "the MCP servers whose tools it may call; Enter chooses them",
-            Self::Tools => "every command its permissions give it, or only the ones you list",
-            Self::Commands => return format!("any of {}", command_names().join(", ")),
+            Self::Name => {
+                "Display name for the agent lists; the identifier derived from it names the \
+                 agent's file and is what the main model selects the agent by"
+            }
+            Self::Description => {
+                "When this agent should be selected; the main model reads it to choose between \
+                 agents"
+            }
+            Self::Prompt => {
+                "Instructions specific to this agent, appended to the system prompt every \
+                 sub-agent receives"
+            }
+            Self::Read => {
+                "Grants read access to the files and directories passed to the agent when enabled"
+            }
+            Self::WebAccess => "Grants web search and page fetching when enabled",
+            Self::Sites => {
+                "Host names, such as docs.rs, the agent is directed to consult on every run"
+            }
+            Self::IndexSearch => {
+                "Grants read-only search of indexed documents, saved memories and past sessions \
+                 when enabled"
+            }
+            Self::McpServers => "MCP servers whose tools the agent may call; Enter selects them",
+            Self::Tools => {
+                "Offers every command the agent's permissions allow, or only the commands listed"
+            }
+            Self::Commands => {
+                return format!(
+                    "Commands offered to the agent, out of {}",
+                    command_names().join(", ")
+                );
+            }
         };
         help.to_string()
     }
@@ -68,6 +91,10 @@ impl AgentField {
 /// hidden, so switching back loses nothing.
 pub(crate) struct AgentFields {
     name: TextEditor,
+    /// The display name and identifier the agent was loaded with.
+    loaded: Option<(String, AgentName)>,
+    /// The keys the form held when it opened.
+    opened: AgentFile,
     description: TextEditor,
     prompt: String,
     read: bool,
@@ -85,6 +112,8 @@ impl AgentFields {
     pub(super) fn blank() -> Self {
         Self {
             name: line(String::new()),
+            loaded: None,
+            opened: AgentFile::default(),
             description: line(String::new()),
             prompt: String::new(),
             read: false,
@@ -101,8 +130,10 @@ impl AgentFields {
     pub(super) fn of(agent: &AgentSpec) -> Self {
         let capabilities = &agent.capabilities;
         let commands = agent.commands.as_deref();
-        Self {
-            name: line(agent.name.as_str().to_owned()),
+        let mut fields = Self {
+            name: line(agent.display_name.clone()),
+            loaded: Some((agent.display_name.clone(), agent.name.clone())),
+            opened: AgentFile::default(),
             description: line(agent.description.clone()),
             prompt: agent.prompt.clone(),
             read: capabilities.read,
@@ -120,6 +151,52 @@ impl AgentFields {
                 .map(|command| command.as_str().to_owned())
                 .collect(),
             sites: agent.sites.clone(),
+        };
+        fields.opened = fields.keys();
+        fields
+    }
+
+    /// Whether saving now would write anything the form did not open with.
+    pub(super) fn is_modified(&self) -> bool {
+        self.keys() != self.opened
+    }
+
+    /// The keys the shown rows set, under the name as typed; hidden commands and sites are
+    /// left out.
+    fn keys(&self) -> AgentFile {
+        let capabilities = AgentCapabilities {
+            read: self.read,
+            web_access: self.web_access,
+            index_search: self.index_search,
+            mcp_servers: Vec::new(),
+        };
+        let sites = if self.web_access {
+            self.sites.clone()
+        } else {
+            Vec::new()
+        };
+        AgentFile {
+            name: self.name.text().trim().to_string(),
+            description: self.description.text().trim().to_string(),
+            capabilities: capabilities
+                .names()
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            mcp_servers: self.mcp_servers.clone(),
+            commands: self.narrowed.then(|| self.commands.clone()),
+            sites,
+            prompt: self.prompt.clone(),
+        }
+    }
+
+    /// The identifier the typed name gives the agent, or the one it was loaded with while
+    /// its name is unchanged; `None` while the name holds no ASCII letter or digit.
+    fn identifier(&self) -> Option<AgentName> {
+        let name = self.name.text().trim();
+        match &self.loaded {
+            Some((loaded, identifier)) if loaded == name => Some(identifier.clone()),
+            _ => AgentName::from_display_name(name),
         }
     }
 
@@ -199,6 +276,11 @@ impl FormFields for AgentFields {
         }
     }
 
+    fn derived(&self, field: AgentField) -> Option<String> {
+        let identifier = self.identifier().filter(|_| field == AgentField::Name)?;
+        Some(identifier.as_str().to_owned())
+    }
+
     fn text_mut(&mut self, field: AgentField) -> Option<&mut TextEditor> {
         match field {
             AgentField::Name => Some(&mut self.name),
@@ -247,37 +329,18 @@ impl FormFields for AgentFields {
         (field == AgentField::Prompt).then_some(&mut self.prompt)
     }
 
-    /// The name and the keys the shown rows set; hidden commands and sites are left out.
+    /// The identifier and the keys the form holds, without a name that is the identifier.
     fn output(&self) -> Result<AgentDraft, String> {
-        let name = self.name.text().trim();
-        if name.is_empty() {
-            return Err("name is empty".to_string());
+        let identifier = self
+            .identifier()
+            .ok_or("the name needs at least one letter or digit")?;
+        let mut file = self.keys();
+        if file.name == identifier.as_str() {
+            file.name.clear();
         }
-        let capabilities = AgentCapabilities {
-            read: self.read,
-            web_access: self.web_access,
-            index_search: self.index_search,
-            mcp_servers: Vec::new(),
-        };
-        let sites = if self.web_access {
-            self.sites.clone()
-        } else {
-            Vec::new()
-        };
         Ok(AgentDraft {
-            name: name.to_string(),
-            file: AgentFile {
-                description: self.description.text().trim().to_string(),
-                capabilities: capabilities
-                    .names()
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect(),
-                mcp_servers: self.mcp_servers.clone(),
-                commands: self.narrowed.then(|| self.commands.clone()),
-                sites,
-                prompt: self.prompt.clone(),
-            },
+            name: identifier,
+            file,
         })
     }
 }
@@ -287,7 +350,7 @@ fn line(text: String) -> TextEditor {
 }
 
 fn on_off(on: bool) -> FieldValue<'static> {
-    FieldValue::Choice(if on { "on" } else { "off" })
+    FieldValue::Choice(if on { "enabled" } else { "disabled" })
 }
 
 fn listed(entries: &[String]) -> FieldValue<'_> {
@@ -316,7 +379,8 @@ mod tests {
 
     const AGENTS: [&str; 3] = [
         "description = \"Answers from memory.\"\n",
-        "description = \"For reviewing Rust changes.\"\n\
+        "name = \"Rust Review\"\n\
+         description = \"For reviewing Rust changes.\"\n\
          capabilities = [\"read\", \"web_access\", \"index_search\"]\n\
          commands = [\"cat\", \"grep\", \"web\"]\n\
          sites = [\"docs.rs\"]\n\
@@ -337,7 +401,7 @@ mod tests {
 
             match form.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) {
                 FormAction::Apply(draft) => {
-                    assert_eq!(draft.name, format!("agent_{index}"));
+                    assert_eq!(draft.name.as_str(), format!("agent_{index}"));
                     assert_eq!(draft.file, toml::from_str::<AgentFile>(text).unwrap());
                 }
                 FormAction::Refused(reason) => panic!("{text} was refused: {reason}"),

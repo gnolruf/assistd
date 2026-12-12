@@ -10,11 +10,12 @@ use ratatui::widgets::{Paragraph, Wrap};
 use assistd_config::AgentOrigin;
 use assistd_utils::terminal_text::escape_controls_single_line;
 
-use super::super::agents::{AgentField, AgentRow, AgentsPanel, AgentsState};
+use super::super::agents::{AgentField, AgentForm, AgentRow, AgentsPanel, AgentsState};
 use super::super::selection::list_window;
 use super::super::settings::{
-    ServerListState, agent_detail, agent_rows, confirm_delete_line, form_hint, pointed_line,
-    render_feedback, render_form, render_server_list, server_hint, titled_box,
+    FieldValue, FormFields, ServerListState, agent_detail, agent_rows, confirm_delete_line,
+    form_hint, pointed_line, render_feedback, render_form, render_server_list, server_hint,
+    titled_box,
 };
 use super::super::theme::Theme;
 use super::render_rule;
@@ -32,11 +33,18 @@ const READ_ONLY_HINT: &str = "↑/↓ move · a add · Esc close";
 const REFUSED_HINT: &str = "↑/↓ move · a add · d delete · Esc close";
 const ADD_HINT: &str = "↑/↓ move · Enter add · Esc close";
 const CONFIRM_DELETE_HINT: &str = "y delete · n keep";
+const TEXT_FIELD_HINT: &str = "↑/↓ field · Enter or Ctrl+S save · Esc back · Ctrl+U clear";
+const CHOICE_FIELD_HINT: &str = "↑/↓ field · ←/→ choose · Enter or Ctrl+S save · Esc back";
+const LIST_FIELD_HINT: &str = "↑/↓ field · Enter edit entries · Ctrl+S save · Esc back";
+const PROSE_FIELD_HINT: &str = "↑/↓ field · Enter edit · Ctrl+S save · Esc back";
+const UNSAVED_HINT: &str = "Enter save · d discard · Esc keep editing";
+const UNSAVED_QUESTION: &str = "Save changes before leaving?";
 const SERVERS_TITLE: &str = "MCP servers";
-const SERVERS_FIELD_HINT: &str = "↑/↓ field · Enter choose servers · Esc cancel";
+const SERVERS_FIELD_HINT: &str = "↑/↓ field · Enter choose servers · Ctrl+S save · Esc back";
 const SERVERS_HINT: &str = "↑/↓ move · Space allow · Enter edit · a add · d delete · Esc done";
-const SERVERS_HELP: &str = "Space lets this agent call the server's tools. Servers are shared: \
-                            a change to one is saved to the config for everything that uses it.";
+const SERVERS_HELP: &str = "Space toggles this agent's access to the selected server's tools. \
+                            Servers are shared: changes are saved to the config and apply \
+                            wherever the server is used.";
 
 /// A title, the list, the open form or its servers, then what the selection is and how
 /// the last change went. Mutates only the open prompt box's wrap width.
@@ -87,10 +95,8 @@ pub(super) fn render_agents_panel(
 /// The keys that work in the panel's state, for the status line.
 pub(super) fn agents_panel_hint(panel: &AgentsPanel) -> &'static str {
     match (panel.state(), panel.selected_row()) {
-        (AgentsState::Form(form), _) if form.focus() == AgentField::McpServers => {
-            SERVERS_FIELD_HINT
-        }
-        (AgentsState::Form(form), _) => form_hint(form),
+        (AgentsState::Form(form), _) => field_hint(form),
+        (AgentsState::Unsaved(_), _) => UNSAVED_HINT,
         (AgentsState::Servers { list, .. }, _) => match list.state() {
             ServerListState::Browse => SERVERS_HINT,
             ServerListState::Form(_) | ServerListState::ConfirmDelete => server_hint(list),
@@ -102,6 +108,22 @@ pub(super) fn agents_panel_hint(panel: &AgentsPanel) -> &'static str {
             AgentOrigin::BuiltIn => READ_ONLY_HINT,
             AgentOrigin::File(_) => FILE_HINT,
         },
+    }
+}
+
+/// The keys the form takes on its focused field, or its open box in its state.
+fn field_hint(form: &AgentForm) -> &'static str {
+    if form.open_list().is_some() || form.open_prose().is_some() {
+        return form_hint(form);
+    }
+    if form.focus() == AgentField::McpServers {
+        return SERVERS_FIELD_HINT;
+    }
+    match form.fields().value(form.focus()) {
+        FieldValue::Text(_) | FieldValue::Secret(_) => TEXT_FIELD_HINT,
+        FieldValue::Choice(_) => CHOICE_FIELD_HINT,
+        FieldValue::List { .. } => LIST_FIELD_HINT,
+        FieldValue::Prose(_) => PROSE_FIELD_HINT,
     }
 }
 
@@ -132,6 +154,7 @@ fn title(panel: &AgentsPanel, theme: &Theme) -> Line<'static> {
 fn detail(panel: &AgentsPanel) -> String {
     let text = match (panel.state(), panel.selected_row()) {
         (AgentsState::Form(form), _) => form.focus().help(),
+        (AgentsState::Unsaved(_), _) => UNSAVED_QUESTION.to_string(),
         (AgentsState::Servers { .. }, _) => SERVERS_HELP.to_string(),
         (_, AgentRow::Add) => format!("agent files are kept in {}", panel.dir().display()),
         (_, AgentRow::Agent(_) | AgentRow::Refused(_)) => {

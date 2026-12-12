@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::super::selection::list_window;
-use super::super::text::ellipsize;
+use super::super::text::{char_width, ellipsize};
 use super::super::theme::Theme;
 use super::form::{FieldValue, Form, FormFields};
 use super::render::{
@@ -19,6 +19,8 @@ use super::render::{
 const LABEL_WIDTH: usize = 15;
 /// Stands for a secret while its field is not focused.
 const MASKED: &str = "••••••••";
+/// Stands between a field's value and what the form derives from it.
+const DERIVED_MARK: &str = "  → ";
 const TEXT_HINT: &str = "↑/↓ field · Enter apply · Esc cancel · Ctrl+U clear";
 const CHOICE_HINT: &str = "↑/↓ field · ←/→ choose · Enter apply · Esc cancel";
 const LIST_HINT: &str = "↑/↓ field · Enter edit entries · Esc cancel";
@@ -60,6 +62,14 @@ pub(crate) fn render_form<F: FormFields>(
     let mut lines = Vec::with_capacity(fields.len());
     for field in fields {
         let focused = field == form.focus();
+        let derived = form
+            .fields()
+            .derived(field)
+            .map(|derived| format!("{DERIVED_MARK}{}", escape_controls_single_line(&derived)));
+        let derived_width = derived
+            .as_deref()
+            .map_or(0, |derived| derived.chars().map(char_width).sum());
+        let width = width.saturating_sub(derived_width);
         let value = match form.fields().value(field) {
             FieldValue::Text(editor) | FieldValue::Secret(editor) if focused => {
                 let (text, column) = editor_window(editor, width);
@@ -75,7 +85,9 @@ pub(crate) fn render_form<F: FormFields>(
             FieldValue::Prose(text) => cut(&prose_summary(text), width),
         };
         let label = Span::raw(format!("{:LABEL_WIDTH$}", F::label(field)));
-        lines.push(pointed_line(focused, theme, vec![label, value]));
+        let derived = derived.map(|derived| Span::styled(derived, theme.meta_style()));
+        let spans = [label, value].into_iter().chain(derived).collect();
+        lines.push(pointed_line(focused, theme, spans));
     }
     let visible = usize::from(inner.height).max(1);
     let window = list_window(focused_row, lines.len(), visible, 0);

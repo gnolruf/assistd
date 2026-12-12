@@ -16,14 +16,20 @@ Each `<name>.toml` file in `~/.config/assistd/agents/` (the `agents`
 directory beside the config file) adds one. `/agents` in the chat window
 lists every agent and opens a form to add one of your own, change it or
 delete it: its name, when to pick it, its prompt, what it may reach and the
-commands it is offered. The form writes the file for you and refuses what
-the daemon would refuse. Its MCP servers row opens the same server list as
+commands it is offered. The name is free text, such as `Rust Review`; the
+form derives the agent's identifier from it (`rust_review`: lowercase
+letters, digits and `_`) and shows it beside the field as you type. The
+identifier is the file's name and what the model passes to `relay`, so
+renaming an agent renames both. Ctrl+S saves from any field, and Esc asks
+before it drops unsaved changes. The form writes the file for you and refuses
+what the daemon would refuse. Its MCP servers row opens the same server list as
 `/settings`: Space ticks the servers this agent may call, and a server
 added, changed or deleted there is saved to the config for everything that
 uses it. The built-in agents are listed but cannot be changed. You can also
-write a file by hand; the file name is the agent's name:
+write a file by hand; the file name is the agent's identifier:
 
 ```toml
+name = "Rust Review"
 description = "For reviewing Rust changes against my checklist."
 capabilities = ["read", "index_search"]
 mcp_servers = ["github"]
@@ -39,6 +45,7 @@ You review Rust changes. For each file you are handed, check:
 
 | Key            | Meaning                                                                                                   |
 |----------------|-----------------------------------------------------------------------------------------------------------|
+| `name`         | What the agent lists show it as. Unset shows the identifier.                                              |
 | `description`  | Required. When to pick this agent; the main model reads it to choose.                                     |
 | `capabilities` | Any of `read` (read the files and directories it is handed), `web_access` (search the web and fetch pages) and `index_search` (search your indexed documents, saved memories and past sessions). Default: none. |
 | `mcp_servers`  | Names of `[[mcp.servers]]` entries whose tools it may call. A server reachable from the sandbox is a way out of it, so each is named. |

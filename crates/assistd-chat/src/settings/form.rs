@@ -45,6 +45,11 @@ pub(crate) trait FormFields {
 
     fn value(&self, field: Self::Field) -> FieldValue<'_>;
 
+    /// What the form derives from a field's value, drawn dimmed after it.
+    fn derived(&self, _field: Self::Field) -> Option<String> {
+        None
+    }
+
     /// The editor behind a text field; `None` for the other kinds.
     fn text_mut(&mut self, field: Self::Field) -> Option<&mut TextEditor>;
 

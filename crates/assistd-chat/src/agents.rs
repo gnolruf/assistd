@@ -14,8 +14,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use self::form::AgentFields;
 use super::selection::Selection;
 use super::settings::{
-    Feedback, Form, FormAction, ServerEntry, ServerList, ServerListAction, ServerListState,
-    server_name,
+    Feedback, Form, FormAction, FormFields, ServerEntry, ServerList, ServerListAction,
+    ServerListState, server_name,
 };
 
 mod form;
@@ -58,6 +58,8 @@ pub(crate) enum AgentsState {
         form: Box<AgentForm>,
         list: ServerList,
     },
+    /// Leaving the form with unsaved changes: waiting for save, discard or keep editing.
+    Unsaved(Box<AgentForm>),
     /// Waiting for y or n before deleting its file.
     ConfirmDelete,
 }
@@ -108,10 +110,10 @@ impl AgentsPanel {
         &self.state
     }
 
-    /// The open agent form, unless the server list is open over it.
+    /// The agent form on screen, which the server list hides while it is open.
     pub(crate) fn form_mut(&mut self) -> Option<&mut AgentForm> {
         match &mut self.state {
-            AgentsState::Form(form) => Some(form),
+            AgentsState::Form(form) | AgentsState::Unsaved(form) => Some(form),
             AgentsState::Browse | AgentsState::Servers { .. } | AgentsState::ConfirmDelete => None,
         }
     }
@@ -155,14 +157,13 @@ impl AgentsPanel {
         match &mut self.state {
             AgentsState::Browse => return self.on_browse_key(ev),
             AgentsState::ConfirmDelete => self.on_confirm_delete_key(ev),
+            AgentsState::Unsaved(_) => self.on_unsaved_key(ev),
             AgentsState::Servers { .. } => self.on_servers_key(ev),
+            AgentsState::Form(form) if saves(form, ev) => self.save_form(),
             AgentsState::Form(form) if opens_servers(form, ev) => self.open_servers(),
             AgentsState::Form(form) => match form.on_key(ev) {
                 FormAction::Pending => {}
-                FormAction::Cancel => {
-                    self.state = AgentsState::Browse;
-                    self.feedback = None;
-                }
+                FormAction::Cancel => self.leave_form(),
                 FormAction::Apply(draft) => self.store(&draft),
                 FormAction::Refused(reason) => self.feedback = Some(Feedback::Error(reason)),
             },
@@ -205,7 +206,7 @@ impl AgentsPanel {
                 AgentFields::of(agent)
             }
             AgentRow::Agent(agent) => {
-                let note = format!("{} is built in and cannot be changed", agent.name.as_str());
+                let note = format!("{} is built in and cannot be changed", agent.display_name);
                 self.feedback = Some(Feedback::Note(note));
                 return;
             }
@@ -217,6 +218,46 @@ impl AgentsPanel {
         };
         self.state = AgentsState::Form(Box::new(Form::new(fields)));
         self.feedback = None;
+    }
+
+    /// Stores what the open form holds; one that cannot be stored stays open with the reason.
+    fn save_form(&mut self) {
+        let AgentsState::Form(form) = &self.state else {
+            return;
+        };
+        match form.fields().output() {
+            Ok(draft) => self.store(&draft),
+            Err(reason) => self.feedback = Some(Feedback::Error(reason)),
+        }
+    }
+
+    /// Returns to the list, asking first when the form holds unsaved changes.
+    fn leave_form(&mut self) {
+        if let AgentsState::Form(form) = mem::replace(&mut self.state, AgentsState::Browse)
+            && form.fields().is_modified()
+        {
+            self.state = AgentsState::Unsaved(form);
+        }
+        self.feedback = None;
+    }
+
+    /// Enter saves then returns to the list, `d` returns without saving, Esc keeps editing.
+    fn on_unsaved_key(&mut self, ev: KeyEvent) {
+        match ev.code {
+            KeyCode::Enter => {
+                self.keep_editing();
+                self.save_form();
+            }
+            KeyCode::Char('d' | 'D') => self.state = AgentsState::Browse,
+            KeyCode::Esc => self.keep_editing(),
+            _ => {}
+        }
+    }
+
+    fn keep_editing(&mut self) {
+        if let AgentsState::Unsaved(form) = mem::replace(&mut self.state, AgentsState::Browse) {
+            self.state = AgentsState::Form(form);
+        }
     }
 
     fn open_servers(&mut self) {
@@ -308,7 +349,7 @@ impl AgentsPanel {
         let replacing = self.selected_row().file().map(Path::to_path_buf);
         let stored = AgentCatalog::store(
             &self.dir,
-            &draft.name,
+            draft.name.as_str(),
             &draft.file,
             replacing.as_deref(),
             self.document.config(),
@@ -320,11 +361,11 @@ impl AgentsPanel {
                     .catalog
                     .agents
                     .iter()
-                    .position(|agent| agent.name.as_str() == draft.name);
+                    .position(|agent| agent.name == draft.name);
                 self.selected = Selection::at(stored_at.unwrap_or(0));
                 self.feedback = Some(Feedback::Note(format!(
                     "saved {}; {RESTART_NOTE}",
-                    draft.name
+                    draft.name.as_str()
                 )));
             }
             Err(refused) => self.feedback = Some(Feedback::Error(refused.issue.to_string())),
@@ -350,6 +391,14 @@ impl AgentsPanel {
         self.catalog = AgentCatalog::load(&self.dir, self.document.config());
         self.state = AgentsState::Browse;
     }
+}
+
+/// Whether `ev` is the Ctrl+S that saves `form`, which no box is open over.
+fn saves(form: &AgentForm, ev: KeyEvent) -> bool {
+    ev.code == KeyCode::Char('s')
+        && ev.modifiers.contains(KeyModifiers::CONTROL)
+        && form.open_list().is_none()
+        && form.open_prose().is_none()
 }
 
 /// Whether `ev` is the Enter that opens the server list from `form`'s MCP servers row.
@@ -398,7 +447,7 @@ mod tests {
         assert!(matches!(panel.state(), AgentsState::Browse));
 
         press(&mut panel, KeyCode::Char('a'));
-        typed(&mut panel, "web_research");
+        typed(&mut panel, "Web Research");
         press(&mut panel, KeyCode::Down);
         typed(&mut panel, "For reading release notes.");
         press(&mut panel, KeyCode::Down);
@@ -430,28 +479,36 @@ mod tests {
         ] {
             press(&mut panel, KeyCode::Up);
         }
-        for _ in "web_research".chars() {
+        for _ in "Web Research".chars() {
             press(&mut panel, KeyCode::Backspace);
         }
-        typed(&mut panel, "notes");
+        typed(&mut panel, "Release Notes");
         press(&mut panel, KeyCode::Enter);
         let [notes] = file_agents(&panel)[..] else {
             panic!("one agent must be saved: {:?}", panel.catalog().agents);
         };
-        assert_eq!(notes.name.as_str(), "notes");
+        assert_eq!(notes.name.as_str(), "release_notes");
+        assert_eq!(notes.display_name, "Release Notes");
         assert_eq!(notes.prompt, "Read the notes.");
         assert!(notes.capabilities.web_access && !notes.capabilities.read);
         assert_eq!(notes.sites, ["docs.rs"]);
         assert!(matches!(panel.selected_row(), AgentRow::Agent(agent) if agent.name == notes.name));
 
         press(&mut panel, KeyCode::Enter);
-        typed(&mut panel, "_reader");
-        press(&mut panel, KeyCode::Enter);
+        typed(&mut panel, " (v2)");
+        for _ in ["description", "prompt"] {
+            press(&mut panel, KeyCode::Down);
+        }
+        press(&mut panel, KeyCode::Esc);
+        assert!(matches!(panel.state(), AgentsState::Unsaved(_)));
+        press(&mut panel, KeyCode::Esc);
+        let _ = panel.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(matches!(panel.state(), AgentsState::Browse));
         let names: Vec<&str> = file_agents(&panel)
             .iter()
             .map(|agent| agent.name.as_str())
             .collect();
-        assert_eq!(names, ["notes_reader"]);
+        assert_eq!(names, ["release_notes_v2"]);
 
         press(&mut panel, KeyCode::Char('d'));
         press(&mut panel, KeyCode::Char('y'));

@@ -14,8 +14,10 @@ use super::render::{NO_POINTER, SCROLL_MARGIN, pointed_line, titled_box};
 
 pub(super) const AGENTS_HINT: &str = "↑/↓ move · Esc done";
 
-/// Columns an agent's name is padded to in the list.
+/// Columns an agent's display name is cut and padded to in the list.
 const NAME_WIDTH: usize = 24;
+/// Columns an agent's identifier is padded to in the list.
+const IDENTIFIER_WIDTH: usize = 24;
 const TITLE: &str = "Sub-agents";
 
 /// The agents of `catalog`, then its refused files, in a box, with entry `selected`
@@ -60,7 +62,7 @@ pub(crate) fn agent_rows<'a>(
 pub(crate) fn agent_detail(catalog: &AgentCatalog, selected: usize) -> String {
     let refused = selected.checked_sub(catalog.agents.len());
     match (catalog.agents.get(selected), refused) {
-        (Some(agent), _) => format!("{} : {}", agent.name.as_str(), agent.description),
+        (Some(agent), _) => format!("{} : {}", agent.display_name, agent.description),
         (None, Some(index)) => catalog
             .refused
             .get(index)
@@ -69,9 +71,12 @@ pub(crate) fn agent_detail(catalog: &AgentCatalog, selected: usize) -> String {
     }
 }
 
-/// The agent's name, then where it comes from and the permissions it holds.
+/// The agent's display name, then its identifier, where it comes from and the permissions
+/// it holds.
 fn agent_spans(agent: &AgentSpec, theme: &Theme) -> Vec<Span<'static>> {
-    let name = format!("{:NAME_WIDTH$} ", agent.name.as_str());
+    let display_name = escape_controls_single_line(&agent.display_name);
+    let name = format!("{:NAME_WIDTH$} ", ellipsize(&display_name, NAME_WIDTH));
+    let identifier = agent.name.as_str();
     let origin = match agent.origin {
         AgentOrigin::BuiltIn => "built-in",
         AgentOrigin::File(_) => "file",
@@ -88,7 +93,10 @@ fn agent_spans(agent: &AgentSpec, theme: &Theme) -> Vec<Span<'static>> {
     };
     vec![
         Span::raw(name),
-        Span::styled(format!("{origin:9} {reach}"), theme.meta_style()),
+        Span::styled(
+            format!("{identifier:IDENTIFIER_WIDTH$} {origin:9} {reach}"),
+            theme.meta_style(),
+        ),
     ]
 }
 
