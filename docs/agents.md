@@ -14,7 +14,7 @@ definitions. Two are built in:
 
 Each `<name>.toml` file in `~/.config/assistd/agents/` (the `agents`
 directory beside the config file) adds one. `/agents` in the chat window
-lists every agent and opens a form to add one of your own, change it or
+lists your agents and opens a form to add one, change it or
 delete it: its name, when to pick it, its prompt, what it may reach and the
 commands it is offered. The name is free text, such as `Rust Review`; the
 form derives the agent's identifier from it (`rust_review`: lowercase
@@ -25,7 +25,7 @@ before it drops unsaved changes. The form writes the file for you and refuses
 what the daemon would refuse. Its MCP servers row opens the same server list as
 `/settings`: Space ticks the servers this agent may call, and a server
 added, changed or deleted there is saved to the config for everything that
-uses it. The built-in agents are listed but cannot be changed. You can also
+uses it. Ctrl+O lists the built-in agents too, which cannot be changed. You can also
 write a file by hand; the file name is the agent's identifier:
 
 ```toml

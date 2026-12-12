@@ -17,6 +17,8 @@ use super::render::{
 
 /// Columns the labels are padded to.
 const LABEL_WIDTH: usize = 15;
+/// Columns a focused choice's left arrow takes, which every other value starts after.
+const ARROW_WIDTH: usize = 2;
 /// Stands for a secret while its field is not focused.
 const MASKED: &str = "••••••••";
 /// Stands between a field's value and what the form derives from it.
@@ -51,7 +53,7 @@ pub(crate) fn render_form<F: FormFields>(
     let block = titled_box(title, theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let value_column = NO_POINTER.len() + LABEL_WIDTH;
+    let value_column = NO_POINTER.len() + LABEL_WIDTH + ARROW_WIDTH;
     let width = usize::from(inner.width).saturating_sub(value_column);
     let fields = form.fields().fields();
     let focused_row = fields
@@ -70,7 +72,12 @@ pub(crate) fn render_form<F: FormFields>(
             .as_deref()
             .map_or(0, |derived| derived.chars().map(char_width).sum());
         let width = width.saturating_sub(derived_width);
-        let value = match form.fields().value(field) {
+        let value = form.fields().value(field);
+        let label_width = match value {
+            FieldValue::Choice(_) => LABEL_WIDTH,
+            _ => LABEL_WIDTH + ARROW_WIDTH,
+        };
+        let value = match value {
             FieldValue::Text(editor) | FieldValue::Secret(editor) if focused => {
                 let (text, column) = editor_window(editor, width);
                 cursor_column = Some(value_column + column);
@@ -84,7 +91,7 @@ pub(crate) fn render_form<F: FormFields>(
             FieldValue::Prose("") => Span::styled("(none)", theme.meta_style()),
             FieldValue::Prose(text) => cut(&prose_summary(text), width),
         };
-        let label = Span::raw(format!("{:LABEL_WIDTH$}", F::label(field)));
+        let label = Span::raw(format!("{:label_width$}", F::label(field)));
         let derived = derived.map(|derived| Span::styled(derived, theme.meta_style()));
         let spans = [label, value].into_iter().chain(derived).collect();
         lines.push(pointed_line(focused, theme, spans));

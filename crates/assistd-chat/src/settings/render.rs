@@ -376,7 +376,10 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, panel: &SettingsPanel, theme
 /// files are read from when their row is selected.
 fn render_agents_detail(frame: &mut Frame<'_>, area: Rect, panel: &SettingsPanel, theme: &Theme) {
     let detail = match panel.mode() {
-        PanelMode::Agents(selected) => agent_detail(panel.agents(), selected.index()),
+        PanelMode::Agents(selected) => {
+            let catalog = panel.agents();
+            agent_detail(&catalog.agents, &catalog.refused, selected.index())
+        }
         _ if panel.agents_selected() => format!(
             "{} : one <name>.toml file per sub-agent, read when the daemon starts",
             panel.agents_dir().display()

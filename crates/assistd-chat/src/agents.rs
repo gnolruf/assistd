@@ -70,7 +70,9 @@ pub(crate) struct AgentsPanel {
     document: ConfigDocument,
     dir: PathBuf,
     catalog: AgentCatalog,
-    /// Index into the catalog's agents, then its refused files, then the add row.
+    /// Ctrl+O: whether the list starts with the built-in agents, which no form changes.
+    built_ins_listed: bool,
+    /// Index into the listed agents, then the catalog's refused files, then the add row.
     selected: Selection,
     state: AgentsState,
     feedback: Option<Feedback>,
@@ -87,6 +89,7 @@ impl AgentsPanel {
             document,
             dir,
             catalog,
+            built_ins_listed: false,
             selected: Selection::default(),
             state: AgentsState::Browse,
             feedback: None,
@@ -95,6 +98,27 @@ impl AgentsPanel {
 
     pub(crate) fn catalog(&self) -> &AgentCatalog {
         &self.catalog
+    }
+
+    pub(crate) fn built_ins_listed(&self) -> bool {
+        self.built_ins_listed
+    }
+
+    /// The agents the list holds: the user's own, after the built-in ones while those are
+    /// listed.
+    pub(crate) fn listed_agents(&self) -> &[AgentSpec] {
+        let hidden = if self.built_ins_listed {
+            0
+        } else {
+            self.built_in_count()
+        };
+        &self.catalog.agents[hidden..]
+    }
+
+    fn built_in_count(&self) -> usize {
+        self.catalog
+            .agents
+            .partition_point(|agent| agent.origin == AgentOrigin::BuiltIn)
     }
 
     /// The directory the agent files are kept in.
@@ -132,9 +156,10 @@ impl AgentsPanel {
     }
 
     pub(crate) fn selected_row(&self) -> AgentRow<'_> {
+        let agents = self.listed_agents();
         let index = self.selected.index();
-        let refused = index.checked_sub(self.catalog.agents.len());
-        match (self.catalog.agents.get(index), refused) {
+        let refused = index.checked_sub(agents.len());
+        match (agents.get(index), refused) {
             (Some(agent), _) => AgentRow::Agent(agent),
             (None, Some(index)) => self
                 .catalog
@@ -146,7 +171,7 @@ impl AgentsPanel {
     }
 
     fn add_row(&self) -> usize {
-        self.catalog.agents.len() + self.catalog.refused.len()
+        self.listed_agents().len() + self.catalog.refused.len()
     }
 
     /// Breaks when the panel closes.
@@ -178,6 +203,9 @@ impl AgentsPanel {
             KeyCode::Char('c') if ev.modifiers.contains(KeyModifiers::CONTROL) => {
                 return ControlFlow::Break(());
             }
+            KeyCode::Char('o') if ev.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.toggle_built_ins();
+            }
             KeyCode::Esc | KeyCode::Char('q') => return ControlFlow::Break(()),
             KeyCode::Up | KeyCode::Char('k') => self.selected.previous(),
             KeyCode::Down | KeyCode::Char('j') => self.selected.next(add_row + 1),
@@ -195,6 +223,20 @@ impl AgentsPanel {
             _ => {}
         }
         ControlFlow::Continue(())
+    }
+
+    /// Lists the built-in agents or stops listing them, the selection staying on its row
+    /// or moving to the first when its row leaves the list.
+    fn toggle_built_ins(&mut self) {
+        let built_ins = self.built_in_count();
+        let index = self.selected.index();
+        self.built_ins_listed = !self.built_ins_listed;
+        self.selected = Selection::at(if self.built_ins_listed {
+            index + built_ins
+        } else {
+            index.saturating_sub(built_ins)
+        });
+        self.feedback = None;
     }
 
     /// Opens the form on the selected agent file or a blank one; a built-in agent and a
@@ -358,8 +400,7 @@ impl AgentsPanel {
             Ok(_) => {
                 self.reload();
                 let stored_at = self
-                    .catalog
-                    .agents
+                    .listed_agents()
                     .iter()
                     .position(|agent| agent.name == draft.name);
                 self.selected = Selection::at(stored_at.unwrap_or(0));
@@ -442,9 +483,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut panel = AgentsPanel::open(&root.path().join("config.toml")).unwrap();
 
+        assert!(matches!(panel.selected_row(), AgentRow::Add));
+        let _ = panel.on_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        assert!(matches!(panel.selected_row(), AgentRow::Add));
+        press(&mut panel, KeyCode::Home);
         press(&mut panel, KeyCode::Enter);
         assert!(matches!(panel.feedback(), Some(Feedback::Note(_))));
         assert!(matches!(panel.state(), AgentsState::Browse));
+        let _ = panel.on_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        assert!(matches!(panel.selected_row(), AgentRow::Add));
 
         press(&mut panel, KeyCode::Char('a'));
         typed(&mut panel, "Web Research");

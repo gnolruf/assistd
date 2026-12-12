@@ -33,7 +33,7 @@ pub(super) fn render_agent_list(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let width = usize::from(inner.width).saturating_sub(NO_POINTER.len());
-    let mut lines: Vec<Line<'static>> = agent_rows(catalog, width, theme)
+    let mut lines: Vec<Line<'static>> = agent_rows(&catalog.agents, &catalog.refused, width, theme)
         .enumerate()
         .map(|(index, spans)| pointed_line(index == selected, theme, spans))
         .collect();
@@ -43,30 +43,31 @@ pub(super) fn render_agent_list(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// One row per agent of `catalog`, then per refused file cut to `width` columns.
+/// One row per agent of `agents`, then per file of `refused` cut to `width` columns.
 pub(crate) fn agent_rows<'a>(
-    catalog: &'a AgentCatalog,
+    agents: &'a [AgentSpec],
+    refused: &'a [AgentFileError],
     width: usize,
     theme: &'a Theme,
 ) -> impl Iterator<Item = Vec<Span<'static>>> + 'a {
-    let agents = catalog.agents.iter().map(|agent| agent_spans(agent, theme));
-    let refused = catalog
-        .refused
+    let agents = agents.iter().map(|agent| agent_spans(agent, theme));
+    let refused = refused
         .iter()
         .map(move |refused| refused_spans(refused, width, theme));
     agents.chain(refused)
 }
 
-/// What the detail line says of entry `selected` of `catalog`: an agent's description, or
-/// why a file was refused.
-pub(crate) fn agent_detail(catalog: &AgentCatalog, selected: usize) -> String {
-    let refused = selected.checked_sub(catalog.agents.len());
-    match (catalog.agents.get(selected), refused) {
+/// What the detail line says of entry `selected` of `agents` then `refused`: an agent's
+/// description, or why a file was refused.
+pub(crate) fn agent_detail(
+    agents: &[AgentSpec],
+    refused: &[AgentFileError],
+    selected: usize,
+) -> String {
+    let refused_index = selected.checked_sub(agents.len());
+    match (agents.get(selected), refused_index) {
         (Some(agent), _) => format!("{} : {}", agent.display_name, agent.description),
-        (None, Some(index)) => catalog
-            .refused
-            .get(index)
-            .map_or_default(ToString::to_string),
+        (None, Some(index)) => refused.get(index).map_or_default(ToString::to_string),
         (None, None) => String::new(),
     }
 }

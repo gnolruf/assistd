@@ -28,10 +28,10 @@ const POINTER_COLS: usize = 2;
 const SCROLL_MARGIN: usize = 2;
 const LIST_TITLE: &str = "Agents";
 const ADD_ROW: &str = "+ add agent";
-const FILE_HINT: &str = "↑/↓ move · Enter edit · a add · d delete · Esc close";
-const READ_ONLY_HINT: &str = "↑/↓ move · a add · Esc close";
-const REFUSED_HINT: &str = "↑/↓ move · a add · d delete · Esc close";
-const ADD_HINT: &str = "↑/↓ move · Enter add · Esc close";
+const FILE_HINT: &str = "↑/↓ move · Enter edit · a add · d delete · Ctrl+O built-ins · Esc close";
+const READ_ONLY_HINT: &str = "↑/↓ move · a add · Ctrl+O built-ins · Esc close";
+const REFUSED_HINT: &str = "↑/↓ move · a add · d delete · Ctrl+O built-ins · Esc close";
+const ADD_HINT: &str = "↑/↓ move · Enter add · Ctrl+O built-ins · Esc close";
 const CONFIRM_DELETE_HINT: &str = "y delete · n keep";
 const TEXT_FIELD_HINT: &str = "↑/↓ field · Enter or Ctrl+S save · Esc back · Ctrl+U clear";
 const CHOICE_FIELD_HINT: &str = "↑/↓ field · ←/→ choose · Enter or Ctrl+S save · Esc back";
@@ -127,7 +127,8 @@ fn field_hint(form: &AgentForm) -> &'static str {
     }
 }
 
-/// `Agents`, then how many are built in, the user's own, and refused.
+/// `Agents`, then how many are built in and whether the list leaves those out, how many
+/// are the user's own, and how many files were refused.
 fn title(panel: &AgentsPanel, theme: &Theme) -> Line<'static> {
     let catalog = panel.catalog();
     let own = catalog
@@ -136,6 +137,11 @@ fn title(panel: &AgentsPanel, theme: &Theme) -> Line<'static> {
         .filter(|agent| matches!(agent.origin, AgentOrigin::File(_)))
         .count();
     let built_in = catalog.agents.len() - own;
+    let hidden = if panel.built_ins_listed() {
+        ""
+    } else {
+        " hidden"
+    };
     let refused = match catalog.refused.len() {
         0 => String::new(),
         refused => format!(" · {refused} refused"),
@@ -143,7 +149,7 @@ fn title(panel: &AgentsPanel, theme: &Theme) -> Line<'static> {
     Line::from(vec![
         Span::styled(LIST_TITLE, Style::default().add_modifier(Modifier::BOLD)),
         Span::styled(
-            format!(" ({built_in} built-in · {own} yours{refused})"),
+            format!(" ({built_in} built-in{hidden} · {own} yours{refused})"),
             theme.meta_style(),
         ),
     ])
@@ -157,14 +163,16 @@ fn detail(panel: &AgentsPanel) -> String {
         (AgentsState::Unsaved(_), _) => UNSAVED_QUESTION.to_string(),
         (AgentsState::Servers { .. }, _) => SERVERS_HELP.to_string(),
         (_, AgentRow::Add) => format!("agent files are kept in {}", panel.dir().display()),
-        (_, AgentRow::Agent(_) | AgentRow::Refused(_)) => {
-            agent_detail(panel.catalog(), panel.selected())
-        }
+        (_, AgentRow::Agent(_) | AgentRow::Refused(_)) => agent_detail(
+            panel.listed_agents(),
+            &panel.catalog().refused,
+            panel.selected(),
+        ),
     };
     escape_controls_single_line(&text).into_owned()
 }
 
-/// Every agent, each refused file, then the add row, in a box scrolled to keep the
+/// The listed agents, each refused file, then the add row, in a box scrolled to keep the
 /// selection in view.
 fn render_list(frame: &mut Frame<'_>, area: Rect, panel: &AgentsPanel, theme: &Theme) {
     let block = titled_box(LIST_TITLE, theme);
@@ -179,7 +187,12 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, panel: &AgentsPanel, theme: &T
         .filter(|_| deleting)
         .and_then(|path| path.file_name())
         .map(|name| toml::Value::from(name.to_string_lossy().into_owned()));
-    let rows = agent_rows(panel.catalog(), width, theme);
+    let rows = agent_rows(
+        panel.listed_agents(),
+        &panel.catalog().refused,
+        width,
+        theme,
+    );
     let add_row = vec![Span::styled(ADD_ROW, theme.meta_style())];
     let mut lines: Vec<Line<'static>> = rows
         .chain([add_row])
