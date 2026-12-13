@@ -6,7 +6,9 @@ use tokio::sync::{Mutex, mpsc};
 
 use assistd_ipc::Attachment;
 
-use crate::{LlmBackend, LlmEvent, LlmResult, StepOutcome, ToolResultPayload, TurnBackend};
+use crate::{
+    LlmBackend, LlmEvent, LlmResult, StepOutcome, ToolCall, ToolResultPayload, TurnBackend,
+};
 
 /// Trivial backend that echoes the user's most recent push as a single
 /// delta on the next `step`. Tool calls are never emitted.
@@ -34,6 +36,10 @@ impl EchoBackend {
 impl TurnBackend for EchoBackend {
     async fn push_user(&self, text: String, _attachments: Vec<Attachment>) -> LlmResult<()> {
         *self.last_user.lock().await = text;
+        Ok(())
+    }
+
+    async fn push_tool_calls(&self, _calls: Vec<ToolCall>) -> LlmResult<()> {
         Ok(())
     }
 

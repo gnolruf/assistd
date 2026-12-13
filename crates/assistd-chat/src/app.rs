@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use assistd_config::ConfigIssue;
 use assistd_ipc::{
     Attachment, ComponentReadiness, ConfirmSource, DocumentActivity, Event, ImageMime, IpcClient,
-    PausedPrompt, PermissionMode, PresenceState, Request, TaskQueueSnapshot, TaskRunId,
-    TaskRunSummary, VoiceCaptureState,
+    OfferedAgent, PausedPrompt, PermissionMode, PresenceState, Request, TaskQueueSnapshot,
+    TaskRunId, TaskRunSummary, VoiceCaptureState,
 };
 use assistd_utils::token_counter::TokenCounter;
 use chrono::{DateTime, Utc};
@@ -33,6 +33,7 @@ use super::theme::Theme;
 mod agents;
 mod attach;
 mod commands;
+mod completion;
 mod connection;
 mod keys;
 mod modal;
@@ -42,6 +43,8 @@ mod tasks;
 mod wakeword;
 mod wire;
 
+use completion::CompletionPopup;
+pub(super) use completion::Suggestion;
 pub(super) use connection::request_capabilities;
 pub(super) use modal::TypeAheadGuard;
 pub(super) use plan_mode::{ChatMode, PlanChoice, PlanReview};
@@ -305,6 +308,8 @@ pub(super) struct App {
     /// Whether the daemon has reported the session this chat shows.
     session_shown: bool,
     pub vision_enabled: bool,
+    /// The sub-agents the daemon offers, each mentioned as `@name` to hand it a message.
+    agents: Vec<OfferedAgent>,
     pub confirmation: Option<ConfirmationPrompt>,
     /// The plan the active reply waits on the user to accept or send back.
     pub plan_review: Option<PlanReview>,
@@ -330,10 +335,7 @@ pub(super) struct App {
     chat_tx: mpsc::Sender<ChatEvent>,
     /// Connection and attachment-loading tasks; aborted on drop.
     tasks: JoinSet<()>,
-    slash_selected: Selection,
-    /// Set by Esc on the slash popup; cleared when the buffer leaves its
-    /// `/` prefix.
-    slash_dismissed: bool,
+    completion: CompletionPopup,
     /// The open panel; `confirmation` takes precedence while both are open.
     pub panel: Option<Panel>,
     /// The task queue as last broadcast; `None` until the bus delivers it.
@@ -556,6 +558,7 @@ impl App {
             daemon_reachable: true,
             session_shown: false,
             vision_enabled,
+            agents: Vec::new(),
             confirmation: None,
             plan_review: None,
             type_ahead: TypeAheadGuard::default(),
@@ -572,8 +575,7 @@ impl App {
             branches_buffer: Vec::new(),
             chat_tx,
             tasks: JoinSet::new(),
-            slash_selected: Selection::default(),
-            slash_dismissed: false,
+            completion: CompletionPopup::default(),
             panel: None,
             task_queue: None,
             document_activity: DocumentActivity::default(),
@@ -616,6 +618,11 @@ impl App {
             self.output.push_info(CONFIG_ISSUES_HINT);
         }
         self
+    }
+
+    /// Offer each of `agents` as an `@name` mention.
+    pub(super) fn with_agents(self, agents: Vec<OfferedAgent>) -> Self {
+        Self { agents, ..self }
     }
 
     /// Show each MCP server in `unavailable`, with why it is, under the banner.

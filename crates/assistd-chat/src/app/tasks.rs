@@ -6,11 +6,15 @@ use crossterm::event::KeyEvent;
 use uuid::Uuid;
 
 use super::{AnswerTo, App, ConfirmAnswer, Panel, WireStream};
-use crate::tasks::{PanelAction, TasksPanel, paused_prompts, task_confirm, waits_on};
+use crate::tasks::{PanelAction, RunOffers, TasksPanel, paused_prompts, task_confirm, waits_on};
 
 impl App {
     pub(super) fn open_tasks_panel(&mut self) {
-        let panel = TasksPanel::new(self.auto_mode_offered, self.task_queue.clone());
+        let offers = RunOffers {
+            auto_mode: self.auto_mode_offered,
+            agents: self.agents.iter().map(|agent| agent.name.clone()).collect(),
+        };
+        let panel = TasksPanel::new(offers, self.task_queue.clone());
         self.panel = Some(Panel::Tasks(Box::new(panel)));
         self.send_tasks_requests();
     }

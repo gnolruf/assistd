@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use assistd_config::{Config, ConfigIssue};
 use assistd_ipc::socket::open_private_lock_file;
 use assistd_ipc::{
-    Event, EventBody, IpcClient, IpcClientError, PermissionMode, Request, RequestBody,
+    Event, EventBody, IpcClient, IpcClientError, OfferedAgent, PermissionMode, Request, RequestBody,
 };
 use clap::Args;
 use crossterm::event::{Event as TermEvent, EventStream, MouseEventKind};
@@ -42,6 +42,7 @@ mod focus;
 mod input;
 mod logging;
 mod markdown;
+mod mention;
 mod output;
 mod selection;
 pub mod settings;
@@ -89,6 +90,8 @@ struct StartupCapabilities {
     model_name: String,
     auto_mode: bool,
     default_mode: PermissionMode,
+    /// The sub-agents a turn can be handed to.
+    agents: Vec<OfferedAgent>,
     /// Each MCP server that is unavailable, with why.
     mcp_unavailable: Vec<(String, String)>,
 }
@@ -253,6 +256,7 @@ async fn run_tui(ctx: TuiContext, background: &mut JoinSet<()>) -> Result<()> {
     .starting_in(capabilities.default_mode)
     .with_theme(theme)
     .with_config_issues(&config_issues)
+    .with_agents(capabilities.agents)
     .with_mcp_unavailable(capabilities.mcp_unavailable)
     .with_daemon_reachable(daemon_reachable);
     if daemon_reachable {
@@ -373,6 +377,7 @@ async fn get_capabilities(ipc: &IpcClient) -> Result<StartupCapabilities, IpcCli
                 model_name,
                 auto_mode,
                 default_mode,
+                agents,
             },
         ..
     }) = request_capabilities(ipc).await?
@@ -384,6 +389,7 @@ async fn get_capabilities(ipc: &IpcClient) -> Result<StartupCapabilities, IpcCli
         model_name,
         auto_mode,
         default_mode,
+        agents,
         ..StartupCapabilities::default()
     })
 }

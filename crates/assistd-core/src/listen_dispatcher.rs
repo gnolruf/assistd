@@ -232,6 +232,7 @@ async fn run_listen_query(state: Arc<AppState>, id: String, text: String) {
         attachments: Vec::new(),
         origin: TurnOrigin::Voice,
         plan: PlanMode::Off,
+        handoff: None,
     };
     let events = EventSink::to_bus(state.bus.clone());
     if let Err(e) = state.turns.handle_query(query, events).await {

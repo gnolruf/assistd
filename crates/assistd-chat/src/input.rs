@@ -54,6 +54,18 @@ impl InputLine {
         self.editor.set_text(text);
     }
 
+    pub(super) fn before_cursor(&self) -> &str {
+        self.editor.before_cursor()
+    }
+
+    /// Put `text` in place of the `chars` characters before the cursor, which ends after it.
+    pub(super) fn replace_before_cursor(&mut self, chars: usize, text: &str) {
+        for _ in 0..chars {
+            self.editor.backspace();
+        }
+        self.editor.insert_str(text);
+    }
+
     /// Cursor position in characters, not bytes, counting line breaks.
     pub(super) fn cursor_chars(&self) -> usize {
         self.editor.cursor_chars()

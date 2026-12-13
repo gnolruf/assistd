@@ -135,6 +135,7 @@ fn queue_hint(queue: &QueueView) -> String {
 /// The editor's keys for the selected row, with Ctrl+D once the task is saved.
 fn browse_hint(editor: &TaskEditor) -> String {
     let row_keys = match editor.selected_row() {
+        EditorRow::Agent => "←/→ agent · @path in the prompt names its files",
         EditorRow::Mode => "←/→ mode",
         EditorRow::Trigger(_) => "Enter edit · Del remove",
         _ => "Enter open",
@@ -587,6 +588,12 @@ fn editor_row_lines(
             prompt_preview(editor.prompt(), theme),
             theme,
         )],
+        EditorRow::Agent => vec![labelled(
+            selected,
+            "Agent",
+            agent_span(editor.agent(), selected, theme),
+            theme,
+        )],
         EditorRow::Mode => vec![labelled(
             selected,
             "Mode",
@@ -663,6 +670,18 @@ fn mode_span(mode: PermissionMode, selected: bool, theme: &Theme) -> Span<'stati
         Span::styled(format!("◂ {name} ▸"), theme.accent_style())
     } else {
         Span::raw(name)
+    }
+}
+
+/// The sub-agent each run is handed to, or `none`, with choice arrows while selected.
+fn agent_span(agent: Option<&str>, selected: bool, theme: &Theme) -> Span<'static> {
+    match (agent, selected) {
+        (agent, true) => Span::styled(
+            format!("◂ {} ▸", agent.unwrap_or("none")),
+            theme.accent_style(),
+        ),
+        (Some(agent), false) => Span::raw(agent.to_owned()),
+        (None, false) => Span::styled("none", theme.meta_style()),
     }
 }
 

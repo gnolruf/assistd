@@ -15,6 +15,7 @@ use assistd_voice::VoiceManager;
 
 use super::subsystems::McpServerStatus;
 use crate::admission::TurnAdmission;
+use crate::agent::OfferedAgents;
 use crate::bus::EventBus;
 use crate::presence::PresenceManager;
 use crate::vision::VisionRevalidator;
@@ -29,6 +30,7 @@ pub struct StatusService {
     pub(super) vision_revalidator: Option<Arc<VisionRevalidator>>,
     pub(super) mcp_servers: Arc<[McpServerStatus]>,
     pub(super) tools_disabled: Option<ToolsDisabled>,
+    pub(super) sub_agents: OfferedAgents,
     pub(super) web_search: Arc<ReadinessCell<ChildServerStatus>>,
     pub(super) documents: Arc<Extractor>,
     /// What the document index was last broadcast as doing.

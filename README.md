@@ -46,7 +46,9 @@ window-manager bindings), and integrates with the running compositor for context
 - **Sub-agents you define.** The model hands large or untrusted work to
   a sub-agent in a disposable sandbox. Beside the built-in kinds, each
   TOML file in `~/.config/assistd/agents/` defines one: when to pick
-  it, what it may reach, and its prompt (see [sub-agents](docs/agents.md)).
+  it, what it may reach, and its prompt. `@name` in a chat message, or a
+  task's Agent row, hands the work to the one you choose
+  (see [sub-agents](docs/agents.md)).
 - **Coarse presence.** `Active → Drowsy → Sleeping`. On NVIDIA GPUs
   the daemon watches VRAM and drops to `Sleeping` when another process
   (a game, a second model runner) claims the GPU, freeing all of its

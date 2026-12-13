@@ -6,14 +6,22 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use assistd_config::{AgentSpec, FORK_AGENT_NAME, McpServerName};
+use assistd_ipc::Handoff;
+use assistd_llm::ToolCall;
 use assistd_tools::{Tool, ToolError, ToolOutput, TurnContext};
 
 use crate::agent::{McpAccess, Permissions};
-use crate::orchestration::{MAX_PLAN_STEPS, Orchestrator, RelayDeps, RelayPolicy};
+use crate::orchestration::{
+    MAX_PLAN_STEPS, Orchestrator, RelayDeps, RelayPolicy, USER_IMAGE_PREFIX,
+};
 
 pub(crate) const RELAY: &str = "relay";
+
+/// Most characters of a handed-over message shown as its relay's description.
+const HANDOFF_DESCRIPTION_CHARS: usize = 60;
 
 const DESCRIPTION_INTRO: &str = "Hand work to another agent and get its final message back, \
      so that what it reads and tries stays out of this conversation. A fresh sub-agent works \
@@ -233,6 +241,34 @@ impl Tool for RelayTool {
     }
 }
 
+/// The `relay` call that starts `handoff`'s sub-agent on `text` as its whole task, with the
+/// handoff's inputs and each of the `images` the user sent with the text.
+pub(crate) fn handoff_call(handoff: &Handoff, text: &str, images: usize) -> ToolCall {
+    let attachments: Vec<String> = (1..=images)
+        .map(|position| format!("{USER_IMAGE_PREFIX}{position}"))
+        .collect();
+    ToolCall {
+        id: format!("handoff-{}", Uuid::new_v4().simple()),
+        name: RELAY.to_owned(),
+        arguments: json!({
+            "description": handoff_description(text),
+            "task": text,
+            "inputs": handoff.inputs,
+            "agent": handoff.agent,
+            "attachments": attachments,
+        }),
+    }
+}
+
+/// The first line of `text`, cut to [`HANDOFF_DESCRIPTION_CHARS`].
+fn handoff_description(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or_default();
+    match line.char_indices().nth(HANDOFF_DESCRIPTION_CHARS) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line.to_owned(),
+    }
+}
+
 /// The schema of one step run by an agent named in `agents`.
 fn step_schema(agents: &[&str]) -> Value {
     json!({
@@ -439,6 +475,33 @@ pub(crate) mod tests {
 
     /// The sub-agent sees its input mounted inside the quarantine; the relay's result
     /// names the file it was given.
+    #[tokio::test]
+    async fn the_relay_accepts_the_call_the_daemon_makes_for_a_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = relay_tool(&Arc::new(ScriptedBackend::new([])), dir.path());
+        let handoff = |agent: &str, inputs: &[&str]| Handoff {
+            agent: agent.into(),
+            inputs: inputs.iter().map(ToString::to_string).collect(),
+        };
+
+        let reads = handoff_call(&handoff("file_review", &["~/notes"]), "sum these up", 2);
+        tool.orchestrator.parse(&reads.arguments).unwrap();
+        assert_eq!(reads.arguments["attachments"], json!(["user:1", "user:2"]));
+
+        let long = format!("@web_research {}\nsecond line", "é".repeat(200));
+        let web = handoff_call(&handoff("web_research", &[]), &long, 0);
+        tool.orchestrator.parse(&web.arguments).unwrap();
+        assert_eq!(web.arguments["task"], long);
+        assert_eq!(
+            web.arguments["description"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            HANDOFF_DESCRIPTION_CHARS + 1
+        );
+    }
+
     #[tokio::test]
     async fn a_file_a_sub_agent_read_is_reported_by_the_relay_under_its_own_path() {
         let dir = tempfile::tempdir().unwrap();

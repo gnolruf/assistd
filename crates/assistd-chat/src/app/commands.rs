@@ -1,10 +1,12 @@
-//! Submitted input: slash commands and queries.
+//! Submitted input: slash commands, and queries with the sub-agent their `@` mention hands
+//! them to.
 
 use assistd_config::ConfigDocument;
-use assistd_ipc::{Request, RequestBody};
+use assistd_ipc::{Handoff, Request, RequestBody};
 use uuid::Uuid;
 
-use super::{App, BranchOp, Panel, PendingAttachment, RESUME_RECENCY_SECS, WireStream};
+use super::{App, BranchOp, ChatMode, Panel, PendingAttachment, RESUME_RECENCY_SECS, WireStream};
+use crate::mention::{mentioned_paths, mentions};
 use crate::settings::{PanelHost, SettingsPanel};
 
 /// A typed slash command with its trimmed argument.
@@ -56,6 +58,11 @@ pub(super) fn runs_offline(name: &str) -> bool {
     SlashCommand::parse(name).is_some_and(|command| !command.needs_daemon())
 }
 
+/// Whether `text` is a slash command rather than a message for the model.
+pub(super) fn is_chat_command(text: &str) -> bool {
+    SlashCommand::parse(text).is_some()
+}
+
 impl App {
     pub(super) fn submit_typed(&mut self, text: String) {
         match SlashCommand::parse(&text) {
@@ -64,7 +71,35 @@ impl App {
                 self.set_notice(&format!("{verb} needs the daemon, which is offline"));
             }
             Some(command) => self.run_slash_command(command),
-            None => self.submit_query(text),
+            None => match self.handoff_named_by(&text) {
+                Ok(handoff) => self.submit_query(text, handoff),
+                Err(refusal) => {
+                    self.output.push_error(&format!("[error] {refusal}"));
+                    self.input.set_buffer(text);
+                }
+            },
+        }
+    }
+
+    /// The handoff `text` asks for: the offered sub-agent it mentions as `@name`, shown the
+    /// paths it mentions. Errors when it mentions more than one sub-agent.
+    pub(super) fn handoff_named_by(&self, text: &str) -> Result<Option<Handoff>, String> {
+        let mut agents: Vec<&str> = Vec::new();
+        for mention in mentions(text) {
+            if self.offers_agent(mention.target) && !agents.contains(&mention.target) {
+                agents.push(mention.target);
+            }
+        }
+        match agents.as_slice() {
+            [] => Ok(None),
+            [agent] => Ok(Some(Handoff {
+                agent: (*agent).to_owned(),
+                inputs: mentioned_paths(text),
+            })),
+            [first, second, ..] => Err(format!(
+                "a message is handed to one sub-agent, and this one mentions @{first} and \
+                 @{second}"
+            )),
         }
     }
 
@@ -120,9 +155,19 @@ impl App {
         }
     }
 
-    fn submit_query(&mut self, text: String) {
+    /// Start a turn on `text`, handed to a sub-agent when `handoff` names one.
+    fn submit_query(&mut self, text: String, handoff: Option<Handoff>) {
         if self.generating() {
             self.set_notice("still generating, please wait");
+            return;
+        }
+        if let (Some(handoff), ChatMode::Plan) = (&handoff, self.mode) {
+            self.output.push_error(&format!(
+                "[error] @{}: a turn in plan mode is not handed to a sub-agent; Shift+Tab \
+                 leaves plan mode",
+                handoff.agent
+            ));
+            self.input.set_buffer(text);
             return;
         }
         let pending = std::mem::take(&mut self.pending_attachments);
@@ -137,7 +182,7 @@ impl App {
         for (name, protocol) in thumbnails {
             self.output.push_thumbnail(name, protocol);
         }
-        self.spawn_query(text, attachments);
+        self.spawn_query(text, attachments, handoff);
     }
 
     pub(crate) fn spawn_resume_or_new(&mut self) {

@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use assistd_utils::net::normalized_host_name;
 
-use crate::{ConfirmSource, PermissionMode};
+use crate::{ConfirmSource, Handoff, PermissionMode};
 
 /// Longest task name accepted, in characters.
 pub const MAX_TASK_NAME_CHARS: usize = 80;
@@ -232,6 +232,10 @@ pub struct TaskSpec {
     /// Finished runs kept, with their transcripts; `None` keeps the configured default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_runs: Option<KeptRuns>,
+    /// The sub-agent every run starts on the prompt before the model's first step; refused
+    /// at save when the daemon offers no such sub-agent or it is handed files it does not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Handoff>,
 }
 
 /// A condition that starts a run of its task.

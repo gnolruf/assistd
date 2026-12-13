@@ -2,8 +2,8 @@
 //! Each reports a failure as [`ChatEvent::WireError`] before its terminal event.
 
 use assistd_ipc::{
-    Attachment, Event, EventBody, ImageAttachment, IpcClient, IpcClientError, PermissionMode,
-    PlanMode, Request, RequestBody,
+    Attachment, Event, EventBody, Handoff, ImageAttachment, IpcClient, IpcClientError,
+    PermissionMode, PlanMode, Request, RequestBody,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -36,9 +36,15 @@ impl App {
         });
     }
 
-    /// Open a query dialog for `text` in the chat's mode and make it the active reply, whose
-    /// writer carries the permission mode and confirmation answers back to the daemon.
-    pub(super) fn spawn_query(&mut self, text: String, attachments: Vec<Attachment>) {
+    /// Open a query dialog for `text` in the chat's mode, handed to a sub-agent when
+    /// `handoff` names one, and make it the active reply, whose writer carries the
+    /// permission mode and confirmation answers back to the daemon.
+    pub(super) fn spawn_query(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        handoff: Option<Handoff>,
+    ) {
         let (writer_tx, writer_rx) = mpsc::channel::<Request>(QUERY_WRITER_CAPACITY);
         let plan = match self.mode {
             ChatMode::Act(PermissionMode::Manual) => PlanMode::Offered,
@@ -63,6 +69,7 @@ impl App {
                 text,
                 attachments: wire_attachments(attachments),
                 plan,
+                handoff,
             },
         );
         let ipc = self.ipc.clone();

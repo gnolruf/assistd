@@ -16,7 +16,7 @@ use self::events::TaskEvents;
 use self::plans::TaskPlans;
 use self::scheduler::TaskScheduler;
 use crate::admission::TurnAdmission;
-use crate::agent::AgentHost;
+use crate::agent::{AgentHost, HandoffRefused, OfferedAgents};
 use crate::bus::EventBus;
 use crate::planner::{PlanError, Planner};
 use crate::presence::{PresenceError, PresenceManager};
@@ -67,6 +67,9 @@ pub enum TaskError {
     AutoModeOff,
 
     #[error(transparent)]
+    HandoffRefused(#[from] HandoffRefused),
+
+    #[error(transparent)]
     Refine(#[from] TaskPlanError),
 
     #[error(transparent)]
@@ -112,6 +115,8 @@ pub(crate) struct TaskDeps {
     pub(crate) presence: Arc<PresenceManager>,
     pub(crate) vision_revalidator: Option<Arc<VisionRevalidator>>,
     pub(crate) tools: Arc<ToolCatalog>,
+    /// The sub-agents a task's runs can be handed to.
+    pub(crate) sub_agents: OfferedAgents,
     /// Told which paths enabled tasks watch, so only a run of the watching task may change one.
     pub(crate) watched_paths: Arc<WatchedPaths>,
     pub(crate) agents: AgentHost,

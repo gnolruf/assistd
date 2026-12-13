@@ -21,7 +21,7 @@ mod runs;
 mod trigger_form;
 
 use editor::{EditorAction, confirmation};
-pub(super) use editor::{EditorMode, EditorRow, TaskEditor, TriggerCheck, TriggerRow};
+pub(super) use editor::{EditorMode, EditorRow, RunOffers, TaskEditor, TriggerCheck, TriggerRow};
 pub(super) use prompt_box::RefineNote;
 use queue::QueueAction;
 pub(super) use queue::{QueueView, paused_prompts, waits_on};
@@ -150,16 +150,16 @@ pub(super) struct TasksPanel {
     editor: Option<TaskEditor>,
     outbox: Outbox,
     message: Option<Message>,
-    /// The daemon allows Auto mode, so the editor offers it.
-    auto_offered: bool,
+    /// What the editor offers a task's runs.
+    offers: RunOffers,
     queue: QueueView,
     runs: RunsView,
 }
 
 impl TasksPanel {
     /// An empty panel with its task list requested, showing `queue` until the next
-    /// broadcast; its editor offers Auto mode when `auto_offered`.
-    pub(super) fn new(auto_offered: bool, queue: Option<TaskQueueSnapshot>) -> Self {
+    /// broadcast; its editor chooses among `offers`.
+    pub(super) fn new(offers: RunOffers, queue: Option<TaskQueueSnapshot>) -> Self {
         let mut panel = Self {
             tab: PanelTab::Tasks,
             tasks: Vec::new(),
@@ -171,7 +171,7 @@ impl TasksPanel {
             editor: None,
             outbox: Outbox::default(),
             message: None,
-            auto_offered,
+            offers,
             queue: QueueView::default(),
             runs: RunsView::default(),
         };
@@ -413,12 +413,12 @@ impl TasksPanel {
 
     fn open_selected(&mut self) {
         let editor = match self.selected_row() {
-            ListRow::NewTask => TaskEditor::new_task(self.auto_offered),
+            ListRow::NewTask => TaskEditor::new_task(self.offers.clone()),
             ListRow::Undecodable(_) => return,
             ListRow::Task(index) => {
                 let task = &self.tasks[index];
                 let spec = task.spec.clone();
-                TaskEditor::existing(task.id, spec, self.auto_offered, &mut self.outbox)
+                TaskEditor::existing(task.id, spec, self.offers.clone(), &mut self.outbox)
             }
         };
         self.editor = Some(editor);

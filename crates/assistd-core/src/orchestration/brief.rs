@@ -14,7 +14,7 @@ use assistd_tools::{MountedInput, TurnContext};
 use assistd_utils::path::{expand_tilde_from_env, is_plain_file_name};
 
 /// Leads the `attachments` entry that names an image the user sent with the turn.
-const USER_IMAGE_PREFIX: &str = "user:";
+pub(crate) const USER_IMAGE_PREFIX: &str = "user:";
 
 /// Most images one brief may carry.
 const MAX_BRIEF_IMAGES: usize = 4;

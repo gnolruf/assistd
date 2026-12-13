@@ -41,6 +41,7 @@ pub(crate) mod test_lane;
 
 pub use answers::AnswerDirs;
 pub(crate) use answers::delete_answer_files;
+pub(crate) use brief::USER_IMAGE_PREFIX;
 pub(crate) use call::MAX_PLAN_STEPS;
 
 /// The result of a call whose web steps the user declined.

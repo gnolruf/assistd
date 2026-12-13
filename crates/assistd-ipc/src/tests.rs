@@ -59,6 +59,7 @@ fn voice_and_presence_request_cases() -> Vec<(Request, &'static str)> {
                 text: "hi".into(),
                 attachments: Vec::new(),
                 plan: PlanMode::Off,
+                handoff: None,
             }),
             r#"{"id":"r","type":"query","text":"hi"}"#,
         ),
@@ -70,6 +71,7 @@ fn voice_and_presence_request_cases() -> Vec<(Request, &'static str)> {
                     &[0xDE, 0xAD, 0xBE, 0xEF],
                 )],
                 plan: PlanMode::Off,
+                handoff: None,
             }),
             r#"{"id":"r","type":"query","text":"describe this","attachments":[{"mime":"image/png","data_base64":"3q2+7w=="}]}"#,
         ),
@@ -78,8 +80,21 @@ fn voice_and_presence_request_cases() -> Vec<(Request, &'static str)> {
                 text: "tidy the repo".into(),
                 attachments: Vec::new(),
                 plan: PlanMode::Planning,
+                handoff: None,
             }),
             r#"{"id":"r","type":"query","text":"tidy the repo","plan":"planning"}"#,
+        ),
+        (
+            request(RequestBody::Query {
+                text: "@rust_review @~/app/src the parser".into(),
+                attachments: Vec::new(),
+                plan: PlanMode::Off,
+                handoff: Some(Handoff {
+                    agent: "rust_review".into(),
+                    inputs: vec!["~/app/src".into()],
+                }),
+            }),
+            r#"{"id":"r","type":"query","text":"@rust_review @~/app/src the parser","handoff":{"agent":"rust_review","inputs":["~/app/src"]}}"#,
         ),
         (
             request(RequestBody::PlanVerdict {
@@ -578,8 +593,13 @@ fn confirmation_and_status_event_cases() -> Vec<(Event, &'static str)> {
                 model_name: "Qwen3-14B-GGUF:Q4_K_M".into(),
                 auto_mode: true,
                 default_mode: PermissionMode::AcceptEdits,
+                agents: vec![OfferedAgent {
+                    name: "file_review".into(),
+                    description: "For large files.".into(),
+                    reads_files: true,
+                }],
             }),
-            r#"{"id":"r","type":"capabilities","vision":true,"model_name":"Qwen3-14B-GGUF:Q4_K_M","auto_mode":true,"default_mode":"accept_edits"}"#,
+            r#"{"id":"r","type":"capabilities","vision":true,"model_name":"Qwen3-14B-GGUF:Q4_K_M","auto_mode":true,"default_mode":"accept_edits","agents":[{"name":"file_review","description":"For large files.","reads_files":true}]}"#,
         ),
         (
             event(EventBody::Status {
@@ -794,6 +814,10 @@ fn sample_task_spec() -> TaskSpec {
         allowed_hosts: vec!["Example.org".to_string().try_into().unwrap()],
         announce: true,
         kept_runs: Some(KeptRuns::try_from(200).unwrap()),
+        handoff: Some(Handoff {
+            agent: "file_review".into(),
+            inputs: Vec::new(),
+        }),
     }
 }
 
@@ -848,7 +872,7 @@ fn sample_plan() -> Plan {
 
 const SAMPLE_PLAN_WIRE: &str = r#"{"id":"p1","summary":"read and summarize","steps":[{"description":"list mail","actions":[{"action":{"kind":"program","program":"git","subcommand":"status"},"outlook":"judge_decides"},{"action":{"kind":"web_host","host":"example.org"},"outlook":"unasked"},{"action":{"kind":"mcp_tool","name":"mcp__mail__list","definition":"5f2a"},"problem":"no such tool","outlook":"asks"},{"action":{"kind":"app","desktop_entry":"firefox.desktop"},"outlook":"asks"},{"action":{"kind":"write","under":"/home/u/notes"},"outlook":"unasked"}]}]}"#;
 
-const SAMPLE_TASK_SPEC_WIRE: &str = r#"{"name":"digest","prompt":"summarize my inbox","triggers":[{"kind":"manual"},{"kind":"at","at":"2026-11-04T23:00:00"},{"kind":"schedule","cron":"0 9 * * 1-5","missed":"skip"},{"kind":"event","event":{"kind":"daemon_started"},"cooldown_secs":0},{"kind":"event","event":{"kind":"path_changed","path":"/home/u/inbox","debounce_secs":5},"cooldown_secs":300},{"kind":"event","event":{"kind":"task_finished","task":3,"outcome":"failed"},"cooldown_secs":60}],"enabled":true,"mode":"accept_edits","allowed_hosts":["example.org"],"announce":true,"kept_runs":200}"#;
+const SAMPLE_TASK_SPEC_WIRE: &str = r#"{"name":"digest","prompt":"summarize my inbox","triggers":[{"kind":"manual"},{"kind":"at","at":"2026-11-04T23:00:00"},{"kind":"schedule","cron":"0 9 * * 1-5","missed":"skip"},{"kind":"event","event":{"kind":"daemon_started"},"cooldown_secs":0},{"kind":"event","event":{"kind":"path_changed","path":"/home/u/inbox","debounce_secs":5},"cooldown_secs":300},{"kind":"event","event":{"kind":"task_finished","task":3,"outcome":"failed"},"cooldown_secs":60}],"enabled":true,"mode":"accept_edits","allowed_hosts":["example.org"],"announce":true,"kept_runs":200,"handoff":{"agent":"file_review"}}"#;
 
 fn task_request_cases() -> Vec<(Request, &'static str)> {
     let save_wire = format!(
@@ -874,6 +898,7 @@ fn task_request_cases() -> Vec<(Request, &'static str)> {
                     allowed_hosts: Vec::new(),
                     announce: false,
                     kept_runs: None,
+                    handoff: None,
                     triggers: Vec::new(),
                     ..sample_task_spec()
                 },

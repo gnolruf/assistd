@@ -4,13 +4,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistd_ipc::Attachment;
+use assistd_ipc::{Attachment, Handoff};
 use assistd_llm::{LlmBackend, LlmHealthProbe, LlmResult, TurnBackend};
 
 mod definition;
 mod dispatch;
 mod fork;
 pub(crate) mod kept;
+mod offered;
 mod outcome;
 mod recovery;
 mod run;
@@ -18,6 +19,7 @@ mod shown;
 mod yielding;
 
 pub use definition::{AgentDefinition, AgentLimits, McpAccess, Permissions};
+pub use offered::{HandoffRefused, OfferedAgents};
 pub use outcome::{AgentEnd, AgentOutcome, Written};
 
 /// Where the daemon's agents run: the backend whose server they share, the probe a step
@@ -90,11 +92,15 @@ impl Agent {
     }
 }
 
-/// What an agent's turn is asked: the text, and any images sent with it.
+/// What an agent's turn is asked: the text, any images sent with it, and the sub-agent
+/// its user handed it to.
 #[derive(Debug)]
 pub struct AgentTask {
     pub text: String,
     pub attachments: Vec<Attachment>,
+    /// The sub-agent started on `text` before the model's first step, through the `relay`
+    /// the agent must be offered.
+    pub handoff: Option<Handoff>,
 }
 
 impl From<String> for AgentTask {
@@ -102,6 +108,7 @@ impl From<String> for AgentTask {
         Self {
             text,
             attachments: Vec::new(),
+            handoff: None,
         }
     }
 }

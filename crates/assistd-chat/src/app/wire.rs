@@ -82,6 +82,7 @@ impl App {
     /// Drop the indicator state the daemon last reported, which may no longer hold.
     fn on_daemon_unreachable(&mut self) {
         self.daemon_reachable = false;
+        self.refresh_completion();
         self.document_activity = DocumentActivity::default();
         self.presence_state = None;
         self.listening = VoiceCaptureState::Idle;
@@ -269,9 +270,12 @@ impl App {
                 vision,
                 model_name,
                 auto_mode,
+                agents,
                 ..
             } => {
                 self.vision_enabled = vision;
+                self.agents = agents;
+                self.refresh_completion();
                 self.offer_auto_mode(auto_mode);
                 if !model_name.is_empty() {
                     self.output.set_banner_model(&model_name);

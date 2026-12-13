@@ -186,6 +186,8 @@ impl StepJournal {
 #[derive(Debug, Clone, Default)]
 pub struct Seen {
     pub users: Vec<String>,
+    /// The calls of each assistant step appended without a model step.
+    pub pushed_tool_calls: Vec<Vec<ToolCall>>,
     pub tool_results: Vec<Vec<ToolResultPayload>>,
     /// The number of tool schemas offered to each step begun, finished or not.
     pub offered_tools: Vec<usize>,
@@ -288,6 +290,11 @@ impl ScriptedBackend {
 impl TurnBackend for ScriptedBackend {
     async fn push_user(&self, text: String, _attachments: Vec<Attachment>) -> LlmResult<()> {
         self.seen.lock().users.push(text);
+        Ok(())
+    }
+
+    async fn push_tool_calls(&self, calls: Vec<ToolCall>) -> LlmResult<()> {
+        self.seen.lock().pushed_tool_calls.push(calls);
         Ok(())
     }
 

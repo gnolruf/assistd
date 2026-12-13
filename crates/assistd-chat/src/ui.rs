@@ -20,7 +20,7 @@ use textwrap::core::display_width;
 
 use super::app::{
     AnswerTo, App, BranchListEntry, ChatMode, ConfirmChoice, ConfirmationPrompt, Panel,
-    ResumePicker, ResumeTab,
+    ResumePicker, ResumeTab, Suggestion,
 };
 use super::choice_list::ChoiceList;
 use super::output::{OutputPane, THUMBNAIL_ROWS, ThumbnailSlot, banner_lines};
@@ -37,7 +37,7 @@ mod tasks;
 mod wakeword;
 
 const INPUT_PROMPT: &str = "> ";
-const SLASH_POPUP_MAX_ROWS: u16 = 6;
+const COMPLETION_POPUP_MAX_ROWS: u16 = 6;
 /// Wrapped script rows a collapsed confirmation prompt shows, its
 /// "more rows" marker included.
 const CONFIRM_COLLAPSED_ROWS: usize = 8;
@@ -85,7 +85,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
 }
 
 /// The transcript above the input line or the confirmation prompt, the
-/// slash popup over the transcript's bottom rows, then the permission-mode
+/// completion popup over the transcript's bottom rows, then the permission-mode
 /// line.
 fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
     let [chat_area, mode_area] =
@@ -103,11 +103,11 @@ fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) 
     app.set_output_height(output_area.height);
     render_output(frame, output_area, app, theme);
     if app.confirmation.is_none() && app.plan_review.is_none() {
-        render_slash_popup(
+        render_completion_popup(
             frame,
             output_area,
-            &app.slash_suggestions(),
-            app.slash_selected(),
+            app.completion_suggestions(),
+            app.completion_selected(),
             theme,
         );
     }
@@ -315,15 +315,15 @@ fn compact_age(secs: u64) -> String {
 
 /// Draw the suggestions over the bottom rows of `area`, clearing what
 /// they cover.
-fn render_slash_popup(
+fn render_completion_popup(
     frame: &mut Frame<'_>,
     area: Rect,
-    suggestions: &[&'static (&'static str, &'static str)],
+    suggestions: &[Suggestion],
     selected: usize,
     theme: &Theme,
 ) {
     let height = saturating_u16(suggestions.len())
-        .min(SLASH_POPUP_MAX_ROWS)
+        .min(COMPLETION_POPUP_MAX_ROWS)
         .min(area.height);
     if area.width == 0 || height == 0 {
         return;
@@ -335,7 +335,7 @@ fn render_slash_popup(
     };
     let lines: Vec<Line<'_>> = list_window(selected, suggestions.len(), usize::from(height), 0)
         .map(|index| {
-            let (cmd, hint) = suggestions[index];
+            let Suggestion { label, hint, .. } = &suggestions[index];
             let (style, hint_style) = if index == selected {
                 (
                     theme.selection().add_modifier(Modifier::BOLD),
@@ -345,11 +345,11 @@ fn render_slash_popup(
                 (theme.accent_style(), theme.meta_style())
             };
             if hint.is_empty() {
-                Line::from(Span::styled(format!(" {cmd}"), style))
+                Line::from(Span::styled(format!(" {label}"), style))
             } else {
                 Line::from(vec![
-                    Span::styled(format!(" {cmd} "), style),
-                    Span::styled((*hint).to_string(), hint_style),
+                    Span::styled(format!(" {label} "), style),
+                    Span::styled(escape_controls_single_line(hint).into_owned(), hint_style),
                 ])
             }
         })

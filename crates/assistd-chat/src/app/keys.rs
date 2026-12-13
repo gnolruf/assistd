@@ -1,29 +1,13 @@
-//! Keyboard and mouse input: scrolling, toggles and the slash-command popup.
+//! Keyboard and mouse input: scrolling, toggles and the keys of the completion popup.
 
 use assistd_ipc::{Request, RequestBody};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use uuid::Uuid;
 
-use super::commands::runs_offline;
 use super::{App, ConfirmChoice, Panel, WireStream};
 use crate::input::{InputAction, paste_as_keys};
-use crate::selection::Selection;
 
 const MOUSE_WHEEL_STEP: u16 = 3;
-
-/// `(command, usage_hint)` pairs for the autocomplete popup.
-const SLASH_COMMANDS: &[(&str, &str)] = &[
-    ("/agents", ""),
-    ("/attach", "<path>"),
-    ("/exit", ""),
-    ("/fork", "<name>"),
-    ("/new", ""),
-    ("/resume", ""),
-    ("/settings", ""),
-    ("/tasks", ""),
-    ("/undo", ""),
-    ("/wakeword", ""),
-];
 
 impl App {
     pub(crate) fn on_mouse(&mut self, ev: MouseEvent) {
@@ -39,7 +23,7 @@ impl App {
     pub(crate) fn on_paste(&mut self, text: &str) {
         if !self.panel_shown() {
             self.input.insert_paste(text);
-            self.refresh_slash_state();
+            self.refresh_completion();
             return;
         }
         for key in paste_as_keys(text) {
@@ -86,38 +70,27 @@ impl App {
     /// Keys consumed before the input line sees them. Returns whether `ev`
     /// was consumed.
     fn on_shortcut_key(&mut self, ev: KeyEvent) -> bool {
-        let slash_active = !self.slash_suggestions().is_empty();
+        let completing = self.completion_shown();
         match ev.code {
             KeyCode::PageUp => self.output.scroll_page_up(self.last_output_height),
             KeyCode::PageDown => self.output.scroll_page_down(self.last_output_height),
-            KeyCode::Tab => self.on_tab(slash_active),
+            KeyCode::Tab if completing => self.accept_completion(),
+            KeyCode::Tab => {
+                self.output.toggle_last_expandable();
+            }
             KeyCode::Char('o') if ev.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.toggle_verbose();
             }
             KeyCode::Char('t') if ev.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.open_tasks_panel();
             }
-            KeyCode::Up if slash_active => {
-                self.slash_selected.previous();
-            }
-            KeyCode::Down if slash_active => {
-                let count = self.slash_suggestions().len();
-                self.slash_selected.next(count);
-            }
-            KeyCode::Esc if slash_active => self.slash_dismissed = true,
+            KeyCode::Up if completing => self.select_previous_completion(),
+            KeyCode::Down if completing => self.select_next_completion(),
+            KeyCode::Esc if completing => self.dismiss_completion(),
             KeyCode::Esc if self.generating() => self.interrupt_turn(),
             _ => return false,
         }
         true
-    }
-
-    fn on_tab(&mut self, slash_active: bool) {
-        if slash_active {
-            self.accept_slash_selection();
-            self.refresh_slash_state();
-        } else if !self.try_complete_attach_path() {
-            self.output.toggle_last_expandable();
-        }
     }
 
     /// Closing the panel keeps its theme only when nothing is left unsaved.
@@ -144,7 +117,7 @@ impl App {
 
     pub(super) fn on_input_key(&mut self, ev: KeyEvent) {
         let action = self.input.on_key(ev);
-        self.refresh_slash_state();
+        self.refresh_completion();
         match action {
             InputAction::None => {}
             InputAction::Submit(text) => self.submit_typed(text),
@@ -162,43 +135,5 @@ impl App {
         self.set_notice("interrupting…");
         let req = Request::new(Uuid::new_v4().to_string(), RequestBody::InterruptTurn);
         self.spawn_one_shot(req, WireStream::Status, "interrupt");
-    }
-
-    /// Empty when the popup should be hidden; only offline-capable commands while the daemon
-    /// is offline.
-    pub(crate) fn slash_suggestions(&self) -> Vec<&'static (&'static str, &'static str)> {
-        if self.slash_dismissed {
-            return Vec::new();
-        }
-        let buf = self.input.buffer();
-        if !buf.starts_with('/') || buf.chars().any(char::is_whitespace) {
-            return Vec::new();
-        }
-        SLASH_COMMANDS
-            .iter()
-            .filter(|(cmd, _)| cmd.starts_with(buf) && *cmd != buf)
-            .filter(|(cmd, _)| self.daemon_reachable || runs_offline(cmd))
-            .collect()
-    }
-
-    pub(crate) fn slash_selected(&self) -> usize {
-        self.slash_selected.index()
-    }
-
-    fn accept_slash_selection(&mut self) {
-        let suggestions = self.slash_suggestions();
-        if let Some((cmd, _)) = suggestions.get(self.slash_selected.index()).copied() {
-            self.input.set_buffer(cmd.to_string());
-        }
-    }
-
-    fn refresh_slash_state(&mut self) {
-        if !self.input.buffer().starts_with('/') {
-            self.slash_dismissed = false;
-            self.slash_selected = Selection::default();
-            return;
-        }
-        let count = self.slash_suggestions().len();
-        self.slash_selected.clamp(count);
     }
 }

@@ -194,6 +194,8 @@ erDiagram
         text allowed_hosts "JSON array"
         int announce
         int kept_runs "NULL keeps the configured default"
+        text agent "the sub-agent each run is handed to, NULL for none"
+        text agent_inputs "JSON array of the paths that sub-agent is shown"
     }
     task_runs {
         int id PK

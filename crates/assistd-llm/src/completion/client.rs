@@ -630,6 +630,20 @@ impl TurnBackend for LlamaClient {
         Ok(())
     }
 
+    async fn push_tool_calls(&self, calls: Vec<ToolCall>) -> LlmResult<()> {
+        let records = calls
+            .into_iter()
+            .map(|call| ToolCallRecord {
+                id: call.id,
+                name: call.name,
+                arguments: call.arguments.to_string(),
+            })
+            .collect();
+        let mut history = self.history.lock().await;
+        history.push_assistant_with_tool_calls(None, String::new(), records);
+        Ok(())
+    }
+
     async fn push_tool_results(&self, results: Vec<ToolResultPayload>) -> LlmResult<()> {
         let mut history = self.history.lock().await;
         for result in results {

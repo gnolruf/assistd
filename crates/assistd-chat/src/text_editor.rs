@@ -48,6 +48,10 @@ impl TextEditor {
         &self.text
     }
 
+    pub(crate) fn before_cursor(&self) -> &str {
+        &self.text[..self.cursor]
+    }
+
     /// Replaces the text and places the cursor at its end.
     pub(crate) fn set_text(&mut self, text: String) {
         self.cursor = text.len();

@@ -1,10 +1,11 @@
-//! The task editor: a task's name, prompt, permission mode, allowed hosts, announce flag,
-//! kept runs, triggers and enabled flag, saved through the daemon, which checks each trigger as written.
+//! The task editor: a task's name, prompt, agent, permission mode, allowed hosts, announce
+//! flag, kept runs, triggers and enabled flag, saved through the daemon, which checks each
+//! trigger as written.
 
 use assistd_config::ListItem;
 use assistd_ipc::{
-    HostName, KeptRuns, ModeRecommendation, PermissionMode, Plan, Request, RequestBody, TaskId,
-    TaskName, TaskPrompt, TaskRequest, TaskSpec, TaskTrigger,
+    Handoff, HostName, KeptRuns, ModeRecommendation, PermissionMode, Plan, Request, RequestBody,
+    TaskId, TaskName, TaskPrompt, TaskRequest, TaskSpec, TaskTrigger,
 };
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -12,6 +13,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::prompt_box::{PromptBox, RunPermissions};
 use super::trigger_form::{TriggerFields, TriggerForm, UpstreamChoice};
 use super::{Outbox, PendingOp};
+use crate::mention::mentioned_paths;
 use crate::selection::{Selection, cycled};
 use crate::settings::{Form, FormAction, ListAction, ListEditor};
 use crate::text_editor::{EditAction, EditorShape, TextEditor};
@@ -21,6 +23,7 @@ use crate::text_editor::{EditAction, EditorShape, TextEditor};
 pub(crate) enum EditorRow {
     Name,
     Prompt,
+    Agent,
     Mode,
     Hosts,
     Announce,
@@ -28,6 +31,15 @@ pub(crate) enum EditorRow {
     Enabled,
     Trigger(usize),
     AddTrigger,
+}
+
+/// What the daemon offers a task's runs.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RunOffers {
+    /// Auto mode is allowed, so the mode row offers it.
+    pub auto_mode: bool,
+    /// The names of the sub-agents a task can be handed to, which the agent row offers.
+    pub agents: Vec<String>,
 }
 
 /// What the daemon said of one trigger.
@@ -79,10 +91,11 @@ pub(crate) struct TaskEditor {
     stored: Option<TaskSpec>,
     name: String,
     prompt: String,
+    /// The sub-agent every run's prompt is handed to; `None` leaves it with the main agent.
+    agent: Option<String>,
     permission: PermissionMode,
     hosts: Vec<HostName>,
-    /// The daemon allows Auto mode, so the mode row offers it.
-    auto_offered: bool,
+    offers: RunOffers,
     announce: bool,
     /// `None` keeps the daemon's configured default.
     kept_runs: Option<KeptRuns>,
@@ -96,16 +109,17 @@ pub(crate) struct TaskEditor {
 }
 
 impl TaskEditor {
-    /// An empty, disabled task in Manual mode; Auto is offered when `auto_offered`.
-    pub(super) fn new_task(auto_offered: bool) -> Self {
+    /// An empty, disabled task in Manual mode with no agent, choosing among `offers`.
+    pub(super) fn new_task(offers: RunOffers) -> Self {
         Self {
             task: None,
             stored: None,
             name: String::new(),
             prompt: String::new(),
+            agent: None,
             permission: PermissionMode::Manual,
             hosts: Vec::new(),
-            auto_offered,
+            offers,
             announce: false,
             kept_runs: None,
             enabled: false,
@@ -120,12 +134,12 @@ impl TaskEditor {
     pub(super) fn existing(
         task: TaskId,
         spec: TaskSpec,
-        auto_offered: bool,
+        offers: RunOffers,
         outbox: &mut Outbox,
     ) -> Self {
         let mut editor = Self {
             task: Some(task),
-            ..Self::new_task(auto_offered)
+            ..Self::new_task(offers)
         };
         editor.load(spec, outbox);
         editor
@@ -141,6 +155,18 @@ impl TaskEditor {
 
     pub(crate) fn prompt(&self) -> &str {
         &self.prompt
+    }
+
+    pub(crate) fn agent(&self) -> Option<&str> {
+        self.agent.as_deref()
+    }
+
+    /// The agent row's sub-agent, shown the paths the prompt mentions as `@path`.
+    fn handoff(&self) -> Option<Handoff> {
+        self.agent.as_ref().map(|agent| Handoff {
+            agent: agent.clone(),
+            inputs: mentioned_paths(&self.prompt),
+        })
     }
 
     pub(crate) fn permission(&self) -> PermissionMode {
@@ -187,6 +213,7 @@ impl TaskEditor {
         [
             EditorRow::Name,
             EditorRow::Prompt,
+            EditorRow::Agent,
             EditorRow::Mode,
             EditorRow::Hosts,
             EditorRow::Announce,
@@ -206,6 +233,7 @@ impl TaskEditor {
             Some(spec) => {
                 self.name != spec.name.as_str()
                     || self.prompt != spec.prompt.as_str()
+                    || self.handoff() != spec.handoff
                     || self.permission != spec.mode
                     || self.hosts != spec.allowed_hosts
                     || self.announce != spec.announce
@@ -216,6 +244,7 @@ impl TaskEditor {
             None => {
                 !self.name.is_empty()
                     || !self.prompt.is_empty()
+                    || self.agent.is_some()
                     || self.permission != PermissionMode::Manual
                     || !self.hosts.is_empty()
                     || self.announce
@@ -329,6 +358,7 @@ impl TaskEditor {
     fn load(&mut self, spec: TaskSpec, outbox: &mut Outbox) {
         self.name = spec.name.as_str().to_string();
         self.prompt = spec.prompt.as_str().to_string();
+        self.agent = spec.handoff.as_ref().map(|handoff| handoff.agent.clone());
         self.permission = spec.mode;
         self.hosts.clone_from(&spec.allowed_hosts);
         self.announce = spec.announce;
@@ -453,9 +483,9 @@ impl TaskEditor {
         EditorAction::Stay
     }
 
-    /// ↑/↓ move, Enter or Space opens the row, ←/→ change the mode, Delete or Backspace
-    /// removes a trigger and Ctrl+D deletes the saved task, each after asking, Ctrl+S saves,
-    /// and Esc leaves, asking first when something is unsaved.
+    /// ↑/↓ move, Enter or Space opens the row, ←/→ change the agent or the mode, Delete or
+    /// Backspace removes a trigger and Ctrl+D deletes the saved task, each after asking,
+    /// Ctrl+S saves, and Esc leaves, asking first when something is unsaved.
     fn on_browse_key(
         &mut self,
         ev: KeyEvent,
@@ -474,6 +504,9 @@ impl TaskEditor {
             KeyCode::Down => self.selected.next(self.rows().len()),
             KeyCode::Esc if self.is_modified() => self.mode = EditorMode::Unsaved,
             KeyCode::Esc => return EditorAction::Close,
+            KeyCode::Left | KeyCode::Right if self.selected_row() == EditorRow::Agent => {
+                self.cycle_agent(ev.code == KeyCode::Right);
+            }
             KeyCode::Left | KeyCode::Right if self.selected_row() == EditorRow::Mode => {
                 self.cycle_permission(ev.code == KeyCode::Right);
             }
@@ -497,7 +530,7 @@ impl TaskEditor {
             EditorRow::Prompt => {
                 self.mode = EditorMode::Prompt(PromptBox::new(self.prompt.clone()));
             }
-            EditorRow::Mode => {}
+            EditorRow::Agent | EditorRow::Mode => {}
             EditorRow::Hosts => self.mode = EditorMode::Hosts(ListEditor::new(ListItem::Text)),
             EditorRow::Announce => self.announce = !self.announce,
             EditorRow::KeptRuns => {
@@ -521,6 +554,13 @@ impl TaskEditor {
         EditorAction::Stay
     }
 
+    /// Step to the next or previous of no agent and the sub-agents the daemon offers.
+    fn cycle_agent(&mut self, forward: bool) {
+        let offered = self.offers.agents.iter().map(|name| Some(name.as_str()));
+        let choices: Vec<Option<&str>> = std::iter::once(None).chain(offered).collect();
+        self.agent = cycled(&choices, self.agent.as_deref(), forward).map(str::to_owned);
+    }
+
     /// Step to the next or previous mode the daemon allows.
     fn cycle_permission(&mut self, forward: bool) {
         let modes = [
@@ -528,7 +568,7 @@ impl TaskEditor {
             PermissionMode::AcceptEdits,
             PermissionMode::Auto,
         ];
-        let offered = if self.auto_offered { 3 } else { 2 };
+        let offered = if self.offers.auto_mode { 3 } else { 2 };
         self.permission = cycled(&modes[..offered], self.permission, forward);
     }
 
@@ -628,6 +668,7 @@ impl TaskEditor {
             allowed_hosts: self.hosts.clone(),
             announce: self.announce,
             kept_runs: self.kept_runs,
+            handoff: self.handoff(),
         })
     }
 }

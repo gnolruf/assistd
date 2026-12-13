@@ -71,6 +71,43 @@ stderr each file it would refuse with the reason. `/agents` shows a refused
 file with its reason too, and the settings panel shows the same list,
 read-only, under **Sub-agents** on its Tools tab.
 
+## Picking one yourself
+
+Left alone, the main model decides whether a sub-agent gets the work, which
+one, and what it is told. To decide yourself, mention the agent's identifier
+with `@` anywhere in a chat message, and the paths it should read the same
+way:
+
+```
+@rust_review @~/projects/app/src check the error handling against my checklist
+```
+
+Your message is the agent's whole task, word for word: the daemon starts the
+agent on it before the main model takes a step, and the main model then
+answers from the agent's report. Nothing of the conversation goes with it, so
+write the message to stand alone. To have the main model brief an agent from
+what was said before, ask it in plain words instead.
+
+- **The agent.** Typing `@` lists the agents the daemon loaded, each with its
+  description; Tab takes the selected one. A message goes to one agent, and an
+  `@word` that names no agent is ordinary text.
+- **Its files.** An agent with `read` sees only the paths you mention:
+  `@~/…` or `@/…`, as many as you like, and `@"~/My Notes/a b.md"` when a path
+  holds spaces. After you take an agent that reads files, the list moves on to
+  your home directory; Tab takes an entry, a directory's opens, and `@` starts
+  another path. Mentioning a path for an agent without `read` is refused.
+- **Images.** Images attached to the message are sent to the agent with it.
+
+Once the report is back the turn goes on as any other, so the model can read
+the files the agent left, continue it or relay again. A message in plan mode
+is not handed to an agent.
+
+A saved task takes the same choice: the **Agent** row of the `/tasks` editor
+steps through the loaded agents with ←/→, and every run then starts that
+agent on the task's prompt, with the paths the prompt mentions as `@path`.
+The daemon refuses a task or a message that names an agent it did not load,
+such as one saved since it started.
+
 ## What a sub-agent is handed
 
 A sub-agent knows nothing of the conversation that started it. The model

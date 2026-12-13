@@ -28,7 +28,7 @@ use self::voice_handlers::HeardPrompt;
 use crate::PresenceError;
 use crate::admission::TurnAdmission;
 use crate::admission::activity::Work;
-use crate::agent::AgentHost;
+use crate::agent::{AgentHost, HandoffRefused};
 use crate::bus::{EventBus, EventSink};
 use crate::judge::{BackendJudgeModel, safety_judge};
 use crate::planner::Planner;
@@ -132,6 +132,12 @@ pub enum DispatchError {
 
     #[error("vision not available: model does not support images")]
     VisionUnsupported,
+
+    #[error(transparent)]
+    HandoffRefused(#[from] HandoffRefused),
+
+    #[error("a turn that starts in plan mode cannot be handed to a sub-agent")]
+    HandoffWhilePlanning,
 
     #[error(transparent)]
     Llm(#[from] LlmError),
@@ -240,6 +246,7 @@ impl AppState {
             presence: Arc::clone(&subsystems.presence),
             vision_revalidator: subsystems.vision_revalidator.clone(),
             tools: Arc::clone(&subsystems.tools),
+            sub_agents: subsystems.sub_agents.clone(),
             watched_paths: Arc::clone(&subsystems.watched_paths),
             agents: agents.clone(),
             planner: Arc::clone(&planner),
@@ -266,6 +273,7 @@ impl AppState {
             llm: Arc::clone(&subsystems.llm),
             presence: Arc::clone(&subsystems.presence),
             tools: Arc::clone(&subsystems.tools),
+            sub_agents: subsystems.sub_agents.clone(),
             agents,
             planner,
             vision_revalidator: subsystems.vision_revalidator.clone(),
@@ -290,6 +298,7 @@ impl AppState {
             vision_revalidator: subsystems.vision_revalidator.clone(),
             mcp_servers: Arc::clone(&subsystems.mcp_servers),
             tools_disabled: subsystems.tools_disabled.clone(),
+            sub_agents: subsystems.sub_agents.clone(),
             web_search: Arc::clone(&subsystems.web_search),
             documents: Arc::clone(&subsystems.documents),
             document_activity: documents.subscribe_activity(),
@@ -454,8 +463,10 @@ impl AppState {
                 text,
                 attachments,
                 plan,
+                handoff,
             } => {
-                let query = Query::typed(id, text, attachments, plan, requester.turn);
+                let query =
+                    Query::typed(id, text, attachments, plan, requester.turn).handed_to(handoff);
                 self.turns.handle_query(query, tx).await
             }
             RequestBody::PttStop => self.handle_ptt_stop(id, tx).await,
@@ -519,9 +530,7 @@ impl AppState {
             RequestBody::McpLogin { server } => self.mcp.handle_mcp_login(id, server, tx).await,
             RequestBody::McpLogout { server } => self.mcp.handle_mcp_logout(id, server, tx).await,
             RequestBody::McpStatus => self.mcp.handle_mcp_status(id, tx).await,
-            RequestBody::Task(task) => self
-                .tasks
-                .dispatch(id, task, tx)
+            RequestBody::Task(task) => Box::pin(self.tasks.dispatch(id, task, tx))
                 .await
                 .map_err(DispatchError::from),
             RequestBody::ConfirmResponse { confirm_id, .. } => {

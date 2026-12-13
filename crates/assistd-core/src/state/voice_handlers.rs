@@ -208,6 +208,7 @@ impl VoiceService {
             attachments: Vec::new(),
             origin: TurnOrigin::Voice,
             plan: PlanMode::Off,
+            handoff: None,
         };
         Ok(Some(HeardPrompt { query, cancel }))
     }

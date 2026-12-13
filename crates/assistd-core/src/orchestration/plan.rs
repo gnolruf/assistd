@@ -411,6 +411,7 @@ impl Orchestrator {
         let task = AgentTask {
             text: self.task_with_handed(step.brief.task, handed, &quarantine.input_dir(), &inputs),
             attachments: images,
+            handoff: None,
         };
         let child = self
             .deps

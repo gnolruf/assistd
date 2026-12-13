@@ -12,7 +12,7 @@ use tracing::{Instrument, debug, warn};
 
 use assistd_config::{Config, EmbeddingConfig};
 use assistd_embed::EmbedderHandle;
-use assistd_ipc::{Attachment, EventBody, ImageAttachment, PlanMode};
+use assistd_ipc::{Attachment, EventBody, Handoff, ImageAttachment, PlanMode};
 use assistd_llm::{LlmBackend, LlmError, LlmEvent, SlotAssignment, SlotHolder};
 use assistd_memory::{PersistedMessage, RecallStore, SessionId};
 use assistd_tools::{ConfirmRouter, HostReads, SpareLanes, ToolCatalog, TurnContext, VoiceGate};
@@ -28,7 +28,7 @@ use super::wire::decode_wire_attachments;
 use super::{DispatchError, FailedStep, default_permission_mode};
 use crate::admission::interaction::InteractionTurn;
 use crate::admission::{MainLaneTurn, TurnAdmission};
-use crate::agent::{Agent, AgentDefinition, AgentHost, AgentTask};
+use crate::agent::{Agent, AgentDefinition, AgentHost, AgentTask, OfferedAgents};
 use crate::bus::{EventBus, EventSink};
 use crate::documents::system_prompt;
 use crate::judge::{BackendJudgeModel, safety_judge};
@@ -49,6 +49,8 @@ pub struct Query {
     pub attachments: Vec<ImageAttachment>,
     pub origin: TurnOrigin,
     pub plan: PlanMode,
+    /// The sub-agent started on the text before the model's first step.
+    pub handoff: Option<Handoff>,
 }
 
 impl Query {
@@ -66,7 +68,13 @@ impl Query {
             attachments,
             origin: TurnOrigin::Typed(turn),
             plan,
+            handoff: None,
         }
+    }
+
+    /// The query with its text handed to the sub-agent `handoff` names.
+    pub(super) fn handed_to(self, handoff: Option<Handoff>) -> Self {
+        Self { handoff, ..self }
     }
 }
 
@@ -125,6 +133,7 @@ pub(super) struct TurnDeps {
     pub(super) llm: Arc<dyn LlmBackend>,
     pub(super) presence: Arc<PresenceManager>,
     pub(super) tools: Arc<ToolCatalog>,
+    pub(super) sub_agents: OfferedAgents,
     pub(super) agents: AgentHost,
     pub(super) planner: Arc<Planner>,
     pub(super) vision_revalidator: Option<Arc<VisionRevalidator>>,
@@ -209,8 +218,10 @@ impl TurnService {
             attachments: wire_attachments,
             origin,
             plan,
+            handoff,
         } = query;
         let _cancel_on_return = cancel.clone().drop_guard();
+        self.check_handoff(handoff.as_ref(), plan)?;
         let attachments = decode_wire_attachments(wire_attachments)?;
         let Some((daemon_awake, main_lane)) = self.admit_turn(&id, &text, tx, &cancel).await?
         else {
@@ -239,8 +250,12 @@ impl TurnService {
         let turn = origin
             .into_turn_context(&id, &self.deps)
             .reading_into(self.active_branch_host_reads().await);
-        let agent_task =
-            self.spawn_agent_task(turn, (text, attachments), plan, llm_tx, cancel.clone());
+        let task = AgentTask {
+            text,
+            attachments,
+            handoff,
+        };
+        let agent_task = self.spawn_agent_task(turn, task, plan, llm_tx, cancel.clone());
 
         let (speech, speech_rx) = SpeechPipeline::new(&self.deps.config.voice.synthesis);
         let voice_output = self.deps.voice.speech();
@@ -281,6 +296,23 @@ impl TurnService {
         if self.session_lapse.lapsed() && !self.chat_focus.open() {
             self.deps.branches.begin_session_for_turn(id, tx).await;
         }
+    }
+
+    /// Errors when a turn under `plan` cannot be handed over as `handoff` asks: the daemon
+    /// offers no such sub-agent, it is handed files it does not read, or the turn starts
+    /// planning, where nothing is relayed.
+    fn check_handoff(
+        &self,
+        handoff: Option<&Handoff>,
+        plan: PlanMode,
+    ) -> Result<(), DispatchError> {
+        let Some(handoff) = handoff else {
+            return Ok(());
+        };
+        if plan == PlanMode::Planning {
+            return Err(DispatchError::HandoffWhilePlanning);
+        }
+        Ok(self.deps.sub_agents.check(handoff)?)
     }
 
     fn require_vision_for(&self, attachments: &[Attachment]) -> Result<(), DispatchError> {
@@ -412,17 +444,17 @@ impl TurnService {
         self.deps.config.memory.enabled && embedding.enabled && embedding.auto_inject
     }
 
-    /// Run the agent of `turn` on the prompt under `plan`, starting it planning when asked to.
+    /// Run the agent of `turn` on `task` under `plan`, starting it planning when asked to.
     fn spawn_agent_task(
         &self,
         turn: TurnContext,
-        (text, attachments): (String, Vec<Attachment>),
+        task: AgentTask,
         plan: PlanMode,
         llm_tx: mpsc::Sender<LlmEvent>,
         cancel: CancellationToken,
     ) -> AbortOnDropHandle<Result<(), LlmError>> {
         let turn = turn
-            .with_user_images(&attachments)
+            .with_user_images(&task.attachments)
             .with_spare_lanes(Arc::clone(&self.deps.admission) as Arc<dyn SpareLanes>);
         let agent = self.query_agent(&turn, plan);
         if plan == PlanMode::Planning
@@ -432,7 +464,6 @@ impl TurnService {
         }
         AbortOnDropHandle::new(tokio::spawn(
             async move {
-                let task = AgentTask { text, attachments };
                 let outcome = agent.run(task, &turn, llm_tx, cancel).await;
                 outcome.end.into_result()
             }

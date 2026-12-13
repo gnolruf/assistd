@@ -728,6 +728,20 @@ with `AgentCatalog::store`, which makes every check a load makes before it
 writes, and a built-in definition opens in no form. The form's MCP servers
 row opens the settings panel's server list over the config's servers, ticks
 the ones the agent may call, and saves a change to a server to the config.
+The same specs are the daemon's `OfferedAgents`, which `Capabilities` lists by
+name, description and whether the agent reads files, for the chat to complete
+after `@` and the task editor to offer in its Agent row. A `Query` or a
+`TaskSpec` may carry a `Handoff`: one agent's name and the paths it is shown.
+The chat builds it from the message's `@name` and `@path` mentions, the task
+editor from its Agent row and the prompt's `@path` mentions; the daemon parses
+no mention. It checks the handoff against the specs before the turn asks
+admission, or at save and again as a run starts, and refuses a name it does
+not hold, paths for an agent without `read`, or a query that starts planning.
+The handoff reaches the agent loop on `AgentTask`. After the user message the
+loop appends a `relay` call of its own making, whose `task` is the message as
+typed, and dispatches it as it would a call the model made, so the call is
+confirmed, shown, saved and replayed like any other. The model's first step
+comes after the report, with nothing forced on it.
 The tool's schema and description list the roles, and the wire and the
 database carry a step's role by name. A step naming inputs for a role without
 `read`, or sites for one without `web_access`, is refused as invalid arguments
@@ -1079,7 +1093,9 @@ last refine was of the same prompt.
 In the TUI, `/tasks` opens a panel over these requests alone, since tasks
 live in the daemon's store rather than `config.toml`. It lists each task
 with its triggers, next fire, last outcome and whether it is enabled; its
-editor saves the name, prompt, mode (Auto only when the daemon offers it),
+editor saves the name, prompt, the sub-agent every run's prompt is handed to
+(one of those the daemon offers, or none) with the paths the prompt mentions
+as `@path`, mode (Auto only when the daemon offers it),
 allowed hosts, triggers and enabled flag. Ctrl+R in the prompt box refines its
 text under the editor's mode and hosts without drawing the planning turn; Esc
 cancels it. The rewrite replaces the box's text, unapplied, with the

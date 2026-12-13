@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use assistd_config::{AgentCatalog, AgentSpec, Config};
 use assistd_core::planner::PlanningTools;
-use assistd_core::{BuildToolsDeps, McpServerStatus, RelayDeps};
+use assistd_core::{BuildToolsDeps, McpServerStatus, OfferedAgents, RelayDeps};
 use assistd_memory::SessionId;
 use assistd_tools::{
     ConfirmationGate, IpcConfirmationGate, MemoryOps, PinnedApprovalGate, SandboxInfo,
@@ -27,6 +27,8 @@ use super::memory_init::MemorySubsystem;
 /// servers whose tools join them once each has connected.
 pub(super) struct ToolsSubsystem {
     pub registry: Arc<ToolRegistry>,
+    /// The sub-agents the registry's `relay` runs; none without a sandbox.
+    pub sub_agents: OfferedAgents,
     pub planning: PlanningTools,
     pub mcp_servers: Vec<McpServerStatus>,
     pub mcp_fleet: Option<Arc<McpFleet>>,
@@ -67,6 +69,7 @@ pub(super) fn init(
         ToolSandbox::Disabled(reason) => {
             return Ok(ToolsSubsystem {
                 registry: Arc::new(ToolRegistry::new()),
+                sub_agents: OfferedAgents::default(),
                 planning: PlanningTools::default(),
                 mcp_servers: Vec::new(),
                 mcp_fleet: None,
@@ -87,6 +90,7 @@ pub(super) fn init(
         deps.vision_gate.clone(),
     );
     let overflow_dir = config.tools.output.resolved_overflow_dir()?;
+    let agents = load_agents(config, config_path);
     let built = assistd_core::build_tools(BuildToolsDeps {
         config,
         config_path,
@@ -104,7 +108,7 @@ pub(super) fn init(
         window_manager: deps.window_manager,
         web_search: deps.web_search,
         relay: deps.relay,
-        agents: load_agents(config, config_path),
+        agents: agents.clone(),
         mcp_approvals,
     })?;
     info!(
@@ -114,6 +118,7 @@ pub(super) fn init(
     );
     Ok(ToolsSubsystem {
         registry: built.registry,
+        sub_agents: OfferedAgents::new(agents),
         planning: built.planning,
         mcp_servers,
         mcp_fleet,
