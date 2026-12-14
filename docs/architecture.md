@@ -736,7 +736,13 @@ The chat builds it from the message's `@name` and `@path` mentions, the task
 editor from its Agent row and the prompt's `@path` mentions; the daemon parses
 no mention. It checks the handoff against the specs before the turn asks
 admission, or at save and again as a run starts, and refuses a name it does
-not hold, paths for an agent without `read`, or a query that starts planning.
+not hold, paths for an agent without `read`, a path that is neither a regular
+file nor a directory, files that together hold more text than a `relay` step's
+inputs may, or a query that starts planning. A directory is not sized: the
+check returns an `AcceptedHandoff` that says one was named, and the `relay`
+call made for it sets `search_only`. A refused query runs no step and saves
+nothing; a task is saved before a path it names exists, and its run is
+refused then.
 The handoff reaches the agent loop on `AgentTask`. After the user message the
 loop appends a `relay` call of its own making, whose `task` is the message as
 typed, and dispatches it as it would a call the model made, so the call is

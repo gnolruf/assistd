@@ -825,6 +825,31 @@ fn accepting_an_agent_that_reads_files_goes_on_to_the_paths_it_is_shown() {
     assert_eq!(suggested(&app), ["@~/", "@/"]);
 }
 
+#[tokio::test]
+async fn enter_takes_the_selected_path_and_sends_a_bare_directory_only_once_the_popup_is_dismissed()
+{
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+    let root = dir.path().to_str().unwrap();
+    let (app, _rx) = test_app();
+    let mut app = app.with_agents(vec![offered("rust_review", true)]);
+
+    app.input.set_buffer(format!("@rust_review @{root}/"));
+    app.refresh_completion();
+    app.on_key(key(KeyCode::Enter));
+    assert_eq!(app.input.buffer(), format!("@rust_review @{root}/src/"));
+    assert!(
+        !app.generating(),
+        "a path still being completed is not sent"
+    );
+
+    app.on_key(key(KeyCode::Esc));
+    app.on_key(key(KeyCode::Enter));
+    assert!(app.generating());
+    assert_eq!(app.input.buffer(), "");
+}
+
 #[test]
 fn an_offline_daemon_limits_slash_commands_to_those_that_run_locally() {
     let (mut app, _rx) = test_app();

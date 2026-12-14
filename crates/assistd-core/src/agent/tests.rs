@@ -23,7 +23,7 @@ use assistd_tools::{
 use super::definition::DUPLICATE_CALL_LIMIT;
 use super::recovery::{TRUNCATION_NOTE, TRUNCATION_RETRY_LIMIT};
 use super::run::ToolBudgetExhausted;
-use super::{Agent, AgentDefinition, AgentHost, AgentTask};
+use super::{AcceptedHandoff, Agent, AgentDefinition, AgentHost, AgentTask};
 use crate::relay::RELAY;
 
 const TOOL_DEADLINE: Duration = Duration::from_secs(300);
@@ -250,9 +250,12 @@ async fn a_handed_over_turn_makes_its_relay_call_before_the_model_steps() {
     let task = AgentTask {
         text: text.into(),
         attachments: Vec::new(),
-        handoff: Some(Handoff {
-            agent: "file_review".into(),
-            inputs: vec!["~/logs".into()],
+        handoff: Some(AcceptedHandoff {
+            handoff: Handoff {
+                agent: "file_review".into(),
+                inputs: vec!["~/logs".into()],
+            },
+            searches: true,
         }),
     };
     let (res, _events) = run_task(
@@ -273,6 +276,7 @@ async fn a_handed_over_turn_makes_its_relay_call_before_the_model_steps() {
     assert_eq!(call.arguments["agent"], "file_review");
     assert_eq!(call.arguments["task"], text);
     assert_eq!(call.arguments["inputs"], serde_json::json!(["~/logs"]));
+    assert_eq!(call.arguments["search_only"], true);
     assert_eq!(seen.tool_results[0][0].call_id, call.id);
     assert_eq!(seen.offered_tools.len(), 1, "the model steps once, after");
 }

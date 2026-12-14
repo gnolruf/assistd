@@ -9,11 +9,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use assistd_config::{AgentSpec, FORK_AGENT_NAME, McpServerName};
-use assistd_ipc::Handoff;
 use assistd_llm::ToolCall;
 use assistd_tools::{Tool, ToolError, ToolOutput, TurnContext};
 
-use crate::agent::{McpAccess, Permissions};
+use crate::agent::{AcceptedHandoff, McpAccess, OfferedAgents, Permissions};
 use crate::orchestration::{
     MAX_PLAN_STEPS, Orchestrator, RelayDeps, RelayPolicy, USER_IMAGE_PREFIX,
 };
@@ -123,6 +122,15 @@ impl RelayTool {
         Self {
             orchestrator: Orchestrator::new(deps, policy, agents),
         }
+    }
+
+    /// The sub-agents a turn or a task may be handed to, with the size of the files one
+    /// reads through.
+    pub(crate) fn offered_agents(&self) -> OfferedAgents {
+        OfferedAgents::new(
+            self.orchestrator.agents(),
+            self.orchestrator.input_limit_tokens(),
+        )
     }
 
     /// One line per kind of sub-agent for the tool description: its name, what it
@@ -241,9 +249,10 @@ impl Tool for RelayTool {
     }
 }
 
-/// The `relay` call that starts `handoff`'s sub-agent on `text` as its whole task, with the
-/// handoff's inputs and each of the `images` the user sent with the text.
-pub(crate) fn handoff_call(handoff: &Handoff, text: &str, images: usize) -> ToolCall {
+/// The `relay` call that starts `accepted`'s sub-agent on `text` as its whole task, with the
+/// handoff's inputs, searched rather than sized when one is a directory, and each of the
+/// `images` the user sent with the text.
+pub(crate) fn handoff_call(accepted: &AcceptedHandoff, text: &str, images: usize) -> ToolCall {
     let attachments: Vec<String> = (1..=images)
         .map(|position| format!("{USER_IMAGE_PREFIX}{position}"))
         .collect();
@@ -253,9 +262,10 @@ pub(crate) fn handoff_call(handoff: &Handoff, text: &str, images: usize) -> Tool
         arguments: json!({
             "description": handoff_description(text),
             "task": text,
-            "inputs": handoff.inputs,
-            "agent": handoff.agent,
+            "inputs": accepted.handoff.inputs,
+            "agent": accepted.handoff.agent,
             "attachments": attachments,
+            "search_only": accepted.searches,
         }),
     }
 }
@@ -391,7 +401,7 @@ pub(crate) mod tests {
     use tokio_util::sync::CancellationToken;
 
     use assistd_config::{AgentCatalog, Config, ToolsOutputConfig};
-    use assistd_ipc::{Access, Event, EventBody, RelayStepEnd};
+    use assistd_ipc::{Access, Event, EventBody, Handoff, RelayStepEnd};
     use assistd_llm::{
         Gate, LlmBackend, LlmError, ScriptedBackend, SlotAssignment, SlotDir, SlotStash, Step,
         ToolCall,
@@ -479,14 +489,31 @@ pub(crate) mod tests {
     async fn the_relay_accepts_the_call_the_daemon_makes_for_a_handoff() {
         let dir = tempfile::tempdir().unwrap();
         let tool = relay_tool(&Arc::new(ScriptedBackend::new([])), dir.path());
-        let handoff = |agent: &str, inputs: &[&str]| Handoff {
-            agent: agent.into(),
-            inputs: inputs.iter().map(ToString::to_string).collect(),
+        let handoff = |agent: &str, inputs: &[&str]| AcceptedHandoff {
+            handoff: Handoff {
+                agent: agent.into(),
+                inputs: inputs.iter().map(ToString::to_string).collect(),
+            },
+            searches: false,
         };
 
         let reads = handoff_call(&handoff("file_review", &["~/notes"]), "sum these up", 2);
         tool.orchestrator.parse(&reads.arguments).unwrap();
         assert_eq!(reads.arguments["attachments"], json!(["user:1", "user:2"]));
+
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("big.txt"), "x".repeat(12_000)).unwrap();
+        let directory = AcceptedHandoff {
+            searches: true,
+            ..handoff("file_review", &[&project.path().to_string_lossy()])
+        };
+        let searched = handoff_call(&directory, "find the bug", 0);
+        let call = tool.orchestrator.parse(&searched.arguments).unwrap();
+        let refusal = tool
+            .orchestrator
+            .check(&call, &TurnContext::default())
+            .await;
+        assert!(matches!(refusal, Ok(None)), "{refusal:?}");
 
         let long = format!("@web_research {}\nsecond line", "é".repeat(200));
         let web = handoff_call(&handoff("web_research", &[]), &long, 0);

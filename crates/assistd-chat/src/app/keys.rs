@@ -75,6 +75,9 @@ impl App {
             KeyCode::PageUp => self.output.scroll_page_up(self.last_output_height),
             KeyCode::PageDown => self.output.scroll_page_down(self.last_output_height),
             KeyCode::Tab if completing => self.accept_completion(),
+            KeyCode::Enter if ev.modifiers.is_empty() && self.completing_path() => {
+                self.accept_completion();
+            }
             KeyCode::Tab => {
                 self.output.toggle_last_expandable();
             }

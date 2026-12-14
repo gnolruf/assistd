@@ -247,7 +247,10 @@ impl TaskService {
             return Err(TaskError::AutoModeOff);
         }
         if let Some(handoff) = &spec.handoff {
-            self.deps.sub_agents.check(handoff)?;
+            match self.deps.sub_agents.check(handoff).await {
+                Err(refused) if !refused.names_missing_file() => return Err(refused.into()),
+                _ => {}
+            }
         }
         let stored = match task {
             Some(task) => self.deps.store.get(task).await?.spec.triggers,

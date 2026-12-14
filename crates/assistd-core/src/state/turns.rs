@@ -28,7 +28,7 @@ use super::wire::decode_wire_attachments;
 use super::{DispatchError, FailedStep, default_permission_mode};
 use crate::admission::interaction::InteractionTurn;
 use crate::admission::{MainLaneTurn, TurnAdmission};
-use crate::agent::{Agent, AgentDefinition, AgentHost, AgentTask, OfferedAgents};
+use crate::agent::{AcceptedHandoff, Agent, AgentDefinition, AgentHost, AgentTask, OfferedAgents};
 use crate::bus::{EventBus, EventSink};
 use crate::documents::system_prompt;
 use crate::judge::{BackendJudgeModel, safety_judge};
@@ -221,7 +221,7 @@ impl TurnService {
             handoff,
         } = query;
         let _cancel_on_return = cancel.clone().drop_guard();
-        self.check_handoff(handoff.as_ref(), plan)?;
+        let handoff = self.check_handoff(handoff.as_ref(), plan).await?;
         let attachments = decode_wire_attachments(wire_attachments)?;
         let Some((daemon_awake, main_lane)) = self.admit_turn(&id, &text, tx, &cancel).await?
         else {
@@ -298,21 +298,20 @@ impl TurnService {
         }
     }
 
-    /// Errors when a turn under `plan` cannot be handed over as `handoff` asks: the daemon
-    /// offers no such sub-agent, it is handed files it does not read, or the turn starts
-    /// planning, where nothing is relayed.
-    fn check_handoff(
+    /// `handoff` as the daemon accepts it for a turn under `plan`. Errors when the turn
+    /// starts planning, where nothing is relayed, or the daemon refuses the handoff.
+    async fn check_handoff(
         &self,
         handoff: Option<&Handoff>,
         plan: PlanMode,
-    ) -> Result<(), DispatchError> {
+    ) -> Result<Option<AcceptedHandoff>, DispatchError> {
         let Some(handoff) = handoff else {
-            return Ok(());
+            return Ok(None);
         };
         if plan == PlanMode::Planning {
             return Err(DispatchError::HandoffWhilePlanning);
         }
-        Ok(self.deps.sub_agents.check(handoff)?)
+        Ok(Some(self.deps.sub_agents.check(handoff).await?))
     }
 
     fn require_vision_for(&self, attachments: &[Attachment]) -> Result<(), DispatchError> {

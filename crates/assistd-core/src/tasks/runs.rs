@@ -370,11 +370,12 @@ impl TaskService {
             .on_lane(lane)
             .reading_into(host_reads);
         let handoff = spec.handoff.clone();
-        let checked = handoff
-            .as_ref()
-            .map_or(Ok(()), |handoff| self.deps.sub_agents.check(handoff));
+        let sub_agents = self.deps.sub_agents.clone();
         let agent_turn = async move {
-            checked?;
+            let handoff = match &handoff {
+                Some(handoff) => Some(sub_agents.check(handoff).await?),
+                None => None,
+            };
             let task = AgentTask {
                 text: prompt,
                 attachments: Vec::new(),

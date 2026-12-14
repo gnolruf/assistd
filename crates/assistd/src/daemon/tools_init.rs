@@ -108,7 +108,7 @@ pub(super) fn init(
         window_manager: deps.window_manager,
         web_search: deps.web_search,
         relay: deps.relay,
-        agents: agents.clone(),
+        agents,
         mcp_approvals,
     })?;
     info!(
@@ -118,7 +118,7 @@ pub(super) fn init(
     );
     Ok(ToolsSubsystem {
         registry: built.registry,
-        sub_agents: OfferedAgents::new(agents),
+        sub_agents: built.sub_agents,
         planning: built.planning,
         mcp_servers,
         mcp_fleet,

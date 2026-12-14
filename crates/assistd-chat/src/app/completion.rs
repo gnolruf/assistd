@@ -1,6 +1,7 @@
 //! The completion popup over the input line: chat commands, the path after `/attach`, and
 //! `@` mentions of sub-agents and paths. Accepting a row that needs something after it
-//! leaves the input where the popup completes that next.
+//! leaves the input where the popup completes that next. Tab accepts any row; Enter accepts
+//! a path's and sends the input otherwise.
 
 use std::fs;
 use std::path::PathBuf;
@@ -51,6 +52,8 @@ pub(super) struct CompletionPopup {
     suggestions: Vec<Suggestion>,
     /// How many characters before the cursor an accepted row replaces.
     replaced_chars: usize,
+    /// Whether the rows are the entries a path could go on to.
+    completes_path: bool,
     selected: Selection,
     /// Set by Esc; cleared once the text before the cursor completes nothing.
     dismissed: bool,
@@ -88,6 +91,15 @@ impl<'a> Completing<'a> {
         })
     }
 
+    /// Whether what is being completed is a path rather than a name.
+    fn is_path(&self) -> bool {
+        match self {
+            Self::Command(_) => false,
+            Self::AttachPath(_) => true,
+            Self::Mention { target, .. } => *target == "~" || is_path(target),
+        }
+    }
+
     /// The text an accepted row replaces.
     fn token(&self) -> &'a str {
         match self {
@@ -117,6 +129,11 @@ impl App {
 
     pub(super) fn completion_shown(&self) -> bool {
         !self.completion.suggestions.is_empty()
+    }
+
+    /// Whether the popup shows the entries a path could go on to.
+    pub(super) fn completing_path(&self) -> bool {
+        self.completion_shown() && self.completion.completes_path
     }
 
     pub(super) fn select_previous_completion(&mut self) {
@@ -163,6 +180,7 @@ impl App {
         let replaced_chars = token.chars().count();
         self.completion.selected.clamp(suggestions.len());
         self.completion.replaced_chars = replaced_chars;
+        self.completion.completes_path = completing.is_path();
         self.completion.suggestions = suggestions;
     }
 

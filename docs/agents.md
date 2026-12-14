@@ -94,8 +94,15 @@ what was said before, ask it in plain words instead.
 - **Its files.** An agent with `read` sees only the paths you mention:
   `@~/…` or `@/…`, as many as you like, and `@"~/My Notes/a b.md"` when a path
   holds spaces. After you take an agent that reads files, the list moves on to
-  your home directory; Tab takes an entry, a directory's opens, and `@` starts
-  another path. Mentioning a path for an agent without `read` is refused.
+  your home directory; Tab or Enter takes an entry, a directory's opens, and
+  `@` starts another path. While the list of a path is open Enter does not
+  send the message: to send one that ends in a directory, close the list with
+  Esc first. A mentioned file is read through, so files that together hold
+  more text than one agent can get through are refused. A mentioned directory
+  is not measured: the agent lists and searches it for what the message asks,
+  so say what to look for. A path that does not exist, or any path for an
+  agent without `read`, is refused too. A refused message never reaches the
+  model; ↑ brings it back to fix.
 - **Images.** Images attached to the message are sent to the agent with it.
 
 Once the report is back the turn goes on as any other, so the model can read
@@ -106,7 +113,9 @@ A saved task takes the same choice: the **Agent** row of the `/tasks` editor
 steps through the loaded agents with ←/→, and every run then starts that
 agent on the task's prompt, with the paths the prompt mentions as `@path`.
 The daemon refuses a task or a message that names an agent it did not load,
-such as one saved since it started.
+such as one saved since it started. A task's paths are held to the same rules
+as a message's, except that a task can be saved before a path it names
+exists; a run that still finds none fails before its first step.
 
 ## What a sub-agent is handed
 

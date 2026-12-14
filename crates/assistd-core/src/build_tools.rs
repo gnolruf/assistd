@@ -33,6 +33,7 @@ use assistd_utils::path::expand_tilde_from_env;
 use assistd_utils::readiness::ReadinessCell;
 use assistd_wm::WindowManager;
 
+use crate::agent::OfferedAgents;
 use crate::orchestration::{AnswerDirs, RelayDeps, RelayPolicy};
 use crate::planner::{PlanModeTool, PlanningTools};
 use crate::relay::RelayTool;
@@ -121,6 +122,8 @@ pub struct BuiltTools {
     /// What ordinary turns are offered.
     pub registry: Arc<ToolRegistry>,
     pub planning: PlanningTools,
+    /// The sub-agents the registry's `relay` runs.
+    pub sub_agents: OfferedAgents,
 }
 
 /// The tool sandbox for `config` (config dir and `answers` read-only, scratch and spill
@@ -245,6 +248,7 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         },
         agents,
     );
+    let sub_agents = relay.offered_agents();
     let commands = builtin_commands(BuiltinCommandDeps {
         bash_cfg,
         write_cfg,
@@ -263,12 +267,9 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         stored_search: stored_text.search_command(),
     });
 
-    let run = RunTool::new(Arc::new(commands), Arc::clone(&output_cap));
+    let run = run_tool(commands, &output_cap, scratch_dir.as_deref());
     let mut tools = ToolRegistry::with_output_cap(output_cap);
-    tools.register(match &scratch_dir {
-        Some(scratch_dir) => run.with_scratch_dir(scratch_dir),
-        None => run,
-    });
+    tools.register(run);
     tools.register(relay);
     if config.memory.enabled {
         tools.register(RememberTool::new(memory_ops));
@@ -276,6 +277,7 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
     Ok(BuiltTools {
         registry: Arc::new(tools),
         planning,
+        sub_agents,
     })
 }
 
@@ -514,6 +516,19 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         approved_apps,
     ));
     commands
+}
+
+/// `run` over `commands`, working in `scratch_dir` when there is one.
+fn run_tool(
+    commands: CommandRegistry,
+    output_cap: &Arc<OutputCap>,
+    scratch_dir: Option<&Path>,
+) -> RunTool {
+    let run = RunTool::new(Arc::new(commands), Arc::clone(output_cap));
+    match scratch_dir {
+        Some(scratch_dir) => run.with_scratch_dir(scratch_dir),
+        None => run,
+    }
 }
 
 fn clear_overflow_dir(overflow_dir: &Path) -> Result<(), BuildToolsError> {

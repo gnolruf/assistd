@@ -27,8 +27,8 @@ mod vram;
 
 pub use admission::activity::Work;
 pub use agent::{
-    Agent, AgentDefinition, AgentEnd, AgentHost, AgentLimits, AgentOutcome, AgentTask,
-    HandoffRefused, McpAccess, OfferedAgents, Permissions, Written,
+    AcceptedHandoff, Agent, AgentDefinition, AgentEnd, AgentHost, AgentLimits, AgentOutcome,
+    AgentTask, HandoffRefused, McpAccess, OfferedAgents, Permissions, Written,
 };
 pub use build_tools::{
     BuildToolsDeps, BuildToolsError, BuiltTools, build_tools, mcp_tool_approvals,
