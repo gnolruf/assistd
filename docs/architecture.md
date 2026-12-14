@@ -732,7 +732,8 @@ The same specs are the daemon's `OfferedAgents`, which `Capabilities` lists by
 name, description and whether the agent reads files, for the chat to complete
 after `@` and the task editor to offer in its Agent row. A `Query` or a
 `TaskSpec` may carry a `Handoff`: one agent's name and the paths it is shown.
-The chat builds it from the message's `@name` and `@path` mentions, the task
+The chat builds it from the message's `@name` and `@path` mentions, with a
+relative path made absolute and an image sent as an attachment instead, the task
 editor from its Agent row and the prompt's `@path` mentions; the daemon parses
 no mention. It checks the handoff against the specs before the turn asks
 admission, or at save and again as a run starts, and refuses a name it does

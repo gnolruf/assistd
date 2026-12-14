@@ -38,6 +38,7 @@ mod agents;
 mod app;
 mod bus;
 mod choice_list;
+mod file_search;
 mod focus;
 mod input;
 mod logging;

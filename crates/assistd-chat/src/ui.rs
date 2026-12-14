@@ -798,11 +798,6 @@ fn status_segments(app: &App) -> Vec<String> {
         Some(state) => segments.push(format!("model is {}", state.as_str())),
     }
     segments.extend(document_indicator(&app.document_activity));
-    match app.pending_attachments.len() {
-        0 => {}
-        1 => segments.push("1 attachment".into()),
-        count => segments.push(format!("{count} attachments")),
-    }
     segments
 }
 

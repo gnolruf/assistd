@@ -15,13 +15,13 @@ clap = { workspace = true }
 crossterm = { workspace = true }
 dirs = { workspace = true }
 futures-util = { workspace = true }
+ignore = { workspace = true }
 image = { workspace = true }
 pulldown-cmark = { workspace = true }
 ratatui = { workspace = true }
 ratatui-image = { workspace = true }
 rustix = { workspace = true }
 serde_json = { workspace = true }
-shlex = { workspace = true }
 textwrap = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 toml = { workspace = true }

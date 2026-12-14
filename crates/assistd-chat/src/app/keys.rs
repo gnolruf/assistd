@@ -123,7 +123,7 @@ impl App {
         self.refresh_completion();
         match action {
             InputAction::None => {}
-            InputAction::Submit(text) => self.submit_typed(text),
+            InputAction::Submit(text) => self.submit_typed(&text),
             InputAction::Quit => self.quit(),
         }
     }

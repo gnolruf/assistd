@@ -1,23 +1,26 @@
-//! The completion popup over the input line: chat commands, the path after `/attach`, and
-//! `@` mentions of sub-agents and paths. Accepting a row that needs something after it
-//! leaves the input where the popup completes that next. Tab accepts any row; Enter accepts
-//! a path's and sends the input otherwise.
+//! The completion popup over the input line: chat commands, and `@` mentions of sub-agents
+//! and paths. Accepting a row that needs something after it leaves the input where the
+//! popup completes that next. Tab accepts any row; Enter accepts an entry of a directory
+//! being listed and sends the input otherwise.
 
+use std::env;
 use std::fs;
 use std::path::PathBuf;
 
 use assistd_ipc::OfferedAgent;
 use assistd_utils::path::expand_tilde_from_env;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
-use super::App;
 use super::commands::{is_chat_command, runs_offline};
+use super::{App, ChatEvent};
+use crate::file_search::{best_matches, indexed_paths};
 use crate::mention::{is_path, mentioned_paths, mentions};
 use crate::selection::Selection;
 
 /// `(command, usage_hint)` pairs of the chat's commands.
 const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/agents", ""),
-    ("/attach", "<path>"),
     ("/exit", ""),
     ("/fork", "<name>"),
     ("/new", ""),
@@ -28,13 +31,8 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/wakeword", ""),
 ];
 
-/// Leads the path `/attach` loads, which the popup completes.
-const ATTACH_PREFIX: &str = "/attach ";
-
-/// Where a mentioned path may start.
-const PATH_ROOTS: [&str; 2] = ["~/", "/"];
-
-const PATH_ROOT_HINT: &str = "a file or directory for the sub-agent to read";
+/// Most paths under the working directory the popup offers for what was typed.
+const MAX_MATCHED_PATHS: usize = 50;
 
 /// One row of the completion popup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,27 +57,64 @@ pub(super) struct CompletionPopup {
     dismissed: bool,
 }
 
+/// The paths under the working directory, walked again each time a mention is begun.
+#[derive(Debug, Default)]
+pub(super) struct WorkingDirPaths {
+    /// As the last finished walk found them, nearest first.
+    indexed: Vec<String>,
+    walk: Walk,
+}
+
+impl WorkingDirPaths {
+    /// Walk the working directory on `tasks` for the paths a mention could mean: the first
+    /// time, and again when a mention is `begun`, unless a walk is under way. The paths
+    /// are sent on `chat_tx`.
+    fn start_walk(
+        &mut self,
+        begun: bool,
+        tasks: &mut JoinSet<()>,
+        chat_tx: &mpsc::Sender<ChatEvent>,
+    ) {
+        let due = match self.walk {
+            Walk::NotStarted => true,
+            Walk::UnderWay => false,
+            Walk::Finished => begun,
+        };
+        let Some(working_dir) = env::current_dir().ok().filter(|_| due) else {
+            return;
+        };
+        self.walk = Walk::UnderWay;
+        let chat_tx = chat_tx.clone();
+        tasks.spawn_blocking(move || {
+            let _ = chat_tx.blocking_send(ChatEvent::PathsIndexed(indexed_paths(&working_dir)));
+        });
+    }
+}
+
+#[derive(Debug, Default)]
+enum Walk {
+    #[default]
+    NotStarted,
+    UnderWay,
+    Finished,
+}
+
 /// What the text before the cursor is in the middle of.
 #[derive(Debug, PartialEq, Eq)]
 enum Completing<'a> {
     /// The chat command the input begins.
     Command(&'a str),
-    /// The path `/attach` is given.
-    AttachPath(&'a str),
     /// A mention: its whole text from the `@`, and its target so far.
     Mention { token: &'a str, target: &'a str },
 }
 
 impl<'a> Completing<'a> {
-    /// A command or its path only with the cursor at the end of `buffer`; a mention wherever
-    /// `before`, the text up to the cursor, ends inside one, unless `buffer` is a command.
+    /// A command only with the cursor at the end of `buffer`; a mention wherever `before`,
+    /// the text up to the cursor, ends inside one, unless `buffer` is a command.
     fn of(buffer: &'a str, before: &'a str) -> Option<Self> {
         let at_end = before.len() == buffer.len();
         if buffer.starts_with('/') && !buffer.contains(char::is_whitespace) {
             return at_end.then_some(Self::Command(buffer));
-        }
-        if let Some(path) = buffer.strip_prefix(ATTACH_PREFIX) {
-            return at_end.then_some(Self::AttachPath(path));
         }
         if is_chat_command(buffer) {
             return None;
@@ -91,19 +126,20 @@ impl<'a> Completing<'a> {
         })
     }
 
-    /// Whether what is being completed is a path rather than a name.
-    fn is_path(&self) -> bool {
-        match self {
-            Self::Command(_) => false,
-            Self::AttachPath(_) => true,
-            Self::Mention { target, .. } => *target == "~" || is_path(target),
-        }
+    /// Whether what is being completed is written as a path, whose directory is listed.
+    fn lists_directory(&self) -> bool {
+        matches!(self, Self::Mention { target, .. } if *target == "~" || is_path(target))
+    }
+
+    /// Whether what is being completed could be a path under the working directory.
+    fn searches_working_dir(&self) -> bool {
+        matches!(self, Self::Mention { .. }) && !self.lists_directory()
     }
 
     /// The text an accepted row replaces.
     fn token(&self) -> &'a str {
         match self {
-            Self::Command(token) | Self::AttachPath(token) | Self::Mention { token, .. } => token,
+            Self::Command(token) | Self::Mention { token, .. } => token,
         }
     }
 }
@@ -171,6 +207,11 @@ impl App {
             self.completion = CompletionPopup::default();
             return;
         };
+        if completing.searches_working_dir() {
+            let begun = completing.token() == "@";
+            self.working_dir_paths
+                .start_walk(begun, &mut self.tasks, &self.chat_tx);
+        }
         if self.completion.dismissed {
             return;
         }
@@ -180,21 +221,21 @@ impl App {
         let replaced_chars = token.chars().count();
         self.completion.selected.clamp(suggestions.len());
         self.completion.replaced_chars = replaced_chars;
-        self.completion.completes_path = completing.is_path();
+        self.completion.completes_path = completing.lists_directory();
         self.completion.suggestions = suggestions;
+    }
+
+    pub(super) fn on_paths_indexed(&mut self, indexed: Vec<String>) {
+        self.working_dir_paths = WorkingDirPaths {
+            indexed,
+            walk: Walk::Finished,
+        };
+        self.refresh_completion();
     }
 
     fn suggestions_for(&self, completing: &Completing<'_>) -> Vec<Suggestion> {
         match completing {
             Completing::Command(typed) => self.command_suggestions(typed),
-            Completing::AttachPath(typed) => path_entries(typed)
-                .into_iter()
-                .map(|entry| Suggestion {
-                    label: entry.name,
-                    hint: String::new(),
-                    replacement: entry.path,
-                })
-                .collect(),
             Completing::Mention { target, .. } => self.mention_suggestions(target),
         }
     }
@@ -209,53 +250,57 @@ impl App {
             .map(|(command, hint)| Suggestion {
                 label: (*command).to_owned(),
                 hint: (*hint).to_owned(),
-                replacement: accepted_command(command),
+                replacement: (*command).to_owned(),
             })
             .collect()
     }
 
-    /// The entries the path `target` could go on to, or the offered sub-agents whose names
-    /// it begins followed by where a path may start. None while no sub-agent is offered.
+    /// The entries a `target` written as a path could go on to. For any other, the offered
+    /// sub-agents whose names it begins, then the paths under the working directory it
+    /// matches: that directory's entries while nothing is typed.
     fn mention_suggestions(&self, target: &str) -> Vec<Suggestion> {
-        if !self.daemon_reachable || self.agents.is_empty() {
+        if !self.daemon_reachable {
             return Vec::new();
         }
         if target == "~" || is_path(target) {
-            return mentioned_path_suggestions(target);
+            return listed_path_suggestions(target);
         }
+        let mut suggestions = self.agent_suggestions(target);
+        if target.is_empty() {
+            suggestions.extend(listed_path_suggestions(target));
+        } else {
+            suggestions.extend(self.matched_path_suggestions(target));
+        }
+        suggestions
+    }
+
+    /// The offered sub-agents whose names `typed` begins; none once the message mentions one.
+    fn agent_suggestions(&self, typed: &str) -> Vec<Suggestion> {
         let buffer = self.input.buffer();
         let agent_chosen = mentions(buffer)
             .iter()
             .any(|mention| !mention.open && self.offers_agent(mention.target));
         let names_path = !mentioned_paths(buffer).is_empty();
-        let agents = self
-            .agents
+        self.agents
             .iter()
-            .filter(|agent| !agent_chosen && agent.name.starts_with(target))
-            .map(|agent| agent_suggestion(agent, names_path));
-        let roots = PATH_ROOTS
-            .iter()
-            .filter(|_| target.is_empty())
-            .map(|root| Suggestion {
-                label: format!("@{root}"),
-                hint: PATH_ROOT_HINT.to_owned(),
-                replacement: format!("@{root}"),
-            });
-        agents.chain(roots).collect()
+            .filter(|agent| !agent_chosen && agent.name.starts_with(typed))
+            .map(|agent| agent_suggestion(agent, names_path))
+            .collect()
+    }
+
+    fn matched_path_suggestions(&self, typed: &str) -> Vec<Suggestion> {
+        best_matches(&self.working_dir_paths.indexed, typed, MAX_MATCHED_PATHS)
+            .into_iter()
+            .map(|path| Suggestion {
+                label: path.to_owned(),
+                hint: String::new(),
+                replacement: path_mention(path, path.ends_with('/')),
+            })
+            .collect()
     }
 
     pub(super) fn offers_agent(&self, name: &str) -> bool {
         self.agents.iter().any(|agent| agent.name == name)
-    }
-}
-
-/// `command` as accepting it leaves the input: followed by a space when the popup completes
-/// its argument.
-fn accepted_command(command: &str) -> String {
-    if ATTACH_PREFIX.trim_end() == command {
-        ATTACH_PREFIX.to_owned()
-    } else {
-        command.to_owned()
     }
 }
 
@@ -264,7 +309,7 @@ fn accepted_command(command: &str) -> String {
 fn agent_suggestion(agent: &OfferedAgent, names_path: bool) -> Suggestion {
     let mention = format!("@{}", agent.name);
     let next = if agent.reads_files && !names_path {
-        "@~/"
+        "@"
     } else {
         ""
     };
@@ -275,7 +320,7 @@ fn agent_suggestion(agent: &OfferedAgent, names_path: bool) -> Suggestion {
     }
 }
 
-fn mentioned_path_suggestions(target: &str) -> Vec<Suggestion> {
+fn listed_path_suggestions(target: &str) -> Vec<Suggestion> {
     if target == "~" {
         return vec![Suggestion {
             label: "~/".to_owned(),

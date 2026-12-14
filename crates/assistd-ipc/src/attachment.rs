@@ -46,6 +46,16 @@ impl ImageMime {
         Self::ALL.into_iter().find(|format| format.as_str() == mime)
     }
 
+    /// The format a file name ending in `.extension` says it holds, whatever its case.
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        match extension.to_ascii_lowercase().as_str() {
+            "png" => Some(ImageMime::Png),
+            "jpg" | "jpeg" => Some(ImageMime::Jpeg),
+            "webp" => Some(ImageMime::Webp),
+            _ => None,
+        }
+    }
+
     /// Every accepted MIME type, comma-separated.
     pub fn supported_list() -> String {
         Self::ALL.map(Self::as_str).join(", ")

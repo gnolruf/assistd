@@ -12,7 +12,8 @@ use assistd_utils::time::saturating_millis;
 use super::super::ui::turn_summary;
 use super::{
     ActiveReply, AnswerTo, App, BranchListEntry, BranchOp, ChatEvent, ChatMode,
-    ConfirmationRequest, OWN_TURN_MEMORY, QueuedTranscription, WakeWordStream, WireStream,
+    ConfirmationRequest, MessageWithImages, OWN_TURN_MEMORY, QueuedTranscription, WakeWordStream,
+    WireStream,
 };
 
 impl App {
@@ -30,8 +31,16 @@ impl App {
             ChatEvent::Bus(event) => self.on_bus_event(event),
             ChatEvent::BusLost => self.on_bus_lost(),
             ChatEvent::BusRestored => self.on_bus_restored(),
-            ChatEvent::AttachLoaded(payload) => self.on_attach_loaded(*payload),
-            ChatEvent::AttachFailed { path, message } => self.on_attach_failed(&path, &message),
+            ChatEvent::ImagesLoaded(message) => {
+                let MessageWithImages {
+                    text,
+                    handoff,
+                    images,
+                } = *message;
+                self.submit_query(text, handoff, images);
+            }
+            ChatEvent::ImageRefused { text, refusal } => self.on_image_refused(text, &refusal),
+            ChatEvent::PathsIndexed(indexed) => self.on_paths_indexed(indexed),
         }
     }
 
@@ -243,7 +252,7 @@ impl App {
             EventBody::Transcription { text } if text.trim().is_empty() => {
                 self.set_notice("no speech detected");
             }
-            EventBody::Transcription { text } => self.begin_turn(&text, &[]),
+            EventBody::Transcription { text } => self.begin_turn(&text),
             output => {
                 if matches!(
                     output,
@@ -274,6 +283,8 @@ impl App {
                 ..
             } => {
                 self.vision_enabled = vision;
+                self.output
+                    .set_agent_names(agents.iter().map(|agent| agent.name.clone()).collect());
                 self.agents = agents;
                 self.refresh_completion();
                 self.offer_auto_mode(auto_mode);
@@ -425,7 +436,7 @@ impl App {
                 if let Some(queued) = self.queued_transcription.take()
                     && queued.id == id
                 {
-                    self.begin_turn(&queued.text, &[]);
+                    self.begin_turn(&queued.text);
                 }
                 true
             }
@@ -460,13 +471,8 @@ impl App {
     }
 
     /// Echo the prompt and open an assistant block for its reply.
-    pub(super) fn begin_turn(&mut self, text: &str, attachment_names: &[String]) {
-        if attachment_names.is_empty() {
-            self.output.push_user(text);
-        } else {
-            self.output
-                .push_user_with_attachments(text, attachment_names);
-        }
+    pub(super) fn begin_turn(&mut self, text: &str) {
+        self.output.push_user(text);
         self.output.reset_scroll();
         self.output.begin_assistant();
         self.tokens.reset();

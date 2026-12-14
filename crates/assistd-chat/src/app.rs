@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use assistd_config::ConfigIssue;
 use assistd_ipc::{
-    Attachment, ComponentReadiness, ConfirmSource, DocumentActivity, Event, ImageMime, IpcClient,
-    OfferedAgent, PausedPrompt, PermissionMode, PresenceState, Request, TaskQueueSnapshot,
-    TaskRunId, TaskRunSummary, VoiceCaptureState,
+    Attachment, ComponentReadiness, ConfirmSource, DocumentActivity, Event, Handoff, ImageMime,
+    IpcClient, OfferedAgent, PausedPrompt, PermissionMode, PresenceState, Request,
+    TaskQueueSnapshot, TaskRunId, TaskRunSummary, VoiceCaptureState,
 };
 use assistd_utils::token_counter::TokenCounter;
 use chrono::{DateTime, Utc};
@@ -43,8 +43,8 @@ mod tasks;
 mod wakeword;
 mod wire;
 
-use completion::CompletionPopup;
 pub(super) use completion::Suggestion;
+use completion::{CompletionPopup, WorkingDirPaths};
 pub(super) use connection::request_capabilities;
 pub(super) use modal::TypeAheadGuard;
 pub(super) use plan_mode::{ChatMode, PlanChoice, PlanReview};
@@ -65,8 +65,8 @@ const CONFIG_ISSUES_HINT: &str =
 /// the daemon runs one turn at a time, so a few suffice.
 const OWN_TURN_MEMORY: usize = 8;
 
-/// An image staged by `/attach` for the next submission.
-pub(super) struct PendingAttachment {
+/// An image a message mentions, read to be sent with it.
+pub(super) struct MentionedImage {
     /// File basename.
     pub name: String,
     pub mime: ImageMime,
@@ -75,7 +75,7 @@ pub(super) struct PendingAttachment {
     pub protocol: Option<StatefulProtocol>,
 }
 
-impl PendingAttachment {
+impl MentionedImage {
     fn into_parts(self) -> (Attachment, Option<StatefulProtocol>, String) {
         (
             Attachment::Image {
@@ -88,24 +88,26 @@ impl PendingAttachment {
     }
 }
 
-/// Boxed inside [`ChatEvent`] so the graphics buffers do not bloat the
-/// other variants.
-pub(super) struct AttachLoadedPayload {
-    pub name: String,
-    pub mime: ImageMime,
-    pub size: usize,
-    pub bytes: Vec<u8>,
-    pub protocol: Option<StatefulProtocol>,
+/// A message ready to send with the images it mentions. Boxed inside [`ChatEvent`] so the
+/// graphics buffers do not bloat the other variants.
+pub(super) struct MessageWithImages {
+    pub text: String,
+    pub handoff: Option<Handoff>,
+    pub images: Vec<MentionedImage>,
 }
 
-impl std::fmt::Debug for AttachLoadedPayload {
+impl std::fmt::Debug for MessageWithImages {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AttachLoadedPayload")
-            .field("name", &self.name)
-            .field("mime", &self.mime)
-            .field("size", &self.size)
-            .field("has_thumbnail", &self.protocol.is_some())
-            .finish_non_exhaustive()
+        let names: Vec<&str> = self
+            .images
+            .iter()
+            .map(|image| image.name.as_str())
+            .collect();
+        f.debug_struct("MessageWithImages")
+            .field("text", &self.text)
+            .field("handoff", &self.handoff)
+            .field("images", &names)
+            .finish()
     }
 }
 
@@ -143,11 +145,14 @@ pub(super) enum ChatEvent {
     BusLost,
     /// The bus subscription is back after [`ChatEvent::BusLost`].
     BusRestored,
-    AttachLoaded(Box<AttachLoadedPayload>),
-    AttachFailed {
-        path: String,
-        message: String,
+    ImagesLoaded(Box<MessageWithImages>),
+    /// An image `text` mentions cannot be sent, so the message was not.
+    ImageRefused {
+        text: String,
+        refusal: String,
     },
+    /// The paths under the working directory, as a walk begun for a mention found them.
+    PathsIndexed(Vec<String>),
 }
 
 /// An answer the confirmation prompt offers.
@@ -319,7 +324,6 @@ pub(super) struct App {
     pub voice_output_enabled: bool,
     /// The wake phrase was heard and its command has not arrived yet.
     pub wake_word_heard: bool,
-    pub pending_attachments: Vec<PendingAttachment>,
     picker: Option<Picker>,
     ipc: Arc<IpcClient>,
     /// The reply turn that owns the output pane; `None` between turns.
@@ -333,9 +337,10 @@ pub(super) struct App {
     /// Rows of a `/resume` listing, handed to the picker on `Done`.
     branches_buffer: Vec<BranchListEntry>,
     chat_tx: mpsc::Sender<ChatEvent>,
-    /// Connection and attachment-loading tasks; aborted on drop.
+    /// Connection, image-reading and directory-walking tasks; aborted on drop.
     tasks: JoinSet<()>,
     completion: CompletionPopup,
+    working_dir_paths: WorkingDirPaths,
     /// The open panel; `confirmation` takes precedence while both are open.
     pub panel: Option<Panel>,
     /// The task queue as last broadcast; `None` until the bus delivers it.
@@ -565,7 +570,6 @@ impl App {
             listening: VoiceCaptureState::Idle,
             voice_output_enabled: false,
             wake_word_heard: false,
-            pending_attachments: Vec::new(),
             picker,
             ipc,
             active_reply: None,
@@ -576,6 +580,7 @@ impl App {
             chat_tx,
             tasks: JoinSet::new(),
             completion: CompletionPopup::default(),
+            working_dir_paths: WorkingDirPaths::default(),
             panel: None,
             task_queue: None,
             document_activity: DocumentActivity::default(),

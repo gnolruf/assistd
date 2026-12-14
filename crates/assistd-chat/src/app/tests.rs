@@ -63,7 +63,7 @@ fn line_index(lines: &[String], needle: &str) -> usize {
 }
 
 fn start_typed_turn(app: &mut App, id: &str, prompt: &str) {
-    app.begin_turn(prompt, &[]);
+    app.begin_turn(prompt);
     app.active_reply = Some(ActiveReply {
         id: id.into(),
         writer: None,
@@ -783,8 +783,8 @@ fn a_mention_hands_the_message_to_its_agent_with_the_paths_it_names() {
     );
 }
 
-#[test]
-fn accepting_an_agent_that_reads_files_goes_on_to_the_paths_it_is_shown() {
+#[tokio::test]
+async fn accepting_an_agent_that_reads_files_goes_on_to_the_paths_it_is_shown() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
@@ -799,14 +799,11 @@ fn accepting_an_agent_that_reads_files_goes_on_to_the_paths_it_is_shown() {
     ]);
 
     type_str(&mut app, "look @");
-    assert_eq!(
-        suggested(&app),
-        ["@rust_review", "@web_research", "@~/", "@/"]
-    );
+    assert_eq!(suggested(&app)[..2], ["@rust_review", "@web_research"]);
     type_str(&mut app, "r");
     assert_eq!(suggested(&app), ["@rust_review"]);
     app.on_key(tab);
-    assert_eq!(app.input.buffer(), "look @rust_review @~/");
+    assert_eq!(app.input.buffer(), "look @rust_review @");
 
     app.input.set_buffer(format!("look @rust_review @{root}/"));
     app.refresh_completion();
@@ -821,8 +818,46 @@ fn accepting_an_agent_that_reads_files_goes_on_to_the_paths_it_is_shown() {
     );
     assert!(suggested(&app).is_empty());
 
-    type_str(&mut app, "@");
-    assert_eq!(suggested(&app), ["@~/", "@/"]);
+    app.input.set_buffer("look @rust_review @lib".to_owned());
+    app.on_paths_indexed(vec!["src/".into(), "src/lib.rs".into()]);
+    assert_eq!(suggested(&app), ["src/lib.rs"]);
+    app.on_key(tab);
+    assert_eq!(app.input.buffer(), "look @rust_review @src/lib.rs ");
+}
+
+#[tokio::test]
+async fn a_mentioned_image_is_read_and_sent_with_the_message_instead_of_handed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("dot.png");
+    image::RgbImage::new(1, 1).save(&image).unwrap();
+    let notes = dir.path().join("notes.md");
+    let (app, mut rx) = test_app();
+    let mut app = app.with_agents(vec![offered("rust_review", true)]);
+
+    app.submit_typed(&format!(
+        "@rust_review compare @{} with @{}",
+        image.display(),
+        notes.display()
+    ));
+    assert!(!app.generating(), "the message waits for the image");
+    let ChatEvent::ImagesLoaded(message) = rx.recv().await.unwrap() else {
+        panic!("the image was not read");
+    };
+    assert_eq!(
+        message.handoff.as_ref().map(|handoff| &handoff.inputs),
+        Some(&vec![notes.display().to_string()])
+    );
+    assert_eq!(message.images.len(), 1);
+
+    app.on_chat_event(ChatEvent::ImagesLoaded(message));
+    assert!(app.generating());
+
+    let (mut app, mut rx) = test_app();
+    app.submit_typed(&format!("what is @{}/missing.png", dir.path().display()));
+    let refused = rx.recv().await.unwrap();
+    app.on_chat_event(refused);
+    assert!(!app.generating());
+    assert!(app.input.buffer().ends_with("missing.png"));
 }
 
 #[tokio::test]

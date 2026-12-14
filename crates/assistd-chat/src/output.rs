@@ -19,8 +19,10 @@ use super::text::{append_expanded, expanded};
 use super::theme::Theme;
 use super::ui::{compact_duration, turn_summary};
 
+mod prompt;
 mod relay;
 
+use prompt::{render_prompt, unwrapped_prompt_rows};
 use relay::{RelayRun, render_relay_block};
 
 /// Rows an inline thumbnail reserves.
@@ -33,8 +35,6 @@ const COLLAPSED_HEAD_LINES: usize = 10;
 const NO_RESULT_OUTPUT: &str = "[stderr] no result received";
 const NO_RESULT_EXIT_CODE: i32 = -1;
 const UNANNOUNCED_COMMAND: &str = "<?>";
-const PROMPT_PREFIX: &str = "> ";
-const PROMPT_INDENT: &str = "  ";
 /// First code point of the 8-dot braille block; the low byte picks the dots.
 const BRAILLE_BLANK: u32 = 0x2800;
 /// Fibonacci-hashing multiplier that scatters consecutive frames.
@@ -176,6 +176,8 @@ pub(super) struct OutputPane {
     /// Renders every thinking and tool block expanded, leaving their
     /// per-item flags untouched.
     verbose: bool,
+    /// The sub-agents whose mention in a prompt is drawn as a chip.
+    agent_names: Vec<String>,
 }
 
 impl Default for OutputPane {
@@ -192,6 +194,7 @@ impl OutputPane {
             scroll_offset: 0,
             wrap: WrapCache::default(),
             verbose: false,
+            agent_names: Vec::new(),
         }
     }
 
@@ -214,13 +217,18 @@ impl OutputPane {
         }
     }
 
-    pub(super) fn push_user(&mut self, text: &str) {
-        self.push_prompt(text.to_string());
+    /// Draw each prompt's mention of one of `names` as a chip.
+    pub(super) fn set_agent_names(&mut self, names: Vec<String>) {
+        self.agent_names = names;
+        for (idx, item) in self.items.iter().enumerate() {
+            if matches!(item, OutputItem::Prompt(_)) {
+                self.wrap.invalidate(idx);
+            }
+        }
     }
 
-    /// [`Self::push_user`] with a trailing tag naming the attachments.
-    pub(super) fn push_user_with_attachments(&mut self, text: &str, names: &[String]) {
-        self.push_prompt(format!("{text}  [attached: {}]", names.join(", ")));
+    pub(super) fn push_user(&mut self, text: &str) {
+        self.push_prompt(text.to_string());
     }
 
     pub(super) fn push_info(&mut self, text: &str) {
@@ -742,7 +750,8 @@ impl OutputPane {
     }
 
     fn sync_wrap(&mut self, width: u16, theme: &Theme) {
-        self.wrap.sync(&self.items, width, self.verbose, theme);
+        self.wrap
+            .sync(&self.items, &self.agent_names, width, self.verbose, theme);
     }
 
     fn push_prompt(&mut self, text: String) {
@@ -912,7 +921,14 @@ impl WrapCache {
         self.starts[idx]..end
     }
 
-    fn sync(&mut self, items: &[OutputItem], width: u16, verbose: bool, theme: &Theme) {
+    fn sync(
+        &mut self,
+        items: &[OutputItem],
+        agent_names: &[String],
+        width: u16,
+        verbose: bool,
+        theme: &Theme,
+    ) {
         let key = Some((width, verbose, *theme));
         if self.key != key {
             self.key = key;
@@ -927,7 +943,7 @@ impl WrapCache {
         self.stale.dedup();
         for idx in std::mem::take(&mut self.stale) {
             let mut fresh = Vec::new();
-            render_item(&mut fresh, &items[idx], width, verbose, theme);
+            render_item(&mut fresh, &items[idx], agent_names, width, verbose, theme);
             self.replace_rows(idx, 0, fresh);
         }
         self.sync_streaming_tail(items, usize::from(width), theme);
@@ -936,7 +952,7 @@ impl WrapCache {
             if matches!(item, OutputItem::Thumbnail(_)) {
                 self.thumbnails.push(idx);
             }
-            render_item(&mut self.lines, item, width, verbose, theme);
+            render_item(&mut self.lines, item, agent_names, width, verbose, theme);
         }
     }
 }
@@ -991,6 +1007,7 @@ impl OutputItem {
 fn render_item(
     out: &mut Vec<Line<'static>>,
     item: &OutputItem,
+    agent_names: &[String],
     width: u16,
     verbose: bool,
     theme: &Theme,
@@ -1002,7 +1019,7 @@ fn render_item(
     match item {
         OutputItem::Banner { model_name } => render_banner(out, model_name, width, theme),
         OutputItem::Text(text, role) => wrap_text_into(out, text, text_style(*role, theme), width),
-        OutputItem::Prompt(text) => render_prompt(out, text, width, theme),
+        OutputItem::Prompt(text) => render_prompt(out, text, agent_names, width, theme),
         OutputItem::Assistant(text) => out.extend(render_markdown(text, usize::from(width), theme)),
         OutputItem::Tool(b) => render_tool_block(out, b, width, verbose, theme),
         OutputItem::Thumbnail(t) => render_thumbnail_placeholder(out, t, theme),
@@ -1088,37 +1105,6 @@ fn wrap_text_into(out: &mut Vec<Line<'static>>, text: &str, style: Style, width:
             .into_iter()
             .map(|row| single_span_line(row.into_owned(), style)),
     );
-}
-
-fn render_prompt(out: &mut Vec<Line<'static>>, text: &str, width: u16, theme: &Theme) {
-    let options = textwrap::Options::new(usize::from(width))
-        .initial_indent(PROMPT_PREFIX)
-        .subsequent_indent(PROMPT_INDENT);
-    out.extend(
-        textwrap::wrap(text, options)
-            .into_iter()
-            .map(|row| single_span_line(padded_to(row.into_owned(), width), user_style(theme))),
-    );
-}
-
-fn unwrapped_prompt_rows<'a>(
-    text: &'a str,
-    theme: &Theme,
-) -> impl Iterator<Item = Line<'static>> + 'a {
-    let style = user_style(theme);
-    text.split('\n').enumerate().map(move |(i, row)| {
-        let lead = if i == 0 { PROMPT_PREFIX } else { PROMPT_INDENT };
-        single_span_line(format!("{lead}{row}"), style)
-    })
-}
-
-fn padded_to(mut s: String, width: u16) -> String {
-    let visible = display_width(&s);
-    let cap = usize::from(width);
-    if visible < cap {
-        s.push_str(&" ".repeat(cap - visible));
-    }
-    s
 }
 
 fn render_thinking_block(
@@ -1407,10 +1393,6 @@ fn text_style(role: TextRole, theme: &Theme) -> Style {
         TextRole::Summary => theme.meta_style(),
         TextRole::Error => theme.error_style().add_modifier(Modifier::BOLD),
     }
-}
-
-fn user_style(theme: &Theme) -> Style {
-    Style::default().bg(theme.user_message)
 }
 
 fn info_style(theme: &Theme) -> Style {

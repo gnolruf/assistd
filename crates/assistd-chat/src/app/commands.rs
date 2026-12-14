@@ -1,18 +1,19 @@
 //! Submitted input: slash commands, and queries with the sub-agent their `@` mention hands
-//! them to.
+//! them to and the images they mention.
+
+use std::env;
 
 use assistd_config::ConfigDocument;
 use assistd_ipc::{Handoff, Request, RequestBody};
 use uuid::Uuid;
 
-use super::{App, BranchOp, ChatMode, Panel, PendingAttachment, RESUME_RECENCY_SECS, WireStream};
-use crate::mention::{mentioned_paths, mentions};
+use super::{App, BranchOp, ChatMode, MentionedImage, Panel, RESUME_RECENCY_SECS, WireStream};
+use crate::mention::{mentioned_paths, mentions, with_absolute_paths};
 use crate::settings::{PanelHost, SettingsPanel};
 
 /// A typed slash command with its trimmed argument.
 enum SlashCommand {
     Agents,
-    Attach(String),
     Exit,
     Fork(String),
     Undo,
@@ -34,7 +35,6 @@ impl SlashCommand {
         };
         match verb {
             "/agents" => Some(Self::Agents),
-            "/attach" => Some(Self::Attach(arg.to_string())),
             "/exit" => Some(Self::Exit),
             "/fork" => Some(Self::Fork(arg.to_string())),
             "/undo" => Some(Self::Undo),
@@ -64,20 +64,38 @@ pub(super) fn is_chat_command(text: &str) -> bool {
 }
 
 impl App {
-    pub(super) fn submit_typed(&mut self, text: String) {
-        match SlashCommand::parse(&text) {
+    pub(super) fn submit_typed(&mut self, text: &str) {
+        match SlashCommand::parse(text) {
             Some(command) if command.needs_daemon() && !self.daemon_reachable => {
                 let verb = text.split_whitespace().next().unwrap_or_default();
                 self.set_notice(&format!("{verb} needs the daemon, which is offline"));
             }
             Some(command) => self.run_slash_command(command),
-            None => match self.handoff_named_by(&text) {
-                Ok(handoff) => self.submit_query(text, handoff),
-                Err(refusal) => {
-                    self.output.push_error(&format!("[error] {refusal}"));
-                    self.input.set_buffer(text);
-                }
-            },
+            None => self.submit_message(text),
+        }
+    }
+
+    /// Start a turn on `typed` with the relative paths it mentions made absolute, handed to
+    /// the sub-agent it mentions and carrying the images it mentions.
+    fn submit_message(&mut self, typed: &str) {
+        let working_dir = env::current_dir().unwrap_or_default();
+        let text = with_absolute_paths(typed, &working_dir, |name| self.offers_agent(name));
+        let mut handoff = match self.handoff_named_by(&text) {
+            Ok(handoff) => handoff,
+            Err(refusal) => {
+                self.output.push_error(&format!("[error] {refusal}"));
+                self.input.set_buffer(text);
+                return;
+            }
+        };
+        let images = self.images_to_attach(&text);
+        if let Some(handoff) = &mut handoff {
+            handoff.inputs.retain(|input| !images.contains(input));
+        }
+        if images.is_empty() {
+            self.submit_query(text, handoff, Vec::new());
+        } else {
+            self.submit_with_images(text, handoff, images);
         }
     }
 
@@ -106,19 +124,6 @@ impl App {
     fn run_slash_command(&mut self, command: SlashCommand) {
         match command {
             SlashCommand::Agents => self.open_agents_panel(),
-            SlashCommand::Attach(_) if !self.vision_enabled => {
-                self.output.push_error(
-                    "[error] attach: vision not available: model does not support \
-                     images. Use: a model with mmproj loaded",
-                );
-                self.set_notice("vision not available");
-            }
-            SlashCommand::Attach(path) if path.is_empty() => {
-                self.output
-                    .push_error("/attach: expected a path. Usage: /attach <path>");
-                self.set_notice("/attach: missing path");
-            }
-            SlashCommand::Attach(path) => self.load_attachment(&path),
             SlashCommand::Exit => self.quit(),
             SlashCommand::Fork(name) => self.fork_branch(name),
             SlashCommand::Undo => {
@@ -155,8 +160,14 @@ impl App {
         }
     }
 
-    /// Start a turn on `text`, handed to a sub-agent when `handoff` names one.
-    fn submit_query(&mut self, text: String, handoff: Option<Handoff>) {
+    /// Start a turn on `text` carrying `images`, handed to a sub-agent when `handoff` names
+    /// one.
+    pub(super) fn submit_query(
+        &mut self,
+        text: String,
+        handoff: Option<Handoff>,
+        images: Vec<MentionedImage>,
+    ) {
         if self.generating() {
             self.set_notice("still generating, please wait");
             return;
@@ -170,18 +181,15 @@ impl App {
             self.input.set_buffer(text);
             return;
         }
-        let pending = std::mem::take(&mut self.pending_attachments);
-        let names: Vec<String> = pending.iter().map(|a| a.name.clone()).collect();
-        let mut attachments = Vec::with_capacity(pending.len());
-        let mut thumbnails = Vec::new();
-        for (attachment, protocol, name) in pending.into_iter().map(PendingAttachment::into_parts) {
+        let mut attachments = Vec::with_capacity(images.len());
+        for (attachment, protocol, name) in images.into_iter().map(MentionedImage::into_parts) {
             attachments.push(attachment);
-            thumbnails.extend(protocol.map(|protocol| (name, protocol)));
+            match protocol {
+                Some(protocol) => self.output.push_thumbnail(name, protocol),
+                None => self.output.push_info(&format!("attached: {name}")),
+            }
         }
-        self.begin_turn(&text, &names);
-        for (name, protocol) in thumbnails {
-            self.output.push_thumbnail(name, protocol);
-        }
+        self.begin_turn(&text);
         self.spawn_query(text, attachments, handoff);
     }
 

@@ -91,19 +91,28 @@ what was said before, ask it in plain words instead.
 - **The agent.** Typing `@` lists the agents the daemon loaded, each with its
   description; Tab takes the selected one. A message goes to one agent, and an
   `@word` that names no agent is ordinary text.
-- **Its files.** An agent with `read` sees only the paths you mention:
-  `@~/…` or `@/…`, as many as you like, and `@"~/My Notes/a b.md"` when a path
+- **Its files.** An agent with `read` sees only the paths you mention, as many
+  as you like: one under the directory the chat was started in
+  (`@src/lib.rs`), `@~/…` or `@/…`, and `@"~/My Notes/a b.md"` when a path
   holds spaces. After you take an agent that reads files, the list moves on to
-  your home directory; Tab or Enter takes an entry, a directory's opens, and
-  `@` starts another path. While the list of a path is open Enter does not
-  send the message: to send one that ends in a directory, close the list with
-  Esc first. A mentioned file is read through, so files that together hold
-  more text than one agent can get through are refused. A mentioned directory
-  is not measured: the agent lists and searches it for what the message asks,
-  so say what to look for. A path that does not exist, or any path for an
-  agent without `read`, is refused too. A refused message never reaches the
-  model; ↑ brings it back to fix.
-- **Images.** Images attached to the message are sent to the agent with it.
+  that directory. Typing after `@` searches the files and directories under
+  it, hidden and git-ignored ones left out, and Tab takes the selected one. A
+  path written from `~/`, `/`, `./` or `../` lists its directory instead: Tab
+  or Enter takes an entry, and a directory's opens. While that list is open
+  Enter does not send the message: to send one that ends in a directory, close
+  the list with Esc first. A mentioned file is read through, so files that
+  together hold more text than one agent can get through are refused. A
+  mentioned directory is not measured: the agent lists and searches it for
+  what the message asks, so say what to look for. A path that does not exist,
+  or any path for an agent without `read`, is refused too. A refused message
+  never reaches the model; ↑ brings it back to fix.
+- **Images.** A mentioned `.png`, `.jpg`, `.jpeg` or `.webp` file is sent to
+  the agent as an image, not as a file to read, when the model takes images.
+
+Paths can be mentioned in a message with no agent too. An image is sent to the
+main model with the message, and any other path stays in the text for the
+model to read with its own tools. Either way a path under the directory the
+chat was started in is sent as the absolute path.
 
 Once the report is back the turn goes on as any other, so the model can read
 the files the agent left, continue it or relay again. A message in plan mode

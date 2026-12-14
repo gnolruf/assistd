@@ -178,7 +178,13 @@ fn thumbnail_protocol() -> StatefulProtocol {
 fn assert_matches_full_rewrap(p: &mut OutputPane, width: u16) {
     p.sync_wrap(width, &Theme::default());
     let mut full = WrapCache::default();
-    full.sync(&p.items, width, p.verbose, &Theme::default());
+    full.sync(
+        &p.items,
+        &p.agent_names,
+        width,
+        p.verbose,
+        &Theme::default(),
+    );
     let incremental: Vec<String> = p.wrap.lines.iter().map(line_text).collect();
     let expected: Vec<String> = full.lines.iter().map(line_text).collect();
     assert_eq!(incremental, expected, "width {width}");
@@ -649,6 +655,41 @@ fn a_finished_sub_agent_shows_how_it_ended_and_its_turns_only_when_expanded() {
             "  Found it.",
             "  Done (1 tool use · 41s)",
             "  report saved to /data/relay-1.txt",
+        ]
+    );
+}
+
+#[test]
+fn a_prompt_draws_mentioned_paths_and_agents_as_chips_kept_whole_when_wrapped() {
+    let mut p = OutputPane::new();
+    p.push_user("@rust_review check @\"/home/me/My Notes/a b.md\" and @/srv/app/src/ for @bob");
+    p.set_agent_names(vec!["rust_review".into()]);
+    let (lines, _) = p.render_view(30, u16::MAX, &Theme::default());
+
+    let rows: Vec<String> = lines
+        .iter()
+        .map(|line| line_text(line).replace('\u{a0}', "_"))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "> _@rust_review_ check        ",
+            "  _a_b.md_ and _src/_ for @bob",
+            ""
+        ]
+    );
+    let chips: Vec<&str> = lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.style.add_modifier.contains(Modifier::REVERSED))
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert_eq!(
+        chips,
+        [
+            "\u{a0}@rust_review\u{a0}",
+            "\u{a0}a\u{a0}b.md\u{a0}",
+            "\u{a0}src/\u{a0}"
         ]
     );
 }

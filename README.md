@@ -37,7 +37,8 @@ window-manager bindings), and integrates with the running compositor for context
   model has finished, and interruptible by talking over them.
 - **Vision when the model has it.** `see photo.png` and `screenshot`
   attach images to the next turn whenever the loaded model has a
-  vision projector; capability is detected at runtime.
+  vision projector, and an image you mention as `@photo.png` in the chat
+  goes with your message; capability is detected at runtime.
 - **MCP-compatible.** Connect stdio or remote
   [Model Context Protocol](https://modelcontextprotocol.io) servers
   under `[[mcp.servers]]`, signing OAuth ones in with `assistd mcp login`;
