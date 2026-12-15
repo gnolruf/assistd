@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use assistd_config::ConfigIssue;
 use assistd_ipc::{
-    Attachment, ComponentReadiness, ConfirmSource, DocumentActivity, Event, ImageMime, IpcClient,
-    PausedPrompt, PermissionMode, PresenceState, Request, TaskQueueSnapshot, TaskRunId,
-    TaskRunSummary, VoiceCaptureState,
+    Attachment, ComponentReadiness, ConfirmSource, DocumentActivity, Event, Handoff, ImageMime,
+    IpcClient, OfferedAgent, PausedPrompt, PermissionMode, PresenceState, Request,
+    TaskQueueSnapshot, TaskRunId, TaskRunSummary, VoiceCaptureState,
 };
 use assistd_utils::token_counter::TokenCounter;
 use chrono::{DateTime, Utc};
@@ -23,7 +23,7 @@ use tokio::task::{JoinError, JoinSet};
 use super::agents::AgentsPanel;
 use super::choice_list::ChoiceList;
 use super::input::InputLine;
-use super::output::OutputPane;
+use super::output::{OutputPane, PromptImage};
 use super::selection::Selection;
 use super::settings::SettingsPanel;
 use super::tasks::TasksPanel;
@@ -33,6 +33,7 @@ use super::theme::Theme;
 mod agents;
 mod attach;
 mod commands;
+mod completion;
 mod connection;
 mod keys;
 mod modal;
@@ -42,6 +43,8 @@ mod tasks;
 mod wakeword;
 mod wire;
 
+pub(super) use completion::Suggestion;
+use completion::{CompletionPopup, WorkingDirPaths};
 pub(super) use connection::request_capabilities;
 pub(super) use modal::TypeAheadGuard;
 pub(super) use plan_mode::{ChatMode, PlanChoice, PlanReview};
@@ -62,47 +65,51 @@ const CONFIG_ISSUES_HINT: &str =
 /// the daemon runs one turn at a time, so a few suffice.
 const OWN_TURN_MEMORY: usize = 8;
 
-/// An image staged by `/attach` for the next submission.
-pub(super) struct PendingAttachment {
-    /// File basename.
-    pub name: String,
+/// An image a message mentions, read to be sent with it.
+pub(super) struct MentionedImage {
+    /// The path the message mentions it by.
+    pub path: String,
     pub mime: ImageMime,
     pub bytes: Vec<u8>,
     /// `None` on terminals without graphics support.
     pub protocol: Option<StatefulProtocol>,
 }
 
-impl PendingAttachment {
-    fn into_parts(self) -> (Attachment, Option<StatefulProtocol>, String) {
-        (
-            Attachment::Image {
-                mime: self.mime,
-                bytes: self.bytes,
-            },
-            self.protocol,
-            self.name,
-        )
+impl MentionedImage {
+    /// What is sent, and what the transcript draws above the message when it can.
+    fn into_parts(self) -> (Attachment, Option<PromptImage>) {
+        let attachment = Attachment::Image {
+            mime: self.mime,
+            bytes: self.bytes,
+        };
+        let drawn = self.protocol.map(|protocol| PromptImage {
+            path: self.path,
+            protocol,
+        });
+        (attachment, drawn)
     }
 }
 
-/// Boxed inside [`ChatEvent`] so the graphics buffers do not bloat the
-/// other variants.
-pub(super) struct AttachLoadedPayload {
-    pub name: String,
-    pub mime: ImageMime,
-    pub size: usize,
-    pub bytes: Vec<u8>,
-    pub protocol: Option<StatefulProtocol>,
+/// A message ready to send with the images it mentions. Boxed inside [`ChatEvent`] so the
+/// graphics buffers do not bloat the other variants.
+pub(super) struct MessageWithImages {
+    pub text: String,
+    pub handoff: Option<Handoff>,
+    pub images: Vec<MentionedImage>,
 }
 
-impl std::fmt::Debug for AttachLoadedPayload {
+impl std::fmt::Debug for MessageWithImages {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AttachLoadedPayload")
-            .field("name", &self.name)
-            .field("mime", &self.mime)
-            .field("size", &self.size)
-            .field("has_thumbnail", &self.protocol.is_some())
-            .finish_non_exhaustive()
+        let paths: Vec<&str> = self
+            .images
+            .iter()
+            .map(|image| image.path.as_str())
+            .collect();
+        f.debug_struct("MessageWithImages")
+            .field("text", &self.text)
+            .field("handoff", &self.handoff)
+            .field("images", &paths)
+            .finish()
     }
 }
 
@@ -140,11 +147,14 @@ pub(super) enum ChatEvent {
     BusLost,
     /// The bus subscription is back after [`ChatEvent::BusLost`].
     BusRestored,
-    AttachLoaded(Box<AttachLoadedPayload>),
-    AttachFailed {
-        path: String,
-        message: String,
+    ImagesLoaded(Box<MessageWithImages>),
+    /// An image `text` mentions cannot be sent, so the message was not.
+    ImageRefused {
+        text: String,
+        refusal: String,
     },
+    /// The paths under the working directory, as a walk begun for a mention found them.
+    PathsIndexed(Vec<String>),
 }
 
 /// An answer the confirmation prompt offers.
@@ -305,6 +315,8 @@ pub(super) struct App {
     /// Whether the daemon has reported the session this chat shows.
     session_shown: bool,
     pub vision_enabled: bool,
+    /// The sub-agents the daemon offers, each mentioned as `@name` to hand it a message.
+    agents: Vec<OfferedAgent>,
     pub confirmation: Option<ConfirmationPrompt>,
     /// The plan the active reply waits on the user to accept or send back.
     pub plan_review: Option<PlanReview>,
@@ -314,7 +326,6 @@ pub(super) struct App {
     pub voice_output_enabled: bool,
     /// The wake phrase was heard and its command has not arrived yet.
     pub wake_word_heard: bool,
-    pub pending_attachments: Vec<PendingAttachment>,
     picker: Option<Picker>,
     ipc: Arc<IpcClient>,
     /// The reply turn that owns the output pane; `None` between turns.
@@ -328,12 +339,10 @@ pub(super) struct App {
     /// Rows of a `/resume` listing, handed to the picker on `Done`.
     branches_buffer: Vec<BranchListEntry>,
     chat_tx: mpsc::Sender<ChatEvent>,
-    /// Connection and attachment-loading tasks; aborted on drop.
+    /// Connection, image-reading and directory-walking tasks; aborted on drop.
     tasks: JoinSet<()>,
-    slash_selected: Selection,
-    /// Set by Esc on the slash popup; cleared when the buffer leaves its
-    /// `/` prefix.
-    slash_dismissed: bool,
+    completion: CompletionPopup,
+    working_dir_paths: WorkingDirPaths,
     /// The open panel; `confirmation` takes precedence while both are open.
     pub panel: Option<Panel>,
     /// The task queue as last broadcast; `None` until the bus delivers it.
@@ -556,13 +565,13 @@ impl App {
             daemon_reachable: true,
             session_shown: false,
             vision_enabled,
+            agents: Vec::new(),
             confirmation: None,
             plan_review: None,
             type_ahead: TypeAheadGuard::default(),
             listening: VoiceCaptureState::Idle,
             voice_output_enabled: false,
             wake_word_heard: false,
-            pending_attachments: Vec::new(),
             picker,
             ipc,
             active_reply: None,
@@ -572,8 +581,8 @@ impl App {
             branches_buffer: Vec::new(),
             chat_tx,
             tasks: JoinSet::new(),
-            slash_selected: Selection::default(),
-            slash_dismissed: false,
+            completion: CompletionPopup::default(),
+            working_dir_paths: WorkingDirPaths::default(),
             panel: None,
             task_queue: None,
             document_activity: DocumentActivity::default(),
@@ -616,6 +625,20 @@ impl App {
             self.output.push_info(CONFIG_ISSUES_HINT);
         }
         self
+    }
+
+    /// Offer each of `agents` as an `@name` mention.
+    pub(super) fn with_agents(mut self, agents: Vec<OfferedAgent>) -> Self {
+        self.set_agents(agents);
+        self
+    }
+
+    /// Offer each of `agents` as an `@name` mention, drawn as a chip.
+    fn set_agents(&mut self, agents: Vec<OfferedAgent>) {
+        let names: Vec<String> = agents.iter().map(|agent| agent.name.clone()).collect();
+        self.output.set_agent_names(names.clone());
+        self.input.set_agent_names(names);
+        self.agents = agents;
     }
 
     /// Show each MCP server in `unavailable`, with why it is, under the banner.

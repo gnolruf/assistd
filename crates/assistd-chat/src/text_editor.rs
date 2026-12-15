@@ -2,7 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::text::{chars_within, locate_cursor, wrap_input};
+use super::text::offset_in_adjacent_row;
 
 /// What a [`TextEditor`] key asks of its owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,10 @@ impl TextEditor {
 
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) fn before_cursor(&self) -> &str {
+        &self.text[..self.cursor]
     }
 
     /// Replaces the text and places the cursor at its end.
@@ -140,6 +144,11 @@ impl TextEditor {
         self.cursor = self.next_boundary().unwrap_or(self.cursor);
     }
 
+    /// Places the cursor at byte `offset`, which must be on a char boundary.
+    pub(crate) fn move_to(&mut self, offset: usize) {
+        self.cursor = offset;
+    }
+
     pub(crate) fn move_to_start(&mut self) {
         self.cursor = 0;
     }
@@ -181,17 +190,11 @@ impl TextEditor {
             return false;
         };
         let chars: Vec<char> = self.text.chars().collect();
-        let rows = wrap_input(&chars, 0, wrap_width);
-        let (row, column) = locate_cursor(&chars, &rows, self.cursor_chars());
-        let target = if down {
-            row.checked_add(1)
-        } else {
-            row.checked_sub(1)
-        };
-        let Some(&(start, end)) = target.and_then(|target| rows.get(target)) else {
+        let Some(char_offset) =
+            offset_in_adjacent_row(&chars, wrap_width, self.cursor_chars(), down)
+        else {
             return false;
         };
-        let char_offset = start + chars_within(&chars[start..end], column);
         self.cursor = self
             .text
             .char_indices()

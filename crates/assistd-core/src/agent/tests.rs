@@ -9,7 +9,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use assistd_config::MAX_TOOL_STEPS;
-use assistd_ipc::StatusKind;
+use assistd_ipc::{Handoff, StatusKind};
 use assistd_llm::{
     HealthSnapshot, HealthWaitError, LlmError, LlmEvent, LlmHealthProbe, ScriptedBackend,
     SlotAssignment, SlotHolder, Step, ToolCall,
@@ -23,7 +23,8 @@ use assistd_tools::{
 use super::definition::DUPLICATE_CALL_LIMIT;
 use super::recovery::{TRUNCATION_NOTE, TRUNCATION_RETRY_LIMIT};
 use super::run::ToolBudgetExhausted;
-use super::{Agent, AgentDefinition, AgentHost};
+use super::{AcceptedHandoff, Agent, AgentDefinition, AgentHost, AgentTask};
+use crate::relay::RELAY;
 
 const TOOL_DEADLINE: Duration = Duration::from_secs(300);
 
@@ -148,14 +149,13 @@ async fn collect(rx: &mut mpsc::Receiver<LlmEvent>) -> Vec<LlmEvent> {
 /// Run one uncancelled turn, draining events concurrently so a long
 /// turn never blocks on channel capacity.
 async fn run_turn(agent: Agent, user_text: &str) -> (Result<(), LlmError>, Vec<LlmEvent>) {
+    run_task(agent, user_text.to_string().into()).await
+}
+
+async fn run_task(agent: Agent, task: AgentTask) -> (Result<(), LlmError>, Vec<LlmEvent>) {
     let (tx, mut rx) = mpsc::channel(16);
     let context = TurnContext::default();
-    let turn = agent.run(
-        user_text.to_string(),
-        &context,
-        tx,
-        CancellationToken::new(),
-    );
+    let turn = agent.run(task, &context, tx, CancellationToken::new());
     let (outcome, events) = tokio::join!(turn, collect(&mut rx));
     (outcome.end.into_result(), events)
 }
@@ -241,6 +241,44 @@ async fn tool_call_result_is_fed_back_before_final_answer() {
     };
     assert_eq!(payload.call_id, "c-1");
     assert!(payload.content.contains("hello"), "{:?}", payload.content);
+}
+
+#[tokio::test]
+async fn a_handed_over_turn_makes_its_relay_call_before_the_model_steps() {
+    let backend = scripted([]);
+    let text = "@file_review @~/logs find the crash";
+    let task = AgentTask {
+        text: text.into(),
+        attachments: Vec::new(),
+        handoff: Some(AcceptedHandoff {
+            handoff: Handoff {
+                agent: "file_review".into(),
+                inputs: vec!["~/logs".into()],
+            },
+            searches: true,
+        }),
+    };
+    let (res, _events) = run_task(
+        agent_with(backend.clone(), tools_with_echo(), None, TOOL_DEADLINE),
+        task,
+    )
+    .await;
+    res.unwrap();
+
+    let seen = backend.seen();
+    let [calls] = seen.pushed_tool_calls.as_slice() else {
+        panic!("expected one pushed step: {:?}", seen.pushed_tool_calls);
+    };
+    let [call] = calls.as_slice() else {
+        panic!("expected one call: {calls:?}");
+    };
+    assert_eq!(call.name, RELAY);
+    assert_eq!(call.arguments["agent"], "file_review");
+    assert_eq!(call.arguments["task"], text);
+    assert_eq!(call.arguments["inputs"], serde_json::json!(["~/logs"]));
+    assert_eq!(call.arguments["search_only"], true);
+    assert_eq!(seen.tool_results[0][0].call_id, call.id);
+    assert_eq!(seen.offered_tools.len(), 1, "the model steps once, after");
 }
 
 #[tokio::test]

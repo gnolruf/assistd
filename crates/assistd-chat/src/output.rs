@@ -1,10 +1,11 @@
-//! Scrollable output pane: prose lines, markdown replies, tool blocks,
-//! thinking blocks and thumbnails, wrapped to the viewport width on render.
+//! Scrollable output pane: prose lines, prompts with their images, markdown replies,
+//! tool blocks and thinking blocks, wrapped to the viewport width on render.
 
 use std::borrow::Cow;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use ratatui::layout::Size;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui_image::protocol::StatefulProtocol;
@@ -19,12 +20,13 @@ use super::text::{append_expanded, expanded};
 use super::theme::Theme;
 use super::ui::{compact_duration, turn_summary};
 
+mod prompt;
 mod relay;
 
+pub(super) use prompt::PromptImage;
+use prompt::{Prompt, render_prompt, unwrapped_prompt_rows};
 use relay::{RelayRun, render_relay_block};
 
-/// Rows an inline thumbnail reserves.
-pub(super) const THUMBNAIL_ROWS: u16 = 8;
 /// Body-line count above which a new tool block starts collapsed.
 const COLLAPSE_THRESHOLD: usize = 20;
 /// Leading body lines kept visible while collapsed; stderr lines stay
@@ -33,8 +35,6 @@ const COLLAPSED_HEAD_LINES: usize = 10;
 const NO_RESULT_OUTPUT: &str = "[stderr] no result received";
 const NO_RESULT_EXIT_CODE: i32 = -1;
 const UNANNOUNCED_COMMAND: &str = "<?>";
-const PROMPT_PREFIX: &str = "> ";
-const PROMPT_INDENT: &str = "  ";
 /// First code point of the 8-dot braille block; the low byte picks the dots.
 const BRAILLE_BLANK: u32 = 0x2800;
 /// Fibonacci-hashing multiplier that scatters consecutive frames.
@@ -79,11 +79,6 @@ pub(super) enum ToolState {
         exit_code: i32,
         duration_ms: u64,
     },
-}
-
-pub(super) struct ThumbnailItem {
-    pub name: String,
-    pub protocol: StatefulProtocol,
 }
 
 /// When a thinking block or compaction line ran.
@@ -157,13 +152,12 @@ enum OutputItem {
         model_name: String,
     },
     Text(String, TextRole),
-    /// One user prompt, drawn after `> ` with every later row indented to
-    /// line up beneath its first.
-    Prompt(String),
+    /// One user prompt, drawn under its images and chips after `> `, with every later
+    /// row indented to line up beneath its first.
+    Prompt(Box<Prompt>),
     /// One assistant reply as raw markdown, rendered on wrap.
     Assistant(String),
     Tool(ToolBlock),
-    Thumbnail(Box<ThumbnailItem>),
     Thinking(ThinkingBlock),
     Compaction(CompactionBlock),
 }
@@ -176,6 +170,8 @@ pub(super) struct OutputPane {
     /// Renders every thinking and tool block expanded, leaving their
     /// per-item flags untouched.
     verbose: bool,
+    /// The sub-agents whose mention in a prompt is drawn as a chip.
+    agent_names: Vec<String>,
 }
 
 impl Default for OutputPane {
@@ -192,6 +188,7 @@ impl OutputPane {
             scroll_offset: 0,
             wrap: WrapCache::default(),
             verbose: false,
+            agent_names: Vec::new(),
         }
     }
 
@@ -214,13 +211,28 @@ impl OutputPane {
         }
     }
 
-    pub(super) fn push_user(&mut self, text: &str) {
-        self.push_prompt(text.to_string());
+    /// Draw each prompt's mention of one of `names` as a chip.
+    pub(super) fn set_agent_names(&mut self, names: Vec<String>) {
+        self.agent_names = names;
+        for (idx, item) in self.items.iter().enumerate() {
+            if matches!(item, OutputItem::Prompt(_)) {
+                self.wrap.invalidate(idx);
+            }
+        }
     }
 
-    /// [`Self::push_user`] with a trailing tag naming the attachments.
-    pub(super) fn push_user_with_attachments(&mut self, text: &str, names: &[String]) {
-        self.push_prompt(format!("{text}  [attached: {}]", names.join(", ")));
+    pub(super) fn push_user(&mut self, text: &str) {
+        self.push_user_with_images(text, Vec::new());
+    }
+
+    /// A prompt sent with `images`, drawn above it.
+    pub(super) fn push_user_with_images(&mut self, text: &str, images: Vec<PromptImage>) {
+        self.close_open_assistant();
+        self.items.push(OutputItem::Prompt(Box::new(Prompt {
+            text: expanded(text.to_owned(), TAB_STOP),
+            images,
+        })));
+        self.items.push(OutputItem::gap());
     }
 
     pub(super) fn push_info(&mut self, text: &str) {
@@ -539,7 +551,6 @@ impl OutputPane {
                 | OutputItem::Text(..)
                 | OutputItem::Prompt(_)
                 | OutputItem::Assistant(_)
-                | OutputItem::Thumbnail(_)
                 | OutputItem::Compaction(_) => continue,
             };
             *expanded = !*expanded;
@@ -742,14 +753,8 @@ impl OutputPane {
     }
 
     fn sync_wrap(&mut self, width: u16, theme: &Theme) {
-        self.wrap.sync(&self.items, width, self.verbose, theme);
-    }
-
-    fn push_prompt(&mut self, text: String) {
-        self.close_open_assistant();
-        self.items
-            .push(OutputItem::Prompt(expanded(text, TAB_STOP)));
-        self.items.push(OutputItem::gap());
+        self.wrap
+            .sync(&self.items, &self.agent_names, width, self.verbose, theme);
     }
 
     /// Append one line and the blank row that separates it from the next item.
@@ -776,50 +781,53 @@ impl OutputPane {
         }
     }
 
-    /// Reserve [`THUMBNAIL_ROWS`] rows for the renderer to draw over.
-    pub(super) fn push_thumbnail(&mut self, name: String, protocol: StatefulProtocol) {
-        self.close_open_assistant();
-        self.items
-            .push(OutputItem::Thumbnail(Box::new(ThumbnailItem {
-                name,
-                protocol,
-            })));
-        self.items.push(OutputItem::gap());
-    }
-
-    /// Where each thumbnail's reserved rows sit in the wrapped output that
-    /// [`Self::render_view`] returns for the same `width`.
+    /// Where each prompt's images sit in the wrapped output that [`Self::render_view`]
+    /// returns for the same `width`.
     pub(super) fn thumbnail_layout(&mut self, width: u16, theme: &Theme) -> Vec<ThumbnailSlot> {
         self.sync_wrap(width, theme);
-        self.wrap
-            .thumbnails
-            .iter()
-            .map(|&item_idx| {
-                let rows = self.wrap.rows(item_idx);
-                ThumbnailSlot {
-                    item_idx,
-                    start_row: rows.start,
-                    height: rows.len(),
-                }
-            })
-            .collect()
+        let mut slots = Vec::new();
+        for &item_idx in &self.wrap.thumbnails {
+            let OutputItem::Prompt(prompt) = &self.items[item_idx] else {
+                continue;
+            };
+            let first_row = self.wrap.rows(item_idx).start;
+            let places = prompt.image_places(&self.agent_names, width);
+            slots.extend(places.into_iter().map(|place| ThumbnailSlot {
+                item_idx,
+                image_idx: place.image,
+                row: first_row + place.row,
+                column: place.column,
+                size: place.size,
+            }));
+        }
+        slots
     }
 
-    /// `None` when the item at `idx` is not a thumbnail.
-    pub(super) fn thumbnail_protocol_mut(&mut self, idx: usize) -> Option<&mut StatefulProtocol> {
-        match self.items.get_mut(idx)? {
-            OutputItem::Thumbnail(t) => Some(&mut t.protocol),
+    /// `None` when the item at `slot` is not a prompt with that image.
+    pub(super) fn thumbnail_protocol_mut(
+        &mut self,
+        slot: &ThumbnailSlot,
+    ) -> Option<&mut StatefulProtocol> {
+        match self.items.get_mut(slot.item_idx)? {
+            OutputItem::Prompt(prompt) => prompt
+                .images
+                .get_mut(slot.image_idx)
+                .map(|image| &mut image.protocol),
             _ => None,
         }
     }
 }
 
+/// Where one image of a prompt is drawn.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ThumbnailSlot {
-    pub item_idx: usize,
-    /// First row of the reserved area in the wrapped output.
-    pub start_row: usize,
-    pub height: usize,
+    item_idx: usize,
+    image_idx: usize,
+    /// First row of the image in the wrapped output.
+    pub row: usize,
+    pub column: u16,
+    /// The cells the image takes.
+    pub size: Size,
 }
 
 /// The reply being streamed into item `idx`, whose first `settled_rows` rows render the
@@ -842,7 +850,7 @@ struct WrapCache {
     lines: Vec<Line<'static>>,
     /// First row of each cached item; an item ends where the next starts.
     starts: Vec<usize>,
-    /// Indices of cached thumbnail items, ascending.
+    /// Indices of cached prompts drawn with images, ascending.
     thumbnails: Vec<usize>,
     /// Cached items whose rows must be re-rendered.
     stale: Vec<usize>,
@@ -912,7 +920,14 @@ impl WrapCache {
         self.starts[idx]..end
     }
 
-    fn sync(&mut self, items: &[OutputItem], width: u16, verbose: bool, theme: &Theme) {
+    fn sync(
+        &mut self,
+        items: &[OutputItem],
+        agent_names: &[String],
+        width: u16,
+        verbose: bool,
+        theme: &Theme,
+    ) {
         let key = Some((width, verbose, *theme));
         if self.key != key {
             self.key = key;
@@ -927,16 +942,16 @@ impl WrapCache {
         self.stale.dedup();
         for idx in std::mem::take(&mut self.stale) {
             let mut fresh = Vec::new();
-            render_item(&mut fresh, &items[idx], width, verbose, theme);
+            render_item(&mut fresh, &items[idx], agent_names, width, verbose, theme);
             self.replace_rows(idx, 0, fresh);
         }
         self.sync_streaming_tail(items, usize::from(width), theme);
         for (idx, item) in items.iter().enumerate().skip(self.starts.len()) {
             self.starts.push(self.lines.len());
-            if matches!(item, OutputItem::Thumbnail(_)) {
+            if matches!(item, OutputItem::Prompt(prompt) if !prompt.images.is_empty()) {
                 self.thumbnails.push(idx);
             }
-            render_item(&mut self.lines, item, width, verbose, theme);
+            render_item(&mut self.lines, item, agent_names, width, verbose, theme);
         }
     }
 }
@@ -991,6 +1006,7 @@ impl OutputItem {
 fn render_item(
     out: &mut Vec<Line<'static>>,
     item: &OutputItem,
+    agent_names: &[String],
     width: u16,
     verbose: bool,
     theme: &Theme,
@@ -1002,10 +1018,9 @@ fn render_item(
     match item {
         OutputItem::Banner { model_name } => render_banner(out, model_name, width, theme),
         OutputItem::Text(text, role) => wrap_text_into(out, text, text_style(*role, theme), width),
-        OutputItem::Prompt(text) => render_prompt(out, text, width, theme),
+        OutputItem::Prompt(prompt) => render_prompt(out, prompt, agent_names, width, theme),
         OutputItem::Assistant(text) => out.extend(render_markdown(text, usize::from(width), theme)),
         OutputItem::Tool(b) => render_tool_block(out, b, width, verbose, theme),
-        OutputItem::Thumbnail(t) => render_thumbnail_placeholder(out, t, theme),
         OutputItem::Thinking(t) => render_thinking_block(out, t, width, verbose, theme),
         OutputItem::Compaction(c) => {
             push_live_header(out, &compaction_text(c), !c.timing.is_live(), width, theme);
@@ -1020,8 +1035,8 @@ fn render_item_unwrapped(out: &mut Vec<Line<'static>>, item: &OutputItem, theme:
             return;
         }
         OutputItem::Text(text, role) => single_span_line(text.clone(), text_style(*role, theme)),
-        OutputItem::Prompt(text) => {
-            out.extend(unwrapped_prompt_rows(text, theme));
+        OutputItem::Prompt(prompt) => {
+            out.extend(unwrapped_prompt_rows(&prompt.text, theme));
             return;
         }
         OutputItem::Assistant(text) => {
@@ -1029,9 +1044,6 @@ fn render_item_unwrapped(out: &mut Vec<Line<'static>>, item: &OutputItem, theme:
             return;
         }
         OutputItem::Tool(b) => single_span_line(format!("$ {}", b.command), theme.title_style()),
-        OutputItem::Thumbnail(t) => {
-            single_span_line(format!("attached: {}", t.name), info_style(theme))
-        }
         OutputItem::Thinking(t) => single_span_line(thinking_header_text(t), theme.aside_style()),
         OutputItem::Compaction(c) => single_span_line(compaction_text(c), theme.aside_style()),
     });
@@ -1067,16 +1079,6 @@ fn render_banner(out: &mut Vec<Line<'static>>, model_name: &str, width: u16, the
     out.push(Line::from(""));
 }
 
-fn render_thumbnail_placeholder(out: &mut Vec<Line<'static>>, t: &ThumbnailItem, theme: &Theme) {
-    out.push(single_span_line(
-        format!("attached: {}", t.name),
-        info_style(theme),
-    ));
-    for _ in 1..THUMBNAIL_ROWS {
-        out.push(Line::from(""));
-    }
-}
-
 fn wrap_text_into(out: &mut Vec<Line<'static>>, text: &str, style: Style, width: u16) {
     let wrapped = textwrap::wrap(text, usize::from(width));
     if wrapped.is_empty() {
@@ -1088,37 +1090,6 @@ fn wrap_text_into(out: &mut Vec<Line<'static>>, text: &str, style: Style, width:
             .into_iter()
             .map(|row| single_span_line(row.into_owned(), style)),
     );
-}
-
-fn render_prompt(out: &mut Vec<Line<'static>>, text: &str, width: u16, theme: &Theme) {
-    let options = textwrap::Options::new(usize::from(width))
-        .initial_indent(PROMPT_PREFIX)
-        .subsequent_indent(PROMPT_INDENT);
-    out.extend(
-        textwrap::wrap(text, options)
-            .into_iter()
-            .map(|row| single_span_line(padded_to(row.into_owned(), width), user_style(theme))),
-    );
-}
-
-fn unwrapped_prompt_rows<'a>(
-    text: &'a str,
-    theme: &Theme,
-) -> impl Iterator<Item = Line<'static>> + 'a {
-    let style = user_style(theme);
-    text.split('\n').enumerate().map(move |(i, row)| {
-        let lead = if i == 0 { PROMPT_PREFIX } else { PROMPT_INDENT };
-        single_span_line(format!("{lead}{row}"), style)
-    })
-}
-
-fn padded_to(mut s: String, width: u16) -> String {
-    let visible = display_width(&s);
-    let cap = usize::from(width);
-    if visible < cap {
-        s.push_str(&" ".repeat(cap - visible));
-    }
-    s
 }
 
 fn render_thinking_block(
@@ -1407,10 +1378,6 @@ fn text_style(role: TextRole, theme: &Theme) -> Style {
         TextRole::Summary => theme.meta_style(),
         TextRole::Error => theme.error_style().add_modifier(Modifier::BOLD),
     }
-}
-
-fn user_style(theme: &Theme) -> Style {
-    Style::default().bg(theme.user_message)
 }
 
 fn info_style(theme: &Theme) -> Style {

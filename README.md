@@ -37,7 +37,8 @@ window-manager bindings), and integrates with the running compositor for context
   model has finished, and interruptible by talking over them.
 - **Vision when the model has it.** `see photo.png` and `screenshot`
   attach images to the next turn whenever the loaded model has a
-  vision projector; capability is detected at runtime.
+  vision projector, and an image you mention as `@photo.png` in the chat
+  goes with your message; capability is detected at runtime.
 - **MCP-compatible.** Connect stdio or remote
   [Model Context Protocol](https://modelcontextprotocol.io) servers
   under `[[mcp.servers]]`, signing OAuth ones in with `assistd mcp login`;
@@ -46,7 +47,9 @@ window-manager bindings), and integrates with the running compositor for context
 - **Sub-agents you define.** The model hands large or untrusted work to
   a sub-agent in a disposable sandbox. Beside the built-in kinds, each
   TOML file in `~/.config/assistd/agents/` defines one: when to pick
-  it, what it may reach, and its prompt (see [sub-agents](docs/agents.md)).
+  it, what it may reach, and its prompt. `@name` in a chat message, or a
+  task's Agent row, hands the work to the one you choose
+  (see [sub-agents](docs/agents.md)).
 - **Coarse presence.** `Active → Drowsy → Sleeping`. On NVIDIA GPUs
   the daemon watches VRAM and drops to `Sleeping` when another process
   (a game, a second model runner) claims the GPU, freeing all of its

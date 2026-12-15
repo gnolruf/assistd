@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EventKind, ImageAttachment, PermissionMode, PlanMode, PlanVerdict, PresenceTarget, SearchKind,
-    TaskRequest, WakeWordOp,
+    EventKind, Handoff, ImageAttachment, PermissionMode, PlanMode, PlanVerdict, PresenceTarget,
+    SearchKind, TaskRequest, WakeWordOp,
 };
 
 /// Event-kind filter for [`RequestBody::Subscribe`]; empty `kinds` matches every kind.
@@ -105,6 +105,11 @@ pub enum RequestBody {
         /// Whether the turn may plan, or starts planning.
         #[serde(default, skip_serializing_if = "PlanMode::is_off")]
         plan: PlanMode,
+        /// The sub-agent started on `text` before the model's first step. Errors when the
+        /// daemon offers no such sub-agent, it is handed files it does not read, or the
+        /// turn starts planning.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handoff: Option<Handoff>,
     },
     /// Drive the daemon to `target`. Emits `Presence`, then `Done`.
     SetPresence { target: PresenceTarget },

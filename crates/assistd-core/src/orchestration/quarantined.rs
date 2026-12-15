@@ -29,6 +29,10 @@ const SUBAGENT_PROMPT: &str = "You are a sub-agent of assistd, working alone on 
 const REPORT_WORDS: u32 = 400;
 const REPORT_WORDS_MIN: u32 = 50;
 
+/// What a sub-agent handed files is told of the directories that may be among them.
+const DIRECTORY_NOTE: &str = " One that is a directory may hold far more than your context: \
+     list it and search it for what the task needs rather than reading all of it.";
+
 /// Introduces a definition's own instructions after what every sub-agent is told.
 const ROLE_INTRO: &str = "Your role:";
 
@@ -82,7 +86,7 @@ impl SubAgentWorld<'_> {
             })
             .collect();
         format!(
-            " The files handed to you are in {} (read-only): {}.",
+            " The files handed to you are in {} (read-only): {}.{DIRECTORY_NOTE}",
             input_dir.display(),
             shown.join(", ")
         )

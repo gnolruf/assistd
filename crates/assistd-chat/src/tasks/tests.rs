@@ -17,7 +17,7 @@ fn deletes(panel: &mut TasksPanel) -> Vec<TaskId> {
 
 #[test]
 fn an_undecodable_task_is_deleted_only_once_the_question_is_answered_with_enter() {
-    let mut panel = TasksPanel::new(false, None);
+    let mut panel = TasksPanel::new(RunOffers::default(), None);
     let list = panel.take_requests().remove(0).id;
     panel.on_event(Event::new(
         list.clone(),

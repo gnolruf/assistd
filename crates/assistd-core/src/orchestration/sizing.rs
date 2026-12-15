@@ -102,10 +102,15 @@ impl Tally {
 
     fn estimate(&self) -> Estimate {
         Estimate {
-            tokens: self.bytes / BYTES_PER_TOKEN,
+            tokens: text_tokens(self.bytes),
             capped: !self.open(),
         }
     }
+}
+
+/// The tokens `bytes` of file are estimated to hold as text.
+pub(crate) fn text_tokens(bytes: u64) -> u64 {
+    bytes / BYTES_PER_TOKEN
 }
 
 /// Tokens in all of `inputs`, counted up to just past `limit`.

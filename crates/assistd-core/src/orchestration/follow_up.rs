@@ -51,6 +51,7 @@ impl Orchestrator {
         let task = AgentTask {
             text: brief.task,
             attachments: images,
+            handoff: None,
         };
         let seats = Seats::default();
         let seat = self.seat(turn, &seats).await;

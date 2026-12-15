@@ -214,6 +214,7 @@ mod tests {
                 allowed_hosts: Vec::new(),
                 announce: false,
                 kept_runs: None,
+                handoff: None,
             },
             next_fire: None,
         }

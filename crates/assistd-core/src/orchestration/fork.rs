@@ -76,6 +76,7 @@ impl Orchestrator {
         let task = AgentTask {
             text: format!("{FORK_INTRO}{}", brief.task),
             attachments,
+            handoff: None,
         };
         let mut outcome = fork
             .run_shown(task, CancellationToken::new(), turn, agent)

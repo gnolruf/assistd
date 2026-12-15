@@ -206,6 +206,7 @@ fn query(id: &str, text: &str) -> Request {
             text: text.into(),
             attachments: Vec::new(),
             plan: PlanMode::Off,
+            handoff: None,
         },
     )
 }
@@ -508,6 +509,7 @@ async fn dispatch_query_refuses_images_without_vision() {
                 b"\x89PNG\r\n\x1a\n",
             )],
             plan: PlanMode::Off,
+            handoff: None,
         },
     );
     let state = default_state().await;
@@ -535,6 +537,7 @@ async fn dispatch_query_refuses_image_whose_content_does_not_match_its_mime() {
                 b"\x89PNG\r\n\x1a\n",
             )],
             plan: PlanMode::Off,
+            handoff: None,
         },
     );
     let state = default_state().await;
@@ -892,6 +895,7 @@ async fn act_runs(plan: PlanMode, answer: Approval, steps: &[(&str, serde_json::
             text: "tidy up".into(),
             attachments: Vec::new(),
             plan,
+            handoff: None,
         },
     );
     let (tx, mut rx) = mpsc::channel::<Event>(16);
@@ -1471,6 +1475,7 @@ pub(crate) async fn task_state_with(
         allowed_hosts: Vec::new(),
         announce: false,
         kept_runs: None,
+        handoff: None,
     };
     let task = tasks.save(None, spec).await.unwrap().id;
     let subsystems = Subsystems::new(

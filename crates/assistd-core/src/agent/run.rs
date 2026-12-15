@@ -21,6 +21,7 @@ use super::recovery::TRUNCATION_NOTE;
 use super::{Agent, AgentTask};
 use crate::recovery::{Component, StatusSeverity};
 use crate::recovery_event;
+use crate::relay::handoff_call;
 
 /// Ends the reply kept for a turn cut off before the model finished.
 const INTERRUPTED_MARKER: &str = "[interrupted]";
@@ -61,7 +62,15 @@ impl Agent {
     }
 
     async fn run_to_end(&self, task: AgentTask, turn: &mut Turn) -> Result<AgentEnd, LlmError> {
+        let handoff = task
+            .handoff
+            .as_ref()
+            .map(|handoff| handoff_call(handoff, &task.text, task.attachments.len()));
         self.backend.push_user(task.text, task.attachments).await?;
+        if let Some(call) = handoff {
+            self.backend.push_tool_calls(vec![call.clone()]).await?;
+            self.take_tool_step(turn, vec![call]).await?;
+        }
         loop {
             if turn.stop_requested() {
                 debug!(
@@ -90,19 +99,24 @@ impl Agent {
                     self.refuse_withdrawn_calls(turn, &calls).await?;
                     return Ok(AgentEnd::ToolsWithdrawn);
                 }
-                StepOutcome::ToolCalls(calls) => {
-                    turn.truncated_steps = 0;
-                    let (results, stuck) = self.dispatch_tool_calls(turn, calls).await;
-                    self.backend.push_tool_results(results).await?;
-                    turn.offer(self.tools_for(&turn.context));
-                    turn.iteration += 1;
-                    let limits = self.definition.limits;
-                    if let Some(why) = ToolBudgetExhausted::check(stuck, turn.iteration, limits) {
-                        self.withdraw_tools(turn, why).await;
-                    }
-                }
+                StepOutcome::ToolCalls(calls) => self.take_tool_step(turn, calls).await?,
             }
         }
+    }
+
+    /// Run `calls`, append their results and count the step, withdrawing the tools once
+    /// the turn's budget of tool steps is spent.
+    async fn take_tool_step(&self, turn: &mut Turn, calls: Vec<ToolCall>) -> Result<(), LlmError> {
+        turn.truncated_steps = 0;
+        let (results, stuck) = self.dispatch_tool_calls(turn, calls).await;
+        self.backend.push_tool_results(results).await?;
+        turn.offer(self.tools_for(&turn.context));
+        turn.iteration += 1;
+        let limits = self.definition.limits;
+        if let Some(why) = ToolBudgetExhausted::check(stuck, turn.iteration, limits) {
+            self.withdraw_tools(turn, why).await;
+        }
+        Ok(())
     }
 
     /// The planning tools while `context`'s turn plans, else the acting ones.

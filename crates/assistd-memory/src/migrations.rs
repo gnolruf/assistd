@@ -164,7 +164,8 @@ CREATE TABLE memories (
 
 -- `next_fire_at` is NULL until the scheduler computes it after a save, or when nothing
 -- is due. `mode` is 0 manual, 1 accept edits, 2 auto. `kept_runs` is how many finished
--- runs the task keeps; NULL keeps the configured default.
+-- runs the task keeps; NULL keeps the configured default. `agent` names the sub-agent
+-- each run is handed to, NULL for none, and `agent_inputs` the paths it is shown.
 CREATE TABLE tasks (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT NOT NULL UNIQUE CHECK (name <> ''),
@@ -178,7 +179,10 @@ CREATE TABLE tasks (
     allowed_hosts TEXT NOT NULL DEFAULT '[]'
         CHECK (json_valid(allowed_hosts) AND json_type(allowed_hosts) = 'array'),
     announce      INTEGER NOT NULL DEFAULT 0,
-    kept_runs     INTEGER CHECK (kept_runs BETWEEN 1 AND 10000)
+    kept_runs     INTEGER CHECK (kept_runs BETWEEN 1 AND 10000),
+    agent         TEXT CHECK (agent <> ''),
+    agent_inputs  TEXT NOT NULL DEFAULT '[]'
+        CHECK (json_valid(agent_inputs) AND json_type(agent_inputs) = 'array')
 ) STRICT;
 
 -- `state` codes follow `TaskRunState`'s variant order from 0 (queued), and the detail

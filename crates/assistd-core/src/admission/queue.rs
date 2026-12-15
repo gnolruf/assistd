@@ -200,7 +200,7 @@ impl TaskQueue {
         for grant in granted.into_iter().rev() {
             match grant {
                 Granted::Waiter(waiter, lease) => drop(waiter.send(lease)),
-                Granted::Run(start) => drop(self.granted_runs.send(start)),
+                Granted::Run(start) => drop(self.granted_runs.send(*start)),
             }
         }
     }
@@ -487,7 +487,7 @@ pub(crate) struct RunStart {
 /// A lane on its way to the entry granted it.
 enum Granted {
     Waiter(oneshot::Sender<LaneLease>, LaneLease),
-    Run(RunStart),
+    Run(Box<RunStart>),
 }
 
 /// Where a waiting entry's lane is sent, and the ticket its [`LaneWaiter`] drops it by.
@@ -698,7 +698,7 @@ impl QueueState {
                 self.running.push(queued.clone());
                 match resume {
                     Some(resume) => Granted::Waiter(resume, lease),
-                    None => Granted::Run(RunStart { queued, lease }),
+                    None => Granted::Run(Box::new(RunStart { queued, lease })),
                 }
             }
         }
@@ -830,6 +830,7 @@ mod tests {
                 allowed_hosts: Vec::new(),
                 announce: false,
                 kept_runs: None,
+                handoff: None,
             },
             next_fire: None,
         }

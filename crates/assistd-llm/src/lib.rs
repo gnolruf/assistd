@@ -202,6 +202,10 @@ pub trait TurnBackend: fmt::Debug + Send + Sync + 'static {
     /// without vision support ignore `attachments` rather than error.
     async fn push_user(&self, text: String, attachments: Vec<Attachment>) -> LlmResult<()>;
 
+    /// Append an assistant step that makes `calls` without invoking the model. Their
+    /// results are owed through [`Self::push_tool_results`] before the next [`Self::step`].
+    async fn push_tool_calls(&self, calls: Vec<ToolCall>) -> LlmResult<()>;
+
     /// Append the results of the most recent tool calls so the model
     /// sees them on its next [`Self::step`].
     async fn push_tool_results(&self, results: Vec<ToolResultPayload>) -> LlmResult<()>;

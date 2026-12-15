@@ -16,7 +16,7 @@ use assistd_ipc::{
     Attachment, HostName, ModeRecommendation, PermissionMode, Plan, TaskPrompt, TaskSpecError,
 };
 use assistd_llm::{
-    LlmBackend, LlmError, LlmEvent, LlmResult, SlotAssignment, SlotHolder, StepOutcome,
+    LlmBackend, LlmError, LlmEvent, LlmResult, SlotAssignment, SlotHolder, StepOutcome, ToolCall,
     ToolResultPayload, TurnBackend,
 };
 use assistd_tools::policy::on_blocking_pool;
@@ -346,6 +346,10 @@ impl PlanModeBackend {
 impl TurnBackend for PlanModeBackend {
     async fn push_user(&self, text: String, attachments: Vec<Attachment>) -> LlmResult<()> {
         self.inner.push_user(text, attachments).await
+    }
+
+    async fn push_tool_calls(&self, calls: Vec<ToolCall>) -> LlmResult<()> {
+        self.inner.push_tool_calls(calls).await
     }
 
     async fn push_tool_results(&self, results: Vec<ToolResultPayload>) -> LlmResult<()> {

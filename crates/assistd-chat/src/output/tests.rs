@@ -14,10 +14,9 @@ fn item_text(it: &OutputItem) -> String {
     match it {
         OutputItem::Banner { model_name } => format!("[banner:{model_name}]"),
         OutputItem::Text(text, _) => text.clone(),
-        OutputItem::Prompt(text) => format!("> {text}"),
+        OutputItem::Prompt(prompt) => format!("> {}", prompt.text),
         OutputItem::Assistant(text) => text.clone(),
         OutputItem::Tool(b) => format!("[tool:{}]", b.command),
-        OutputItem::Thumbnail(t) => format!("[thumb:{}]", t.name),
         OutputItem::Thinking(t) => format!(
             "[thinking:{}:{}]",
             if t.timing.is_live() { "live" } else { "done" },
@@ -171,14 +170,25 @@ fn toggle_last_expandable_prefers_most_recent_item() {
     }
 }
 
-fn thumbnail_protocol() -> StatefulProtocol {
-    Picker::halfblocks().new_resize_protocol(image::DynamicImage::new_rgb8(4, 4))
+/// An image `width` by `height` pixels mentioned as `path`, drawn in cells of 10 by 20.
+fn prompt_image(path: &str, width: u32, height: u32) -> PromptImage {
+    let image = image::DynamicImage::new_rgb8(width, height);
+    PromptImage {
+        path: path.to_owned(),
+        protocol: Picker::halfblocks().new_resize_protocol(image),
+    }
 }
 
 fn assert_matches_full_rewrap(p: &mut OutputPane, width: u16) {
     p.sync_wrap(width, &Theme::default());
     let mut full = WrapCache::default();
-    full.sync(&p.items, width, p.verbose, &Theme::default());
+    full.sync(
+        &p.items,
+        &p.agent_names,
+        width,
+        p.verbose,
+        &Theme::default(),
+    );
     let incremental: Vec<String> = p.wrap.lines.iter().map(line_text).collect();
     let expected: Vec<String> = full.lines.iter().map(line_text).collect();
     assert_eq!(incremental, expected, "width {width}");
@@ -217,7 +227,10 @@ fn incremental_rewrap_matches_full_rewrap() {
         (13, |p| assert!(p.toggle_last_expandable())),
         (80, |p| p.append_assistant("third line")),
         (80, |p| {
-            p.push_thumbnail("cat.png".into(), thumbnail_protocol());
+            p.push_user_with_images(
+                "what is @/tmp/cat.png",
+                vec![prompt_image("/tmp/cat.png", 4, 4)],
+            );
         }),
         (80, |p| p.append_assistant("after the image")),
         (80, |p| p.set_verbose(true)),
@@ -335,34 +348,6 @@ fn scrolling_addresses_lines_past_u16_max() {
     p.scroll_offset = usize::MAX;
     assert_eq!(first_visible(&mut p), (0, "line 0".into(), 10));
     assert_eq!(p.scroll_offset(), rows - 10);
-}
-
-#[test]
-fn thumbnail_slots_line_up_with_rendered_rows_at_narrow_widths() {
-    let mut p = OutputPane::new();
-    push_seq_30(&mut p);
-    p.append_thinking("reasoning");
-    p.finish_thinking();
-    p.push_thumbnail("cat.png".into(), thumbnail_protocol());
-    p.push_info("below");
-    p.push_thumbnail("dog.png".into(), thumbnail_protocol());
-    for width in [12, 20, 80] {
-        let slots = p.thumbnail_layout(width, &Theme::default());
-        let (lines, top) = p.render_view(width, u16::MAX, &Theme::default());
-        assert_eq!(top, 0);
-        let rendered: Vec<String> = lines.iter().map(line_text).collect();
-        assert_eq!(slots.len(), 2, "width {width}");
-        for (slot, name) in slots.iter().zip(["cat.png", "dog.png"]) {
-            assert_eq!(slot.height, usize::from(THUMBNAIL_ROWS), "width {width}");
-            assert_eq!(
-                rendered[slot.start_row],
-                format!("attached: {name}"),
-                "width {width}"
-            );
-        }
-        assert_eq!(rendered[slots[0].start_row + slots[0].height], "");
-        assert_eq!(rendered[slots[0].start_row + slots[0].height + 1], "below");
-    }
 }
 
 #[test]
@@ -649,6 +634,73 @@ fn a_finished_sub_agent_shows_how_it_ended_and_its_turns_only_when_expanded() {
             "  Found it.",
             "  Done (1 tool use · 41s)",
             "  report saved to /data/relay-1.txt",
+        ]
+    );
+}
+
+#[test]
+fn a_prompt_is_drawn_under_its_images_side_by_side_and_a_chip_for_each_mention() {
+    let theme = Theme::default();
+    let mut p = OutputPane::new();
+    p.push_info("above");
+    p.push_user_with_images(
+        "@rust_review compare @/pics/wide.png with @/pics/tall.png and @/pics/dot.png using \
+         @\"/my notes/a b.md\" not @bob, then @/pics/wide.png again",
+        vec![
+            prompt_image("/pics/wide.png", 400, 40),
+            prompt_image("/pics/tall.png", 100, 400),
+            prompt_image("/pics/dot.png", 4, 4),
+        ],
+    );
+    p.set_agent_names(vec!["rust_review".into()]);
+
+    let slots = |p: &mut OutputPane, width| -> Vec<(usize, u16, u16, u16)> {
+        p.thumbnail_layout(width, &theme)
+            .iter()
+            .map(|slot| (slot.row, slot.column, slot.size.width, slot.size.height))
+            .collect()
+    };
+    assert_eq!(
+        slots(&mut p, 80),
+        [(7, 0, 32, 2), (2, 37, 4, 7), (8, 50, 1, 1)]
+    );
+    assert_eq!(
+        slots(&mut p, 40),
+        [(2, 0, 32, 2), (5, 3, 4, 7), (11, 16, 1, 1)]
+    );
+
+    let (lines, _) = p.render_view(80, u16::MAX, &theme);
+    let rows: Vec<String> = lines
+        .iter()
+        .map(|line| line_text(line).replace('\u{a0}', "_"))
+        .collect();
+    assert!(rows[2..9].iter().all(String::is_empty));
+    assert_eq!(
+        rows[9..],
+        [
+            "           [wide.png]             [tall.png]  [dot.png]  [@rust_review]",
+            "[a_b.md]",
+            "> @rust_review compare wide.png with tall.png and dot.png using a_b.md not @bob,",
+            "  then wide.png again                                                           ",
+            ""
+        ]
+    );
+    let spans: Vec<&Span<'_>> = lines[9..].iter().flat_map(|line| &line.spans).collect();
+    let labels: Vec<&str> = spans
+        .iter()
+        .filter(|span| span.style.add_modifier.contains(Modifier::BOLD))
+        .filter(|span| span.style.bg == Some(theme.user_message))
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "@rust_review",
+            "wide.png",
+            "tall.png",
+            "dot.png",
+            "a\u{a0}b.md",
+            "wide.png"
         ]
     );
 }

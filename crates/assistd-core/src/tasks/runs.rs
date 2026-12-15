@@ -11,7 +11,7 @@ use tracing::{Instrument, info, info_span, warn};
 
 use assistd_config::Config;
 use assistd_ipc::{ConfirmSource, EventBody, TaskEvent, TaskId, TaskRunId, TaskTrigger};
-use assistd_llm::{LlmError, LlmEvent, SlotHolder};
+use assistd_llm::{LlmEvent, SlotHolder};
 use assistd_memory::{
     MemoryError, PersistedMessage, Result as MemoryResult, SessionId, TaskRecord, TaskRunEnd,
 };
@@ -25,7 +25,7 @@ use super::runner::RegisteredRun;
 use super::{FailedStep, TaskError, TaskService};
 use crate::admission::lanes::LaneLease;
 use crate::admission::queue::QueuedRun;
-use crate::agent::{Agent, AgentDefinition};
+use crate::agent::{Agent, AgentDefinition, AgentTask};
 use crate::bus::EventSink;
 use crate::documents::system_prompt;
 use crate::judge::{BackendJudgeModel, safety_judge};
@@ -329,14 +329,14 @@ impl TaskService {
             .await;
         match agent_task.await {
             Ok(Ok(())) => Ok(reply),
-            Ok(Err(e)) => Err(e.into()),
+            Ok(Err(e)) => Err(e),
             Err(join_err) => Err(TaskError::AgentPanicked(join_err)),
         }
     }
 
-    /// Run `agent`, which has the main agent's tools, its history starting from `host_reads`, each
-    /// model step giving way to the user's interaction on `lane`, every confirmation labelled
-    /// as the run's and approved by the task's mode or hosts, or parked until answered.
+    /// Run `agent` with the main agent's tools from `host_reads`, each model step giving way to
+    /// the user on `lane`, every confirmation labelled as the run's and approved by the task's
+    /// mode or hosts, or parked. Errors before the first step on a handoff the daemon refuses.
     fn spawn_task_agent(
         &self,
         turn: &TaskRunTurn,
@@ -345,7 +345,7 @@ impl TaskService {
         host_reads: HostReads,
         llm_tx: mpsc::Sender<LlmEvent>,
         cancel: CancellationToken,
-    ) -> AbortOnDropHandle<Result<(), LlmError>> {
+    ) -> AbortOnDropHandle<Result<(), TaskError>> {
         let agent = agent.yielding_on(Arc::clone(&lane) as Arc<dyn YieldableLane>);
         let source = ConfirmSource::Task {
             task: turn.task.id,
@@ -368,9 +368,20 @@ impl TaskService {
         let context = TurnContext::answered_by(router)
             .on_lane(lane)
             .reading_into(host_reads);
+        let handoff = spec.handoff.clone();
+        let sub_agents = self.deps.sub_agents.clone();
         let agent_turn = async move {
-            let outcome = agent.run(prompt, &context, llm_tx, cancel).await;
-            outcome.end.into_result()
+            let handoff = match handoff {
+                Some(handoff) => Some(sub_agents.check(handoff).await?),
+                None => None,
+            };
+            let task = AgentTask {
+                text: prompt,
+                attachments: Vec::new(),
+                handoff,
+            };
+            let outcome = agent.run(task, &context, llm_tx, cancel).await;
+            Ok(outcome.end.into_result()?)
         };
         AbortOnDropHandle::new(tokio::spawn(agent_turn.in_current_span()))
     }

@@ -108,8 +108,8 @@ pub(super) fn sync_window_title(shown: &mut String, session_title: Option<&str>)
     Ok(())
 }
 
-/// A picker for terminals that can draw images inline; `None` means
-/// `/attach` shows filenames only.
+/// A picker for terminals that can draw images inline; `None` means a sent image shows
+/// as its file name only.
 pub(super) fn probe_graphics() -> Option<Picker> {
     match Picker::from_query_stdio() {
         Ok(p)
@@ -127,13 +127,15 @@ pub(super) fn probe_graphics() -> Option<Picker> {
         }
         Ok(p) => {
             info!(
-                "terminal graphics: {:?} → /attach will display filenames only",
+                "terminal graphics: {:?} → sent images will display as file names only",
                 p.protocol_type()
             );
             None
         }
         Err(e) => {
-            info!("terminal graphics probe failed ({e}); /attach will display filenames only");
+            info!(
+                "terminal graphics probe failed ({e}); sent images will display as file names only"
+            );
             None
         }
     }

@@ -1,12 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use assistd_ipc::{ConfirmSource, EventBody, Hello, PlanVerdict, RequestBody};
+use assistd_ipc::{ConfirmSource, EventBody, Handoff, Hello, PlanVerdict, RequestBody};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 
-use super::attach::longest_common_prefix;
 use super::*;
 
 fn test_app() -> (App, mpsc::Receiver<ChatEvent>) {
@@ -64,7 +63,7 @@ fn line_index(lines: &[String], needle: &str) -> usize {
 }
 
 fn start_typed_turn(app: &mut App, id: &str, prompt: &str) {
-    app.begin_turn(prompt, &[]);
+    app.begin_turn(prompt, Vec::new());
     app.active_reply = Some(ActiveReply {
         id: id.into(),
         writer: None,
@@ -304,7 +303,7 @@ async fn query_driver_outlives_its_writer_channel() {
     let server = mock_daemon(&socket, vec![delta("hi"), done()]);
 
     let (mut app, mut rx) = test_app_at(socket);
-    app.spawn_query("hi".into(), Vec::new());
+    app.spawn_query("hi".into(), Vec::new(), None);
     app.active_reply = None;
 
     let mut terminal = false;
@@ -702,7 +701,7 @@ fn tab_accepts_selection_and_fills_buffer() {
     type_str(&mut app, "/f");
     app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert_eq!(app.input.buffer(), "/fork");
-    assert!(app.slash_suggestions().is_empty());
+    assert!(app.completion_suggestions().is_empty());
 }
 
 fn picker_entry(name: &str, session: &str, title: &str, active: bool) -> BranchListEntry {
@@ -744,13 +743,146 @@ fn resume_search_targets_the_selected_match_not_the_unfiltered_row() {
     assert_eq!(target(&app).as_deref(), Some("cccccccc/fix"));
 }
 
+fn suggested(app: &App) -> Vec<&str> {
+    app.completion_suggestions()
+        .iter()
+        .map(|suggestion| suggestion.label.as_str())
+        .collect()
+}
+
+fn offered(name: &str, reads_files: bool) -> OfferedAgent {
+    OfferedAgent {
+        name: name.into(),
+        description: "When to pick it.".into(),
+        reads_files,
+    }
+}
+
 #[test]
-fn longest_common_prefix_stops_at_char_boundaries() {
-    assert_eq!(longest_common_prefix(&["é1.txt", "è2.txt"]), "");
-    assert_eq!(longest_common_prefix(&["日本a", "日本b"]), "日本");
-    assert_eq!(longest_common_prefix(&["日本", "日本語"]), "日本");
-    assert_eq!(longest_common_prefix(&["abc"]), "abc");
-    assert_eq!(longest_common_prefix(&[]), "");
+fn a_mention_hands_the_message_to_its_agent_with_the_paths_it_names() {
+    let (app, _rx) = test_app();
+    let app = app.with_agents(vec![
+        offered("rust_review", true),
+        offered("web_research", false),
+    ]);
+
+    assert_eq!(
+        app.handoff_named_by("check @~/app/src with @rust_review and @/etc/hosts"),
+        Ok(Some(Handoff {
+            agent: "rust_review".into(),
+            inputs: vec!["~/app/src".into(), "/etc/hosts".into()],
+        }))
+    );
+    assert_eq!(
+        app.handoff_named_by("mail me@rust_review or @someone about @~/notes"),
+        Ok(None)
+    );
+    assert!(
+        app.handoff_named_by("@rust_review then @web_research")
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn accepting_an_agent_that_reads_files_goes_on_to_the_paths_it_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+    std::fs::write(dir.path().join("notes.md"), "").unwrap();
+    std::fs::write(dir.path().join(".hidden"), "").unwrap();
+    let root = dir.path().to_str().unwrap();
+    let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+    let (app, _rx) = test_app();
+    let mut app = app.with_agents(vec![
+        offered("rust_review", true),
+        offered("web_research", false),
+    ]);
+
+    type_str(&mut app, "look @");
+    assert_eq!(suggested(&app)[..2], ["@rust_review", "@web_research"]);
+    type_str(&mut app, "r");
+    assert_eq!(suggested(&app), ["@rust_review"]);
+    app.on_key(tab);
+    assert_eq!(app.input.buffer(), "look @rust_review @");
+
+    app.input.set_buffer(format!("look @rust_review @{root}/"));
+    app.refresh_completion();
+    assert_eq!(suggested(&app), ["notes.md", "src/"]);
+    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.on_key(tab);
+    assert_eq!(suggested(&app), ["lib.rs"]);
+    app.on_key(tab);
+    assert_eq!(
+        app.input.buffer(),
+        format!("look @rust_review @{root}/src/lib.rs ")
+    );
+    assert!(suggested(&app).is_empty());
+
+    app.input.set_buffer("look @rust_review @lib".to_owned());
+    app.on_paths_indexed(vec!["src/".into(), "src/lib.rs".into()]);
+    assert_eq!(suggested(&app), ["src/lib.rs"]);
+    app.on_key(tab);
+    assert_eq!(app.input.buffer(), "look @rust_review @src/lib.rs ");
+}
+
+#[tokio::test]
+async fn a_mentioned_image_is_read_and_sent_with_the_message_instead_of_handed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("dot.png");
+    image::RgbImage::new(1, 1).save(&image).unwrap();
+    let notes = dir.path().join("notes.md");
+    let (app, mut rx) = test_app();
+    let mut app = app.with_agents(vec![offered("rust_review", true)]);
+
+    app.submit_typed(&format!(
+        "@rust_review compare @{} with @{}",
+        image.display(),
+        notes.display()
+    ));
+    assert!(!app.generating(), "the message waits for the image");
+    let ChatEvent::ImagesLoaded(message) = rx.recv().await.unwrap() else {
+        panic!("the image was not read");
+    };
+    assert_eq!(
+        message.handoff.as_ref().map(|handoff| &handoff.inputs),
+        Some(&vec![notes.display().to_string()])
+    );
+    assert_eq!(message.images.len(), 1);
+
+    app.on_chat_event(ChatEvent::ImagesLoaded(message));
+    assert!(app.generating());
+
+    let (mut app, mut rx) = test_app();
+    app.submit_typed(&format!("what is @{}/missing.png", dir.path().display()));
+    let refused = rx.recv().await.unwrap();
+    app.on_chat_event(refused);
+    assert!(!app.generating());
+    assert!(app.input.buffer().ends_with("missing.png"));
+}
+
+#[tokio::test]
+async fn enter_takes_the_selected_path_and_sends_a_bare_directory_only_once_the_popup_is_dismissed()
+{
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+    let root = dir.path().to_str().unwrap();
+    let (app, _rx) = test_app();
+    let mut app = app.with_agents(vec![offered("rust_review", true)]);
+
+    app.input.set_buffer(format!("@rust_review @{root}/"));
+    app.refresh_completion();
+    app.on_key(key(KeyCode::Enter));
+    assert_eq!(app.input.buffer(), format!("@rust_review @{root}/src/"));
+    assert!(
+        !app.generating(),
+        "a path still being completed is not sent"
+    );
+
+    app.on_key(key(KeyCode::Esc));
+    app.on_key(key(KeyCode::Enter));
+    assert!(app.generating());
+    assert_eq!(app.input.buffer(), "");
 }
 
 #[test]
@@ -759,12 +891,7 @@ fn an_offline_daemon_limits_slash_commands_to_those_that_run_locally() {
     app.on_chat_event(ChatEvent::BusLost);
     app.type_ahead = TypeAheadGuard::default();
     app.on_key(typed('/'));
-    let offered: Vec<&str> = app
-        .slash_suggestions()
-        .iter()
-        .map(|(cmd, _)| *cmd)
-        .collect();
-    assert_eq!(offered, ["/agents", "/exit", "/settings"]);
+    assert_eq!(suggested(&app), ["/agents", "/exit", "/settings"]);
 
     for c in "new".chars() {
         app.on_key(typed(c));

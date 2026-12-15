@@ -3,6 +3,8 @@
 
 use textwrap::core::display_width;
 
+const NO_BREAK_SPACE: char = '\u{a0}';
+
 /// Terminal columns `c` takes.
 pub(crate) fn char_width(c: char) -> usize {
     display_width(c.encode_utf8(&mut [0; 4]))
@@ -116,9 +118,9 @@ pub(crate) fn chars_within<'a>(chars: impl IntoIterator<Item = &'a char>, cols: 
 }
 
 /// `(start, end)` char ranges of each input row: a new row at each line
-/// break, otherwise after the last whitespace that fits the display columns
-/// past the prompt. A final row that fills the width is followed by an empty
-/// one for the cursor.
+/// break, otherwise after the last whitespace, a no-break space apart, that
+/// fits the display columns past the prompt. A final row that fills the width
+/// is followed by an empty one for the cursor.
 pub(crate) fn wrap_input(buf: &[char], prompt_w: u16, width: u16) -> Vec<(usize, usize)> {
     let n = buf.len();
     if width == 0 {
@@ -155,7 +157,7 @@ fn wrap_input_line(
         let end_max = start + chars_within(&buf[start..end], cap).max(1);
         let row_end = buf[start..end_max]
             .iter()
-            .rposition(|c| c.is_whitespace())
+            .rposition(|&c| c.is_whitespace() && c != NO_BREAK_SPACE)
             .map_or(end_max, |i| start + i + 1);
         rows.push((start, row_end));
         start = row_end;
@@ -181,6 +183,25 @@ pub(crate) fn locate_cursor(
         .unwrap_or(rows.len().saturating_sub(1));
     let (start, end) = rows.get(row).copied().unwrap_or((0, 0));
     (row, chars_width(&buf[start..cursor.clamp(start, end)]))
+}
+
+/// The char offset at `cursor`'s display column in the row above or below its own, `chars`
+/// wrapped at `wrap_width`: that row's end when it is shorter, `None` without such a row.
+pub(crate) fn offset_in_adjacent_row(
+    chars: &[char],
+    wrap_width: u16,
+    cursor: usize,
+    down: bool,
+) -> Option<usize> {
+    let rows = wrap_input(chars, 0, wrap_width);
+    let (row, column) = locate_cursor(chars, &rows, cursor);
+    let adjacent = if down {
+        row.checked_add(1)
+    } else {
+        row.checked_sub(1)
+    };
+    let &(start, end) = rows.get(adjacent?)?;
+    Some(start + chars_within(&chars[start..end], column))
 }
 
 #[cfg(test)]

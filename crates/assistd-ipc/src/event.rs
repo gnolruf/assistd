@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AgentId, Component, ComponentReadiness, ConfirmSource, DocumentActivity, DocumentPass,
     DocumentPassCounts, DocumentRootStatus, ListenPhase, McpServerState, McpTransportKind,
-    ModeRecommendation, PageTranscriptionStatus, PermissionMode, Plan, PresenceState, RelayStepEnd,
-    RelayStepPlan, SearchPlace, StartupComponent, StatusKind, StatusSeverity, TaskId, TaskName,
-    TaskPrompt, TaskQueueSnapshot, TaskRunId, TaskRunRecord, TaskRunState, TaskRunSummary,
-    TaskSpec, TokenRevocation, ToolReport, VoiceCaptureState,
+    ModeRecommendation, OfferedAgent, PageTranscriptionStatus, PermissionMode, Plan, PresenceState,
+    RelayStepEnd, RelayStepPlan, SearchPlace, StartupComponent, StatusKind, StatusSeverity, TaskId,
+    TaskName, TaskPrompt, TaskQueueSnapshot, TaskRunId, TaskRunRecord, TaskRunState,
+    TaskRunSummary, TaskSpec, TokenRevocation, ToolReport, VoiceCaptureState,
 };
 
 /// Kinds of [`Event`] carried on the daemon-wide broadcast bus, selectable by a
@@ -307,9 +307,9 @@ pub enum EventBody {
     PlanReview { review_id: String, plan: String },
     /// The user agreed to the model's ask to plan first; the turn now plans.
     PlanModeEntered,
-    /// Runtime capabilities; `model_name` is the basename of the configured `model.name`, and
+    /// Runtime capabilities; `model_name` is the basename of the configured `model.name`,
     /// `auto_mode` whether [`PermissionMode::Auto`](crate::PermissionMode::Auto) is honored,
-    /// and `default_mode` the mode a chat window starts in.
+    /// `default_mode` a chat window's starting mode, `agents` the sub-agents work is handed to.
     Capabilities {
         vision: bool,
         model_name: String,
@@ -317,6 +317,8 @@ pub enum EventBody {
         auto_mode: bool,
         #[serde(default)]
         default_mode: PermissionMode,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        agents: Vec<OfferedAgent>,
     },
     /// A `relay` tool call validated its plan; a single-task relay is a plan of one step.
     /// The call is the turn's running one, or in a replayed history the one whose

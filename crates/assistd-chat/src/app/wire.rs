@@ -9,10 +9,12 @@ use assistd_ipc::{
 };
 use assistd_utils::time::saturating_millis;
 
+use super::super::output::PromptImage;
 use super::super::ui::turn_summary;
 use super::{
     ActiveReply, AnswerTo, App, BranchListEntry, BranchOp, ChatEvent, ChatMode,
-    ConfirmationRequest, OWN_TURN_MEMORY, QueuedTranscription, WakeWordStream, WireStream,
+    ConfirmationRequest, MessageWithImages, OWN_TURN_MEMORY, QueuedTranscription, WakeWordStream,
+    WireStream,
 };
 
 impl App {
@@ -30,8 +32,16 @@ impl App {
             ChatEvent::Bus(event) => self.on_bus_event(event),
             ChatEvent::BusLost => self.on_bus_lost(),
             ChatEvent::BusRestored => self.on_bus_restored(),
-            ChatEvent::AttachLoaded(payload) => self.on_attach_loaded(*payload),
-            ChatEvent::AttachFailed { path, message } => self.on_attach_failed(&path, &message),
+            ChatEvent::ImagesLoaded(message) => {
+                let MessageWithImages {
+                    text,
+                    handoff,
+                    images,
+                } = *message;
+                self.submit_query(text, handoff, images);
+            }
+            ChatEvent::ImageRefused { text, refusal } => self.on_image_refused(text, &refusal),
+            ChatEvent::PathsIndexed(indexed) => self.on_paths_indexed(indexed),
         }
     }
 
@@ -82,6 +92,7 @@ impl App {
     /// Drop the indicator state the daemon last reported, which may no longer hold.
     fn on_daemon_unreachable(&mut self) {
         self.daemon_reachable = false;
+        self.refresh_completion();
         self.document_activity = DocumentActivity::default();
         self.presence_state = None;
         self.listening = VoiceCaptureState::Idle;
@@ -242,7 +253,7 @@ impl App {
             EventBody::Transcription { text } if text.trim().is_empty() => {
                 self.set_notice("no speech detected");
             }
-            EventBody::Transcription { text } => self.begin_turn(&text, &[]),
+            EventBody::Transcription { text } => self.begin_turn(&text, Vec::new()),
             output => {
                 if matches!(
                     output,
@@ -269,9 +280,12 @@ impl App {
                 vision,
                 model_name,
                 auto_mode,
+                agents,
                 ..
             } => {
                 self.vision_enabled = vision;
+                self.set_agents(agents);
+                self.refresh_completion();
                 self.offer_auto_mode(auto_mode);
                 if !model_name.is_empty() {
                     self.output.set_banner_model(&model_name);
@@ -421,7 +435,7 @@ impl App {
                 if let Some(queued) = self.queued_transcription.take()
                     && queued.id == id
                 {
-                    self.begin_turn(&queued.text, &[]);
+                    self.begin_turn(&queued.text, Vec::new());
                 }
                 true
             }
@@ -455,14 +469,9 @@ impl App {
         }
     }
 
-    /// Echo the prompt and open an assistant block for its reply.
-    pub(super) fn begin_turn(&mut self, text: &str, attachment_names: &[String]) {
-        if attachment_names.is_empty() {
-            self.output.push_user(text);
-        } else {
-            self.output
-                .push_user_with_attachments(text, attachment_names);
-        }
+    /// Echo the prompt under `images` and open an assistant block for its reply.
+    pub(super) fn begin_turn(&mut self, text: &str, images: Vec<PromptImage>) {
+        self.output.push_user_with_images(text, images);
         self.output.reset_scroll();
         self.output.begin_assistant();
         self.tokens.reset();

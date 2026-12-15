@@ -15,6 +15,7 @@ use assistd_voice::VoiceManager;
 use assistd_wm::{NoWindowManager, WindowManager};
 
 use super::mcp_handlers::McpAccounts;
+use crate::agent::OfferedAgents;
 use crate::documents::DocumentIndex;
 use crate::planner::PlanningTools;
 use crate::{PresenceManager, VisionRevalidator};
@@ -69,6 +70,8 @@ pub struct Subsystems {
     pub llm: Arc<dyn LlmBackend>,
     pub presence: Arc<PresenceManager>,
     pub tools: Arc<ToolCatalog>,
+    /// The sub-agents the `relay` among `tools` runs.
+    pub sub_agents: OfferedAgents,
     /// What planning turns may use.
     pub planning: PlanningTools,
     pub voice: Arc<VoiceManager>,
@@ -91,8 +94,9 @@ pub struct Subsystems {
 }
 
 impl Subsystems {
-    /// Bundle the required subsystems, with no planning tools, no window manager, no vision
-    /// revalidator, no MCP servers, no web search, and no document extraction.
+    /// Bundle the required subsystems, with no sub-agents, no planning tools, no window
+    /// manager, no vision revalidator, no MCP servers, no web search, and no document
+    /// extraction.
     pub fn new(
         llm: Arc<dyn LlmBackend>,
         presence: Arc<PresenceManager>,
@@ -103,6 +107,7 @@ impl Subsystems {
             llm,
             presence,
             tools: Arc::new(ToolCatalog::new(tools)),
+            sub_agents: OfferedAgents::default(),
             planning: PlanningTools::default(),
             voice,
             window_manager: Arc::new(NoWindowManager),
@@ -123,6 +128,12 @@ impl Subsystems {
     /// Report the paths saved tasks watch to `watched_paths`, which the tool sandbox reads.
     pub fn with_watched_paths(mut self, watched_paths: Arc<WatchedPaths>) -> Self {
         self.watched_paths = watched_paths;
+        self
+    }
+
+    /// Let a turn or a task be handed to one of `sub_agents`, which the tools' `relay` runs.
+    pub fn with_sub_agents(mut self, sub_agents: OfferedAgents) -> Self {
+        self.sub_agents = sub_agents;
         self
     }
 

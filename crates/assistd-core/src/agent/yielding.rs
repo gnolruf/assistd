@@ -7,7 +7,9 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use assistd_ipc::{Attachment, StatusKind};
-use assistd_llm::{LlmError, LlmEvent, LlmResult, StepOutcome, ToolResultPayload, TurnBackend};
+use assistd_llm::{
+    LlmError, LlmEvent, LlmResult, StepOutcome, ToolCall, ToolResultPayload, TurnBackend,
+};
 use assistd_tools::YieldableLane;
 
 use super::Agent;
@@ -36,6 +38,10 @@ impl Agent {
 impl TurnBackend for YieldingBackend {
     async fn push_user(&self, text: String, attachments: Vec<Attachment>) -> LlmResult<()> {
         self.inner.push_user(text, attachments).await
+    }
+
+    async fn push_tool_calls(&self, calls: Vec<ToolCall>) -> LlmResult<()> {
+        self.inner.push_tool_calls(calls).await
     }
 
     async fn push_tool_results(&self, results: Vec<ToolResultPayload>) -> LlmResult<()> {

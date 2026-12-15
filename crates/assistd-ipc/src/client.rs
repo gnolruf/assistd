@@ -255,6 +255,7 @@ mod tests {
                 text: "x".into(),
                 attachments: Vec::new(),
                 plan: PlanMode::Off,
+                handoff: None,
             },
         )
     }

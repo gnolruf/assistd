@@ -9,8 +9,8 @@ use crate::bus::EventSink;
 
 impl StatusService {
     /// Report disabled tools, MCP servers that failed to start, the model
-    /// name, and whether llama-server supports vision, probed live rather
-    /// than read from the vision gate.
+    /// name, the sub-agents offered, and whether llama-server supports vision,
+    /// probed live rather than read from the vision gate.
     pub(super) async fn handle_get_capabilities(
         &self,
         id: String,
@@ -63,6 +63,7 @@ impl StatusService {
             model_name,
             auto_mode: self.config.tools.allow_auto_mode,
             default_mode: default_permission_mode(&self.config.tools),
+            agents: self.sub_agents.listed(),
         };
         tx.reply(id, capabilities).await;
         Ok(())

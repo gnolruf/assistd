@@ -182,6 +182,7 @@ async fn start(
         .with_documents(documents)
         .with_watched_paths(watched_paths)
         .with_tools_disabled(tools.sandbox.err())
+        .with_sub_agents(tools.sub_agents)
         .with_planning_tools(tools.planning)
         .with_slot_stash(slot_stash);
 

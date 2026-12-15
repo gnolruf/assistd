@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use assistd_ipc::{
-    KeptRuns, PermissionMode, SuspendReason, TaskId, TaskRunId, TaskRunRecord, TaskRunState,
-    TaskSpec, TaskTrigger,
+    Handoff, KeptRuns, PermissionMode, SuspendReason, TaskId, TaskRunId, TaskRunRecord,
+    TaskRunState, TaskSpec, TaskTrigger,
 };
 
 use crate::{
@@ -24,8 +24,8 @@ use super::rows::decodable_rows;
 use super::timestamp::{now_millis, optional_timestamp_at, timestamp_at};
 use super::transcripts::session_answer_files;
 
-const TASK_COLUMNS: &str =
-    "id, name, prompt, triggers, enabled, mode, allowed_hosts, announce, next_fire_at, kept_runs";
+const TASK_COLUMNS: &str = "id, name, prompt, triggers, enabled, mode, allowed_hosts, announce, \
+     next_fire_at, kept_runs, agent, agent_inputs";
 
 const RUN_RECORD_COLUMNS: &str = "id, trigger, state, suspend_reason, failure, queued_at, \
      started_at, ended_at, reply, \
@@ -667,10 +667,11 @@ fn run_updated(updated: usize, run: TaskRunId) -> Result<()> {
 }
 
 fn insert_task(tx: &Transaction<'_>, spec: TaskSpec, now: i64) -> rusqlite::Result<TaskRecord> {
+    let (agent, inputs) = handoff_columns(spec.handoff.as_ref())?;
     let id = tx.query_row(
         "INSERT INTO tasks (name, prompt, triggers, enabled, mode, allowed_hosts, announce,
-                            kept_runs, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+                            kept_runs, agent, agent_inputs, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
          RETURNING id",
         rusqlite::params![
             spec.name.as_str(),
@@ -681,6 +682,8 @@ fn insert_task(tx: &Transaction<'_>, spec: TaskSpec, now: i64) -> rusqlite::Resu
             to_json(&spec.allowed_hosts)?,
             spec.announce,
             spec.kept_runs.map(u32::from),
+            agent,
+            inputs,
             now,
         ],
         |r| r.get(0),
@@ -699,10 +702,12 @@ fn replace_task(
     spec: TaskSpec,
     now: i64,
 ) -> rusqlite::Result<TaskRecord> {
+    let (agent, inputs) = handoff_columns(spec.handoff.as_ref())?;
     let updated = tx.execute(
         "UPDATE tasks SET name = ?2, prompt = ?3, triggers = ?4, enabled = ?5, mode = ?6,
-                          allowed_hosts = ?7, announce = ?8, kept_runs = ?9, next_fire_at = NULL,
-                          updated_at = MAX(?10, created_at)
+                          allowed_hosts = ?7, announce = ?8, kept_runs = ?9, agent = ?10,
+                          agent_inputs = ?11, next_fire_at = NULL,
+                          updated_at = MAX(?12, created_at)
          WHERE id = ?1",
         rusqlite::params![
             id.0,
@@ -714,6 +719,8 @@ fn replace_task(
             to_json(&spec.allowed_hosts)?,
             spec.announce,
             spec.kept_runs.map(u32::from),
+            agent,
+            inputs,
             now,
         ],
     )?;
@@ -755,6 +762,7 @@ fn task_record(row: &Row<'_>) -> rusqlite::Result<TaskRecord> {
             allowed_hosts: json_at(row, 6)?,
             announce: row.get(7)?,
             kept_runs: kept_runs_at(row, 9)?,
+            handoff: handoff_at(row, 10)?,
         },
         next_fire: optional_timestamp_at(row, 8)?,
     })
@@ -806,6 +814,26 @@ fn kept_runs_at(row: &Row<'_>, idx: usize) -> rusqlite::Result<Option<KeptRuns>>
             })
         })
         .transpose()
+}
+
+/// The handoff in columns `idx` and `idx + 1`: its agent, `None` when `NULL`, and its inputs.
+fn handoff_at(row: &Row<'_>, idx: usize) -> rusqlite::Result<Option<Handoff>> {
+    let Some(agent) = row.get::<_, Option<String>>(idx)? else {
+        return Ok(None);
+    };
+    Ok(Some(Handoff {
+        agent,
+        inputs: json_at(row, idx + 1)?,
+    }))
+}
+
+/// The `agent` and `agent_inputs` columns that hold `handoff`.
+fn handoff_columns(handoff: Option<&Handoff>) -> rusqlite::Result<(Option<&str>, String)> {
+    let inputs = handoff.map_or(&[][..], |handoff| &handoff.inputs);
+    Ok((
+        handoff.map(|handoff| handoff.agent.as_str()),
+        to_json(&inputs)?,
+    ))
 }
 
 /// The text in column `idx`, checked by `T`'s own conversion.
@@ -862,6 +890,10 @@ mod tests {
             allowed_hosts: vec!["example.org".to_string().try_into().unwrap()],
             announce: true,
             kept_runs: None,
+            handoff: Some(Handoff {
+                agent: "file_review".to_string(),
+                inputs: vec!["~/notes".to_string()],
+            }),
         }
     }
 

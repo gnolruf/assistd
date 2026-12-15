@@ -71,6 +71,66 @@ stderr each file it would refuse with the reason. `/agents` shows a refused
 file with its reason too, and the settings panel shows the same list,
 read-only, under **Sub-agents** on its Tools tab.
 
+## Picking one yourself
+
+Left alone, the main model decides whether a sub-agent gets the work, which
+one, and what it is told. To decide yourself, mention the agent's identifier
+with `@` anywhere in a chat message, and the paths it should read the same
+way:
+
+```
+@rust_review @~/projects/app/src check the error handling against my checklist
+```
+
+Your message is the agent's whole task, word for word: the daemon starts the
+agent on it before the main model takes a step, and the main model then
+answers from the agent's report. Nothing of the conversation goes with it, so
+write the message to stand alone. To have the main model brief an agent from
+what was said before, ask it in plain words instead.
+
+- **The agent.** Typing `@` lists the agents the daemon loaded, each with its
+  description; Tab takes the selected one. A message goes to one agent, and an
+  `@word` that names no agent is ordinary text.
+- **Its files.** An agent with `read` sees only the paths you mention, as many
+  as you like: one under the directory the chat was started in
+  (`@src/lib.rs`), `@~/…` or `@/…`, and `@"~/My Notes/a b.md"` when a path
+  holds spaces. After you take an agent that reads files, the list moves on to
+  that directory. Typing after `@` searches the files and directories under
+  it, hidden and git-ignored ones left out, and Tab takes the selected one. A
+  path written from `~/`, `/`, `./` or `../` lists its directory instead: Tab
+  or Enter takes an entry, and a directory's opens. While that list is open
+  Enter does not send the message: to send one that ends in a directory, close
+  the list with Esc first. A mentioned file is read through, so files that
+  together hold more text than one agent can get through are refused. A
+  mentioned directory is not measured: the agent lists and searches it for
+  what the message asks, so say what to look for. A path that does not exist,
+  or any path for an agent without `read`, is refused too. A refused message
+  never reaches the model; ↑ brings it back to fix.
+- **Images.** A mentioned `.png`, `.jpg`, `.jpeg` or `.webp` file is sent to
+  the agent as an image, not as a file to read, when the model takes images.
+
+Paths can be mentioned in a message with no agent too. An image is sent to the
+main model with the message, and any other path stays in the text for the
+model to read with its own tools. Either way a path under the directory the
+chat was started in is sent as the absolute path.
+
+The input draws a mention of an agent or a path as a chip, `[lib.rs]`, once
+the cursor leaves it; move the cursor back into one to see and edit it as
+typed. A sent message has its chips in a row above it, each image drawn
+centered over its own where the terminal can draw images.
+
+Once the report is back the turn goes on as any other, so the model can read
+the files the agent left, continue it or relay again. A message in plan mode
+is not handed to an agent.
+
+A saved task takes the same choice: the **Agent** row of the `/tasks` editor
+steps through the loaded agents with ←/→, and every run then starts that
+agent on the task's prompt, with the paths the prompt mentions as `@path`.
+The daemon refuses a task or a message that names an agent it did not load,
+such as one saved since it started. A task's paths are held to the same rules
+as a message's, except that a task can be saved before a path it names
+exists; a run that still finds none fails before its first step.
+
 ## What a sub-agent is handed
 
 A sub-agent knows nothing of the conversation that started it. The model
