@@ -90,7 +90,6 @@ pub(super) fn init(
         deps.vision_gate.clone(),
     );
     let overflow_dir = config.tools.output.resolved_overflow_dir()?;
-    let agents = load_agents(config, config_path);
     let built = assistd_core::build_tools(BuildToolsDeps {
         config,
         config_path,
@@ -108,7 +107,7 @@ pub(super) fn init(
         window_manager: deps.window_manager,
         web_search: deps.web_search,
         relay: deps.relay,
-        agents,
+        agents: load_agents(config, config_path),
         mcp_approvals,
     })?;
     info!(

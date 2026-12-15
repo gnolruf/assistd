@@ -246,11 +246,11 @@ impl TaskService {
         if spec.mode == PermissionMode::Auto && !self.deps.config.tools.allow_auto_mode {
             return Err(TaskError::AutoModeOff);
         }
-        if let Some(handoff) = &spec.handoff {
-            match self.deps.sub_agents.check(handoff).await {
-                Err(refused) if !refused.names_missing_file() => return Err(refused.into()),
-                _ => {}
-            }
+        if let Some(handoff) = &spec.handoff
+            && let Err(refused) = self.deps.sub_agents.check(handoff.clone()).await
+            && !refused.names_missing_file()
+        {
+            return Err(refused.into());
         }
         let stored = match task {
             Some(task) => self.deps.store.get(task).await?.spec.triggers,

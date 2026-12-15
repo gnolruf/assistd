@@ -221,7 +221,7 @@ impl TurnService {
             handoff,
         } = query;
         let _cancel_on_return = cancel.clone().drop_guard();
-        let handoff = self.check_handoff(handoff.as_ref(), plan).await?;
+        let handoff = self.check_handoff(handoff, plan).await?;
         let attachments = decode_wire_attachments(wire_attachments)?;
         let Some((daemon_awake, main_lane)) = self.admit_turn(&id, &text, tx, &cancel).await?
         else {
@@ -302,7 +302,7 @@ impl TurnService {
     /// starts planning, where nothing is relayed, or the daemon refuses the handoff.
     async fn check_handoff(
         &self,
-        handoff: Option<&Handoff>,
+        handoff: Option<Handoff>,
         plan: PlanMode,
     ) -> Result<Option<AcceptedHandoff>, DispatchError> {
         let Some(handoff) = handoff else {

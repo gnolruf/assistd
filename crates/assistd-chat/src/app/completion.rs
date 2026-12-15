@@ -1,7 +1,7 @@
 //! The completion popup over the input line: chat commands, and `@` mentions of sub-agents
-//! and paths. Accepting a row that needs something after it leaves the input where the
-//! popup completes that next. Tab accepts any row; Enter accepts an entry of a directory
-//! being listed and sends the input otherwise.
+//! and paths, an accepted row leaving the input where the popup completes what follows it.
+//! Tab accepts any row; Enter accepts an entry of a directory being listed and sends the
+//! input otherwise.
 
 use std::env;
 use std::fs;
@@ -128,7 +128,7 @@ impl<'a> Completing<'a> {
 
     /// Whether what is being completed is written as a path, whose directory is listed.
     fn lists_directory(&self) -> bool {
-        matches!(self, Self::Mention { target, .. } if *target == "~" || is_path(target))
+        matches!(self, Self::Mention { target, .. } if written_as_path(target))
     }
 
     /// Whether what is being completed could be a path under the working directory.
@@ -262,7 +262,7 @@ impl App {
         if !self.daemon_reachable {
             return Vec::new();
         }
-        if target == "~" || is_path(target) {
+        if written_as_path(target) {
             return listed_path_suggestions(target);
         }
         let mut suggestions = self.agent_suggestions(target);
@@ -302,6 +302,11 @@ impl App {
     pub(super) fn offers_agent(&self, name: &str) -> bool {
         self.agents.iter().any(|agent| agent.name == name)
     }
+}
+
+/// Whether a mention's `target` is written as a path, a bare `~` included.
+fn written_as_path(target: &str) -> bool {
+    target == "~" || is_path(target)
 }
 
 /// The row that mentions `agent`. One that reads files goes on to the path it is to read
@@ -372,7 +377,9 @@ fn path_entries(typed: &str) -> Vec<PathEntry> {
             let offered =
                 name.starts_with(prefix) && (prefix.starts_with('.') || !name.starts_with('.'));
             offered.then(|| {
-                let is_dir = entry.path().is_dir();
+                let is_dir = entry.file_type().is_ok_and(|kind| {
+                    kind.is_dir() || (kind.is_symlink() && entry.path().is_dir())
+                });
                 let name = if is_dir { format!("{name}/") } else { name };
                 PathEntry {
                     path: format!("{typed_dir}{name}"),

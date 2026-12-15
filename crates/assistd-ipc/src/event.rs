@@ -309,8 +309,7 @@ pub enum EventBody {
     PlanModeEntered,
     /// Runtime capabilities; `model_name` is the basename of the configured `model.name`,
     /// `auto_mode` whether [`PermissionMode::Auto`](crate::PermissionMode::Auto) is honored,
-    /// `default_mode` the mode a chat window starts in, and `agents` the sub-agents a turn
-    /// or a task can be handed to.
+    /// `default_mode` a chat window's starting mode, `agents` the sub-agents work is handed to.
     Capabilities {
         vision: bool,
         model_name: String,

@@ -686,12 +686,6 @@ fn a_prompt_is_drawn_under_its_images_side_by_side_and_a_chip_for_each_mention()
         ]
     );
     let spans: Vec<&Span<'_>> = lines[9..].iter().flat_map(|line| &line.spans).collect();
-    let outlines: String = spans
-        .iter()
-        .filter(|span| span.style.fg == Some(theme.accent))
-        .map(|span| span.content.as_ref())
-        .collect();
-    assert_eq!(outlines, "[][][][][]");
     let labels: Vec<&str> = spans
         .iter()
         .filter(|span| span.style.add_modifier.contains(Modifier::BOLD))

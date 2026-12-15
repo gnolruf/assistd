@@ -1,6 +1,6 @@
-//! Input buffer with readline keybindings and history. Shift+Enter or
-//! Alt+Enter inserts a line break; Enter submits; a paste never submits.
-//! A mention of a path or a sub-agent is drawn as a chip once the cursor leaves it.
+//! Input buffer with readline keybindings and history, a mention of a path or a sub-agent
+//! drawn as a chip once the cursor leaves it. Shift+Enter or Alt+Enter inserts a line break;
+//! Enter submits; a paste never submits.
 
 use std::collections::VecDeque;
 use std::env;

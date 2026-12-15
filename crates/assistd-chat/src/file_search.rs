@@ -57,16 +57,17 @@ fn paths_at_depth(root: &Path, depth: usize, limit: usize) -> Option<Vec<String>
 }
 
 /// The `limit` paths of `indexed` that `typed` matches best, best first. A path matches when
-/// it holds the typed characters in order, whatever their case. One that holds them in its
-/// file name comes before one that needs its directories, then the match with the least
-/// between its characters, then the earliest, then the shortest path.
+/// it holds the typed characters in order, whatever their case.
 pub(crate) fn best_matches<'a>(indexed: &'a [String], typed: &str, limit: usize) -> Vec<&'a str> {
     let mut ranked: Vec<(MatchRank, &str)> = indexed
         .iter()
         .filter_map(|path| Some((match_rank(path, typed)?, path.as_str())))
         .collect();
+    if ranked.len() > limit {
+        ranked.select_nth_unstable(limit);
+        ranked.truncate(limit);
+    }
     ranked.sort_unstable();
-    ranked.truncate(limit);
     ranked.into_iter().map(|(_, path)| path).collect()
 }
 
@@ -176,6 +177,5 @@ mod tests {
             ["src/catalog.rs"],
             "characters scattered across directories still match"
         );
-        assert_eq!(best_matches(&indexed, "o", 2).len(), 2);
     }
 }

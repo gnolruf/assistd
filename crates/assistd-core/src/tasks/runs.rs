@@ -334,10 +334,9 @@ impl TaskService {
         }
     }
 
-    /// Run `agent`, which has the main agent's tools, its history starting from `host_reads`, each
-    /// model step giving way to the user's interaction on `lane`, every confirmation labelled
-    /// as the run's and approved by the task's mode or hosts, or parked until answered. The
-    /// run fails before its first step when the task's handoff is one the daemon refuses.
+    /// Run `agent` with the main agent's tools from `host_reads`, each model step giving way to
+    /// the user on `lane`, every confirmation labelled as the run's and approved by the task's
+    /// mode or hosts, or parked. Errors before the first step on a handoff the daemon refuses.
     fn spawn_task_agent(
         &self,
         turn: &TaskRunTurn,
@@ -372,7 +371,7 @@ impl TaskService {
         let handoff = spec.handoff.clone();
         let sub_agents = self.deps.sub_agents.clone();
         let agent_turn = async move {
-            let handoff = match &handoff {
+            let handoff = match handoff {
                 Some(handoff) => Some(sub_agents.check(handoff).await?),
                 None => None,
             };

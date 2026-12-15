@@ -19,14 +19,12 @@ const IMAGE_MAX_SIZE: Size = Size::new(32, 7);
 /// Columns between two attachments on a row.
 const ATTACHMENT_GAP: usize = 2;
 
-/// One user prompt.
 pub(super) struct Prompt {
     pub text: String,
     /// The images sent with it, drawn above it.
     pub images: Vec<PromptImage>,
 }
 
-/// An image sent with a prompt.
 pub(crate) struct PromptImage {
     /// The path the prompt mentions it by.
     pub path: String,

@@ -85,22 +85,23 @@ impl OfferedAgents {
     /// Errors when no definition has the name `handoff` gives, the one that does may not
     /// read the inputs it is handed, an input is not a regular file or a directory at an
     /// absolute or `~/` path, or the files among them hold more text than the limit.
-    pub async fn check(&self, handoff: &Handoff) -> Result<AcceptedHandoff, HandoffRefused> {
-        let spec = self
+    pub async fn check(&self, handoff: Handoff) -> Result<AcceptedHandoff, HandoffRefused> {
+        let Some(spec) = self
             .agents
             .iter()
             .find(|spec| spec.name.as_str() == handoff.agent)
-            .ok_or_else(|| HandoffRefused::UnknownAgent(handoff.agent.clone()))?;
+        else {
+            return Err(HandoffRefused::UnknownAgent(handoff.agent));
+        };
         if !spec.capabilities.read && !handoff.inputs.is_empty() {
-            return Err(HandoffRefused::ReadsNoFiles(handoff.agent.clone()));
+            return Err(HandoffRefused::ReadsNoFiles(handoff.agent));
         }
-        let inputs = handoff.inputs.clone();
         let limit = self.input_limit_tokens;
-        let searches = on_blocking_pool(move || holds_directory(&inputs, limit)).await?;
-        Ok(AcceptedHandoff {
-            handoff: handoff.clone(),
-            searches,
+        on_blocking_pool(move || {
+            let searches = holds_directory(&handoff.inputs, limit)?;
+            Ok(AcceptedHandoff { handoff, searches })
         })
+        .await
     }
 
     /// Each definition as a client is told of it.
@@ -173,15 +174,15 @@ mod tests {
             inputs: inputs.to_vec(),
         };
 
-        let files = offered.check(&handed(&[path_of("notes.txt")])).await;
+        let files = offered.check(handed(&[path_of("notes.txt")])).await;
         let directory = offered
-            .check(&handed(&[path_of("notes.txt"), path_of("src")]))
+            .check(handed(&[path_of("notes.txt"), path_of("src")]))
             .await;
-        let root = offered.check(&handed(&["/".into()])).await;
-        let missing = offered.check(&handed(&[path_of("gone.txt")])).await;
-        let relative = offered.check(&handed(&["notes.txt".into()])).await;
+        let root = offered.check(handed(&["/".into()])).await;
+        let missing = offered.check(handed(&[path_of("gone.txt")])).await;
+        let relative = offered.check(handed(&["notes.txt".into()])).await;
         let too_large = offered
-            .check(&handed(&[path_of("notes.txt"), path_of("log.txt")]))
+            .check(handed(&[path_of("notes.txt"), path_of("log.txt")]))
             .await;
 
         assert!(

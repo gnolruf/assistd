@@ -483,8 +483,6 @@ pub(crate) mod tests {
         )
     }
 
-    /// The sub-agent sees its input mounted inside the quarantine; the relay's result
-    /// names the file it was given.
     #[tokio::test]
     async fn the_relay_accepts_the_call_the_daemon_makes_for_a_handoff() {
         let dir = tempfile::tempdir().unwrap();
@@ -529,6 +527,8 @@ pub(crate) mod tests {
         );
     }
 
+    /// The sub-agent sees its input mounted inside the quarantine; the relay's result
+    /// names the file it was given.
     #[tokio::test]
     async fn a_file_a_sub_agent_read_is_reported_by_the_relay_under_its_own_path() {
         let dir = tempfile::tempdir().unwrap();
