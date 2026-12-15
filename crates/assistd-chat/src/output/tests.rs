@@ -662,11 +662,11 @@ fn a_prompt_is_drawn_under_its_images_side_by_side_and_a_chip_for_each_mention()
     };
     assert_eq!(
         slots(&mut p, 80),
-        [(7, 0, 32, 2), (2, 34, 4, 7), (8, 46, 1, 1)]
+        [(7, 0, 32, 2), (2, 37, 4, 7), (8, 50, 1, 1)]
     );
     assert_eq!(
         slots(&mut p, 40),
-        [(2, 0, 32, 2), (5, 0, 4, 7), (11, 12, 1, 1)]
+        [(2, 0, 32, 2), (5, 3, 4, 7), (11, 16, 1, 1)]
     );
 
     let (lines, _) = p.render_view(80, u16::MAX, &theme);
@@ -678,7 +678,7 @@ fn a_prompt_is_drawn_under_its_images_side_by_side_and_a_chip_for_each_mention()
     assert_eq!(
         rows[9..],
         [
-            "[wide.png]                        [tall.png]  [dot.png]  [@rust_review]",
+            "           [wide.png]             [tall.png]  [dot.png]  [@rust_review]",
             "[a_b.md]",
             "> @rust_review compare wide.png with tall.png and dot.png using a_b.md not @bob,",
             "  then wide.png again                                                           ",

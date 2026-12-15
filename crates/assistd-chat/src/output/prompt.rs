@@ -1,6 +1,6 @@
 //! A user prompt as the transcript draws it: the images sent with it side by side, a row
-//! of chips for the paths and sub-agent it mentions, each image's under it, then its text
-//! after `> ` on the user-message background.
+//! of chips for the paths and sub-agent it mentions, each image's centered under it, then
+//! its text after `> ` on the user-message background.
 
 use ratatui::layout::Size;
 use ratatui::style::Style;
@@ -44,7 +44,8 @@ pub(super) struct ImagePlace {
     pub size: Size,
 }
 
-/// One chip above a prompt, with the image it is drawn under.
+/// One chip above a prompt, with the image it is drawn under. The narrower of the two is
+/// centered on the wider.
 struct Attachment {
     label: String,
     /// Which of the prompt's images, and the cells it takes.
@@ -54,8 +55,19 @@ struct Attachment {
 
 impl Attachment {
     fn width(&self) -> usize {
-        let image_width = self.image.map_or(0, |(_, size)| usize::from(size.width));
-        chip_width(&self.label).max(image_width)
+        chip_width(&self.label).max(self.image_width())
+    }
+
+    fn image_width(&self) -> usize {
+        self.image.map_or(0, |(_, size)| usize::from(size.width))
+    }
+
+    fn chip_column(&self) -> usize {
+        self.column + (self.width() - chip_width(&self.label)) / 2
+    }
+
+    fn image_column(&self) -> usize {
+        self.column + (self.width() - self.image_width()) / 2
     }
 }
 
@@ -73,7 +85,7 @@ impl Prompt {
                 Some(ImagePlace {
                     image,
                     row: row_start + image_rows - usize::from(size.height),
-                    column: u16::try_from(attachment.column).ok()?,
+                    column: u16::try_from(attachment.image_column()).ok()?,
                     size,
                 })
             }));
@@ -181,9 +193,10 @@ fn chip_row(row: &[Attachment], styles: ChipStyles) -> Line<'static> {
     let mut spans = Vec::new();
     let mut drawn_to = 0;
     for attachment in row {
-        spans.push(Span::raw(" ".repeat(attachment.column - drawn_to)));
+        let column = attachment.chip_column();
+        spans.push(Span::raw(" ".repeat(column - drawn_to)));
         spans.extend(chip_spans(&attachment.label, styles));
-        drawn_to = attachment.column + chip_width(&attachment.label);
+        drawn_to = column + chip_width(&attachment.label);
     }
     Line::from(spans)
 }
