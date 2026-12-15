@@ -37,6 +37,7 @@ use self::theme::Theme;
 mod agents;
 mod app;
 mod bus;
+mod chip;
 mod choice_list;
 mod file_search;
 mod focus;

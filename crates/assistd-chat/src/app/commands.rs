@@ -181,15 +181,9 @@ impl App {
             self.input.set_buffer(text);
             return;
         }
-        let mut attachments = Vec::with_capacity(images.len());
-        for (attachment, protocol, name) in images.into_iter().map(MentionedImage::into_parts) {
-            attachments.push(attachment);
-            match protocol {
-                Some(protocol) => self.output.push_thumbnail(name, protocol),
-                None => self.output.push_info(&format!("attached: {name}")),
-            }
-        }
-        self.begin_turn(&text);
+        let (attachments, drawn): (Vec<_>, Vec<_>) =
+            images.into_iter().map(MentionedImage::into_parts).unzip();
+        self.begin_turn(&text, drawn.into_iter().flatten().collect());
         self.spawn_query(text, attachments, handoff);
     }
 

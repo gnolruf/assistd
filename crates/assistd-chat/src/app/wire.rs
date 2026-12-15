@@ -9,6 +9,7 @@ use assistd_ipc::{
 };
 use assistd_utils::time::saturating_millis;
 
+use super::super::output::PromptImage;
 use super::super::ui::turn_summary;
 use super::{
     ActiveReply, AnswerTo, App, BranchListEntry, BranchOp, ChatEvent, ChatMode,
@@ -252,7 +253,7 @@ impl App {
             EventBody::Transcription { text } if text.trim().is_empty() => {
                 self.set_notice("no speech detected");
             }
-            EventBody::Transcription { text } => self.begin_turn(&text),
+            EventBody::Transcription { text } => self.begin_turn(&text, Vec::new()),
             output => {
                 if matches!(
                     output,
@@ -283,9 +284,7 @@ impl App {
                 ..
             } => {
                 self.vision_enabled = vision;
-                self.output
-                    .set_agent_names(agents.iter().map(|agent| agent.name.clone()).collect());
-                self.agents = agents;
+                self.set_agents(agents);
                 self.refresh_completion();
                 self.offer_auto_mode(auto_mode);
                 if !model_name.is_empty() {
@@ -436,7 +435,7 @@ impl App {
                 if let Some(queued) = self.queued_transcription.take()
                     && queued.id == id
                 {
-                    self.begin_turn(&queued.text);
+                    self.begin_turn(&queued.text, Vec::new());
                 }
                 true
             }
@@ -470,9 +469,9 @@ impl App {
         }
     }
 
-    /// Echo the prompt and open an assistant block for its reply.
-    pub(super) fn begin_turn(&mut self, text: &str) {
-        self.output.push_user(text);
+    /// Echo the prompt under `images` and open an assistant block for its reply.
+    pub(super) fn begin_turn(&mut self, text: &str, images: Vec<PromptImage>) {
+        self.output.push_user_with_images(text, images);
         self.output.reset_scroll();
         self.output.begin_assistant();
         self.tokens.reset();

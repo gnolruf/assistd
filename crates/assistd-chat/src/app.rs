@@ -23,7 +23,7 @@ use tokio::task::{JoinError, JoinSet};
 use super::agents::AgentsPanel;
 use super::choice_list::ChoiceList;
 use super::input::InputLine;
-use super::output::OutputPane;
+use super::output::{OutputPane, PromptImage};
 use super::selection::Selection;
 use super::settings::SettingsPanel;
 use super::tasks::TasksPanel;
@@ -67,8 +67,8 @@ const OWN_TURN_MEMORY: usize = 8;
 
 /// An image a message mentions, read to be sent with it.
 pub(super) struct MentionedImage {
-    /// File basename.
-    pub name: String,
+    /// The path the message mentions it by.
+    pub path: String,
     pub mime: ImageMime,
     pub bytes: Vec<u8>,
     /// `None` on terminals without graphics support.
@@ -76,15 +76,17 @@ pub(super) struct MentionedImage {
 }
 
 impl MentionedImage {
-    fn into_parts(self) -> (Attachment, Option<StatefulProtocol>, String) {
-        (
-            Attachment::Image {
-                mime: self.mime,
-                bytes: self.bytes,
-            },
-            self.protocol,
-            self.name,
-        )
+    /// What is sent, and what the transcript draws above the message when it can.
+    fn into_parts(self) -> (Attachment, Option<PromptImage>) {
+        let attachment = Attachment::Image {
+            mime: self.mime,
+            bytes: self.bytes,
+        };
+        let drawn = self.protocol.map(|protocol| PromptImage {
+            path: self.path,
+            protocol,
+        });
+        (attachment, drawn)
     }
 }
 
@@ -98,15 +100,15 @@ pub(super) struct MessageWithImages {
 
 impl std::fmt::Debug for MessageWithImages {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let names: Vec<&str> = self
+        let paths: Vec<&str> = self
             .images
             .iter()
-            .map(|image| image.name.as_str())
+            .map(|image| image.path.as_str())
             .collect();
         f.debug_struct("MessageWithImages")
             .field("text", &self.text)
             .field("handoff", &self.handoff)
-            .field("images", &names)
+            .field("images", &paths)
             .finish()
     }
 }
@@ -626,8 +628,17 @@ impl App {
     }
 
     /// Offer each of `agents` as an `@name` mention.
-    pub(super) fn with_agents(self, agents: Vec<OfferedAgent>) -> Self {
-        Self { agents, ..self }
+    pub(super) fn with_agents(mut self, agents: Vec<OfferedAgent>) -> Self {
+        self.set_agents(agents);
+        self
+    }
+
+    /// Offer each of `agents` as an `@name` mention, drawn as a chip.
+    fn set_agents(&mut self, agents: Vec<OfferedAgent>) {
+        let names: Vec<String> = agents.iter().map(|agent| agent.name.clone()).collect();
+        self.output.set_agent_names(names.clone());
+        self.input.set_agent_names(names);
+        self.agents = agents;
     }
 
     /// Show each MCP server in `unavailable`, with why it is, under the banner.

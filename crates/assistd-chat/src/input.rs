@@ -1,10 +1,14 @@
 //! Input buffer with readline keybindings and history. Shift+Enter or
 //! Alt+Enter inserts a line break; Enter submits; a paste never submits.
+//! A mention of a path or a sub-agent is drawn as a chip once the cursor leaves it.
 
 use std::collections::VecDeque;
+use std::env;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use super::chip::{Chipped, MentionChip, mention_chips};
+use super::text::offset_in_adjacent_row;
 use super::text_editor::{EditAction, EditorShape, TextEditor};
 
 const HISTORY_CAP: usize = 500;
@@ -17,6 +21,21 @@ pub(super) struct InputLine {
     history: VecDeque<String>,
     history_idx: Option<usize>,
     draft: Option<String>,
+    /// Columns the buffer last wrapped at; 0 before it is first drawn.
+    wrap_width: u16,
+    /// The sub-agents whose mention is drawn as a chip.
+    agent_names: Vec<String>,
+    /// The chip of each mention in the buffer that is drawn as one.
+    chips: Vec<MentionChip>,
+}
+
+/// The buffer as the input line draws it.
+#[derive(Debug)]
+pub(super) struct ShownInput {
+    /// The buffer with a chip in place of each mention the cursor is outside.
+    pub chipped: Chipped,
+    /// Characters of the chipped text before the cursor.
+    pub cursor_chars: usize,
 }
 
 /// Action returned by [`InputLine::on_key`].
@@ -42,7 +61,16 @@ impl InputLine {
             history: VecDeque::new(),
             history_idx: None,
             draft: None,
+            wrap_width: 0,
+            agent_names: Vec::new(),
+            chips: Vec::new(),
         }
+    }
+
+    /// Draw each mention of one of `names` as a chip.
+    pub(super) fn set_agent_names(&mut self, names: Vec<String>) {
+        self.agent_names = names;
+        self.refresh_chips();
     }
 
     pub(super) fn buffer(&self) -> &str {
@@ -52,6 +80,23 @@ impl InputLine {
     /// Replace the buffer and put the cursor at the end.
     pub(super) fn set_buffer(&mut self, text: String) {
         self.editor.set_text(text);
+        self.refresh_chips();
+    }
+
+    /// The buffer with its chips. A mention the cursor is inside or ends is shown as typed,
+    /// since typing there changes it.
+    pub(super) fn shown(&self) -> ShownInput {
+        let cursor = self.editor.before_cursor().len();
+        let finalized = self
+            .chips
+            .iter()
+            .filter(|chip| cursor <= chip.mention.start || chip.mention.end < cursor);
+        let chipped = Chipped::outlined(self.buffer(), finalized);
+        let cursor_chars = chipped.text[..chipped.shown_offset(cursor)].chars().count();
+        ShownInput {
+            chipped,
+            cursor_chars,
+        }
     }
 
     pub(super) fn before_cursor(&self) -> &str {
@@ -64,38 +109,41 @@ impl InputLine {
             self.editor.backspace();
         }
         self.editor.insert_str(text);
-    }
-
-    /// Cursor position in characters, not bytes, counting line breaks.
-    pub(super) fn cursor_chars(&self) -> usize {
-        self.editor.cursor_chars()
+        self.refresh_chips();
     }
 
     /// Records the columns the buffer wraps at, so ↑/↓ move by the rows on screen.
     pub(super) fn set_wrap_width(&mut self, width: u16) {
-        self.editor.set_wrap_width(width);
+        self.wrap_width = width;
     }
 
     /// Insert pasted text at the cursor, line breaks included.
     pub(super) fn insert_paste(&mut self, text: &str) {
         self.editor.insert_str(&normalize_line_breaks(text));
+        self.refresh_chips();
     }
 
     pub(super) fn on_key(&mut self, ev: KeyEvent) -> InputAction {
         if !matches!(ev.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return InputAction::None;
         }
+        let action = self.on_pressed_key(ev);
+        self.refresh_chips();
+        action
+    }
+
+    fn on_pressed_key(&mut self, ev: KeyEvent) -> InputAction {
         match ev.code {
             KeyCode::Char(c) if ev.modifiers.contains(KeyModifiers::CONTROL) => {
                 return self.on_ctrl_char(c);
             }
             KeyCode::Up => {
-                if !self.editor.move_row(false) {
+                if !self.move_row(false) {
                     self.history_prev();
                 }
             }
             KeyCode::Down => {
-                if !self.editor.move_row(true) {
+                if !self.move_row(true) {
                     self.history_next();
                 }
             }
@@ -124,6 +172,32 @@ impl InputLine {
             _ => {}
         }
         InputAction::None
+    }
+
+    /// Moves to the same display column of the row drawn above or below, or to that row's
+    /// end when it is shorter. Returns whether there was such a row.
+    fn move_row(&mut self, down: bool) -> bool {
+        let ShownInput {
+            chipped,
+            cursor_chars,
+        } = self.shown();
+        let chars: Vec<char> = chipped.text.chars().collect();
+        let Some(target) = offset_in_adjacent_row(&chars, self.wrap_width, cursor_chars, down)
+        else {
+            return false;
+        };
+        let shown_offset = chipped
+            .text
+            .char_indices()
+            .nth(target)
+            .map_or(chipped.text.len(), |(offset, _)| offset);
+        self.editor.move_to(chipped.typed_offset(shown_offset));
+        true
+    }
+
+    fn refresh_chips(&mut self) {
+        let working_dir = env::current_dir().ok();
+        self.chips = mention_chips(self.buffer(), &self.agent_names, working_dir.as_deref());
     }
 
     fn clear(&mut self) {
@@ -279,6 +353,77 @@ mod tests {
         assert_eq!(i.buffer(), "old");
         i.on_key(key(KeyCode::Down));
         assert_eq!(i.buffer(), "abX\ncd");
+    }
+
+    fn shown(input: &InputLine) -> (String, usize) {
+        let ShownInput {
+            chipped,
+            cursor_chars,
+        } = input.shown();
+        (chipped.text, cursor_chars)
+    }
+
+    #[test]
+    fn a_mention_is_drawn_as_a_chip_while_the_cursor_is_outside_it() {
+        let mut input = InputLine::new();
+        input.set_agent_names(vec!["rust_review".into()]);
+        type_str(&mut input, "@rust_review see @/tmp/pics/logo.png");
+        assert_eq!(
+            shown(&input),
+            ("[@rust_review] see @/tmp/pics/logo.png".to_owned(), 38)
+        );
+        input.on_key(typed(' '));
+        assert_eq!(
+            shown(&input),
+            ("[@rust_review] see [logo.png] ".to_owned(), 30)
+        );
+        input.on_key(key(KeyCode::Left));
+        assert_eq!(
+            shown(&input),
+            ("[@rust_review] see @/tmp/pics/logo.png ".to_owned(), 38)
+        );
+
+        input.on_key(key(KeyCode::End));
+        type_str(&mut input, "and @Cargo.toml not @bob ");
+        let chipped = "[@rust_review] see [logo.png] and [Cargo.toml] not @bob ";
+        assert_eq!(shown(&input), (chipped.to_owned(), 56));
+        input.on_key(key(KeyCode::Home));
+        assert_eq!(shown(&input), (chipped.to_owned(), 0));
+        input.on_key(key(KeyCode::Right));
+        assert_eq!(
+            shown(&input),
+            (
+                "@rust_review see [logo.png] and [Cargo.toml] not @bob ".to_owned(),
+                1
+            )
+        );
+        assert_eq!(
+            input.buffer(),
+            "@rust_review see @/tmp/pics/logo.png and @Cargo.toml not @bob "
+        );
+    }
+
+    #[test]
+    fn up_and_down_move_by_the_rows_drawn_with_chips() {
+        let mut input = InputLine::new();
+        input.set_wrap_width(12);
+        type_str(&mut input, "@/a/long/path/to/file.rs one two three four");
+        assert_eq!(shown(&input).0, "[file.rs] one two three four");
+        for _ in 0..7 {
+            input.on_key(key(KeyCode::Left));
+        }
+        input.on_key(key(KeyCode::Up));
+        input.on_key(typed('X'));
+        assert_eq!(
+            input.buffer(),
+            "@/a/long/path/to/file.rs oneX two three four"
+        );
+        input.on_key(key(KeyCode::Up));
+        input.on_key(typed('Y'));
+        assert_eq!(
+            input.buffer(),
+            "Y@/a/long/path/to/file.rs oneX two three four"
+        );
     }
 
     #[test]

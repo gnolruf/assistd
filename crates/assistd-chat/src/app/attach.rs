@@ -79,12 +79,9 @@ async fn read_images(
         let (Attachment::Image { mime, bytes }, _) = load_image_attachment(&file)
             .await
             .map_err(|refused| refused.user_message())?;
-        let name = file
-            .file_name()
-            .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
         images.push(MentionedImage {
             protocol: picker.and_then(|picker| thumbnail_protocol(picker, &bytes, path)),
-            name,
+            path: path.clone(),
             mime,
             bytes,
         });

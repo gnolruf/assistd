@@ -63,7 +63,7 @@ fn line_index(lines: &[String], needle: &str) -> usize {
 }
 
 fn start_typed_turn(app: &mut App, id: &str, prompt: &str) {
-    app.begin_turn(prompt);
+    app.begin_turn(prompt, Vec::new());
     app.active_reply = Some(ActiveReply {
         id: id.into(),
         writer: None,

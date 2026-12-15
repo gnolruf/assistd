@@ -22,8 +22,10 @@ use super::app::{
     AnswerTo, App, BranchListEntry, ChatMode, ConfirmChoice, ConfirmationPrompt, Panel,
     ResumePicker, ResumeTab, Suggestion,
 };
+use super::chip::ChipStyles;
 use super::choice_list::ChoiceList;
-use super::output::{OutputPane, THUMBNAIL_ROWS, ThumbnailSlot, banner_lines};
+use super::input::ShownInput;
+use super::output::{OutputPane, ThumbnailSlot, banner_lines};
 use super::selection::list_window;
 use super::settings::{editor_window, place_cursor, render_settings};
 use super::text::{hard_wrap, locate_cursor, wrap_input};
@@ -49,9 +51,6 @@ const SCRIPT_INDENT: &str = "  ";
 const MESSAGE_PLACEHOLDER: &str = "No, and tell the agent (type what to do instead)";
 /// Rows of a relay's task a confirmation prompt shows before cutting it.
 const RELAY_TASK_ROWS: usize = 3;
-/// Rows of a thumbnail slot taken by its filename caption.
-const THUMBNAIL_CAPTION_ROWS: u16 = 1;
-const THUMBNAIL_MAX_COLS: u16 = 32;
 const RULE: &str = "─";
 /// Rows each `/resume` entry takes: its title and its details.
 const RESUME_ENTRY_ROWS: usize = 2;
@@ -117,7 +116,8 @@ fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) 
 /// Draw the input line and its rules at the bottom of `area`, returning
 /// the rows above them for the transcript.
 fn render_input_dock(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) -> Rect {
-    let input_height = compute_input_height(area.width, area.height, app.input.buffer());
+    let input = app.input.shown();
+    let input_height = compute_input_height(area.width, area.height, &input.chipped.text);
     let [output_area, upper_rule_area, input_area, lower_rule_area] = Layout::vertical([
         Constraint::Min(3),
         Constraint::Length(1),
@@ -126,7 +126,7 @@ fn render_input_dock(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme
     ])
     .areas(area);
     render_rule(frame, upper_rule_area, theme);
-    render_input(frame, input_area, app);
+    render_input(frame, input_area, &input, theme);
     render_rule(frame, lower_rule_area, theme);
     output_area
 }
@@ -637,25 +637,19 @@ fn render_thumbnails(
     slots: &[ThumbnailSlot],
     viewport_top: usize,
 ) {
-    let image_height = THUMBNAIL_ROWS.saturating_sub(THUMBNAIL_CAPTION_ROWS);
-    let viewport_bottom = viewport_top.saturating_add(area.height as usize);
+    let viewport_bottom = viewport_top.saturating_add(usize::from(area.height));
     for slot in slots {
-        let image_start = slot.start_row + THUMBNAIL_CAPTION_ROWS as usize;
-        let image_end = slot.start_row + slot.height;
-        if image_start < viewport_top || image_end > viewport_bottom {
-            continue;
-        }
-        let local_row = saturating_u16(image_start - viewport_top);
-        if local_row >= area.height {
+        let image_end = slot.row + usize::from(slot.size.height);
+        if slot.row < viewport_top || image_end > viewport_bottom {
             continue;
         }
         let rect = Rect {
-            x: area.x,
-            y: area.y + local_row,
-            width: area.width.min(THUMBNAIL_MAX_COLS),
-            height: image_height.min(area.height - local_row),
+            x: area.x + slot.column,
+            y: area.y + saturating_u16(slot.row - viewport_top),
+            width: slot.size.width,
+            height: slot.size.height,
         };
-        if let Some(state) = output.thumbnail_protocol_mut(slot.item_idx) {
+        if let Some(state) = output.thumbnail_protocol_mut(slot) {
             frame.render_stateful_widget(StatefulImage::default(), rect, state);
         }
     }
@@ -845,27 +839,36 @@ fn voice_indicator(s: VoiceCaptureState) -> Option<&'static str> {
     }
 }
 
-fn render_input(frame: &mut Frame<'_>, area: Rect, app: &App) {
+fn render_input(frame: &mut Frame<'_>, area: Rect, input: &ShownInput, theme: &Theme) {
     if area.width == 0 || area.height == 0 {
         return;
     }
     let prompt_w = saturating_u16(INPUT_PROMPT.chars().count());
-    let buf_chars: Vec<char> = app.input.buffer().chars().collect();
-    let rows = wrap_input(&buf_chars, prompt_w, area.width);
-    let (cursor_row, cursor_column) = locate_cursor(&buf_chars, &rows, app.input.cursor_chars());
+    let text = &input.chipped.text;
+    let chars: Vec<char> = text.chars().collect();
+    let char_offsets: Vec<usize> = text
+        .char_indices()
+        .map(|(offset, _)| offset)
+        .chain([text.len()])
+        .collect();
+    let rows = wrap_input(&chars, prompt_w, area.width);
+    let (cursor_row, cursor_column) = locate_cursor(&chars, &rows, input.cursor_chars);
     let window = list_window(cursor_row, rows.len(), usize::from(area.height), 0);
     let first_shown = window.start;
+    let styles = ChipStyles::among(Style::default(), theme);
 
     let lines: Vec<Line<'_>> = window
         .map(|row_index| {
             let (start, end) = rows[row_index];
-            let mut row = if row_index == 0 {
-                INPUT_PROMPT.to_string()
+            let lead = if row_index == 0 {
+                INPUT_PROMPT.to_owned()
             } else {
                 " ".repeat(usize::from(prompt_w))
             };
-            row.extend(&buf_chars[start..end]);
-            Line::from(row)
+            let mut spans = vec![Span::raw(lead)];
+            let row = char_offsets[start]..char_offsets[end];
+            spans.extend(input.chipped.row_spans(row, styles));
+            Line::from(spans)
         })
         .collect();
     frame.render_widget(Paragraph::new(Text::from(lines)), area);
@@ -1005,7 +1008,9 @@ mod tests {
         app.input.insert_paste(&numbered_script(20));
         let mut terminal = Terminal::new(TestBackend::new(20, 4)).expect("test terminal");
         terminal
-            .draw(|frame| render_input(frame, frame.area(), &app))
+            .draw(|frame| {
+                render_input(frame, frame.area(), &app.input.shown(), &Theme::default());
+            })
             .expect("draw");
         let screen = screen_text(&terminal);
         assert!(

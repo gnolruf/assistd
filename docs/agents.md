@@ -114,6 +114,11 @@ main model with the message, and any other path stays in the text for the
 model to read with its own tools. Either way a path under the directory the
 chat was started in is sent as the absolute path.
 
+The input draws a mention of an agent or a path as a chip, `[lib.rs]`, once
+the cursor leaves it; move the cursor back into one to see and edit it as
+typed. A sent message has its chips in a row above it, each image drawn over
+its own where the terminal can draw images.
+
 Once the report is back the turn goes on as any other, so the model can read
 the files the agent left, continue it or relay again. A message in plan mode
 is not handed to an agent.
