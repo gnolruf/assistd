@@ -126,6 +126,11 @@ A no, an unclear answer or silence cancels the request, and after
 a question you did not answer the command's later requests are
 cancelled without being asked. Nothing is asked while speech is muted.
 
+The assistant can also ask you something that only you can settle, such as
+which of two branches to use. It reads the question and its options aloud, and
+takes whatever you say as the answer: name an option or say something else.
+Silence leaves it unanswered, as for a request.
+
 When a command will need several approvals, the assistant can plan it
 first and ask once: "I'll update the changelog and publish the crate. I
 need to run cargo, and reach crates.io. Shall I go ahead?" A yes approves

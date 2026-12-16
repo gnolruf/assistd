@@ -50,6 +50,11 @@ impl TaskService {
                 self.handle_task_confirm(id, run, confirm_id, answer, tx)
                     .await
             }
+            TaskRequest::Answer {
+                run,
+                question_id,
+                answer,
+            } => self.handle_task_answer(run, &question_id, answer),
             TaskRequest::Runs { task } => self.handle_task_runs(id, task, tx).await,
             TaskRequest::Refine {
                 prompt,

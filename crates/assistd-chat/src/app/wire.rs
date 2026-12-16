@@ -177,6 +177,7 @@ impl App {
             | EventBody::RelayStepEnded { .. }
             | EventBody::ConfirmRequest { .. }
             | EventBody::PlanReview { .. }
+            | EventBody::Question { .. }
             | EventBody::PlanModeEntered
             | EventBody::Transcription { .. }) => self.on_turn_event(turn),
             state @ (EventBody::Presence { .. }
@@ -249,6 +250,10 @@ impl App {
                 },
             ),
             EventBody::PlanReview { review_id, plan } => self.open_plan_review(review_id, &plan),
+            EventBody::Question {
+                question_id,
+                question,
+            } => self.open_question(question_id, question),
             EventBody::PlanModeEntered => self.mode = ChatMode::Plan,
             EventBody::Transcription { text } if text.trim().is_empty() => {
                 self.set_notice("no speech detected");
@@ -490,6 +495,8 @@ impl App {
         self.plan_review = None;
         self.confirmation
             .take_if(|prompt| prompt.answer_to == AnswerTo::Reply);
+        self.question
+            .take_if(|prompt| prompt.answer_to == AnswerTo::Reply);
         self.last_live_seconds = None;
     }
 
@@ -551,6 +558,7 @@ fn turn_scoped_id(ev: &Event) -> Option<&str> {
                 | EventBody::RelayStepEnded { .. }
                 | EventBody::ConfirmRequest { .. }
                 | EventBody::PlanReview { .. }
+                | EventBody::Question { .. }
                 | EventBody::PlanModeEntered
                 | EventBody::Done
                 | EventBody::Error { .. },

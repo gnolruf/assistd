@@ -3,17 +3,19 @@
 use std::sync::Arc;
 
 use thiserror::Error;
+use tokio::sync::oneshot;
 use tokio::task::JoinError;
 
 use assistd_config::Config;
+use assistd_ipc::QuestionAnswer;
 use assistd_llm::{LlmBackend, LlmError, SlotStash};
 use assistd_memory::{MemoryError, TaskStore};
 use assistd_tools::{ToolCatalog, WatchedPaths};
 use assistd_voice::VoiceManager;
 
-use self::confirms::TaskConfirms;
 use self::events::TaskEvents;
 use self::plans::TaskPlans;
+use self::prompts::{ConfirmWait, PausedRuns};
 use self::scheduler::TaskScheduler;
 use crate::admission::TurnAdmission;
 use crate::agent::{AgentHost, HandoffRefused, OfferedAgents};
@@ -24,7 +26,6 @@ use crate::transcript::{SessionContext, TranscriptLog};
 use crate::vision::VisionRevalidator;
 
 mod announce;
-mod confirms;
 mod dispatch;
 mod event_triggers;
 mod events;
@@ -32,15 +33,16 @@ mod fire_times;
 mod handlers;
 mod path_watch;
 mod plans;
+mod prompts;
 mod run_lane;
 mod runner;
 mod runs;
 mod scheduler;
 mod session_unlock;
 
-pub use self::confirms::TaskConfirmError;
 pub use self::fire_times::TriggerError;
 pub use self::plans::TaskPlanError;
+pub use self::prompts::TaskPromptError;
 pub use self::runner::TaskRunner;
 pub use crate::admission::queue::QueueOpError;
 
@@ -58,7 +60,7 @@ pub enum TaskError {
     QueueOp(#[from] QueueOpError),
 
     #[error(transparent)]
-    Confirm(#[from] TaskConfirmError),
+    Prompt(#[from] TaskPromptError),
 
     #[error(transparent)]
     InvalidTrigger(#[from] TriggerError),
@@ -130,7 +132,8 @@ pub(crate) struct TaskDeps {
 #[derive(Debug)]
 pub struct TaskService {
     deps: TaskDeps,
-    confirms: TaskConfirms,
+    confirms: PausedRuns<ConfirmWait>,
+    questions: PausedRuns<oneshot::Sender<QuestionAnswer>>,
     scheduler: TaskScheduler,
     events: TaskEvents,
     plans: TaskPlans,
@@ -141,7 +144,8 @@ impl TaskService {
     pub(crate) fn new(deps: TaskDeps) -> Arc<Self> {
         Arc::new(Self {
             deps,
-            confirms: TaskConfirms::default(),
+            confirms: PausedRuns::default(),
+            questions: PausedRuns::default(),
             scheduler: TaskScheduler::default(),
             events: TaskEvents::default(),
             plans: TaskPlans::default(),

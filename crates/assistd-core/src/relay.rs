@@ -29,7 +29,8 @@ const DESCRIPTION_INTRO: &str = "Hand work to another agent and get its final me
      downloads and other people's files. Pick its kind with `agent`:";
 
 const DESCRIPTION_FORK: &str = "- \"fork\": a copy of you. It starts with this whole \
-     conversation and your tools, except that it cannot relay; it works on `task` and only \
+     conversation and your tools, except that it can neither \
+     relay nor raise a question with the user; it works on `task` and only \
      its final message comes back. Use it to keep the output of a long search or a job of \
      many steps out of this conversation when the work needs what you already know. It is \
      not sandboxed: its commands run as yours do and ask the user as yours do, and what it \
@@ -401,7 +402,7 @@ pub(crate) mod tests {
     use tokio_util::sync::CancellationToken;
 
     use assistd_config::{AgentCatalog, Config, ToolsOutputConfig};
-    use assistd_ipc::{Access, Event, EventBody, Handoff, RelayStepEnd};
+    use assistd_ipc::{Access, Event, EventBody, Handoff, RAISE_TOOL, RelayStepEnd};
     use assistd_llm::{
         Gate, LlmBackend, LlmError, ScriptedBackend, SlotAssignment, SlotDir, SlotStash, Step,
         ToolCall,
@@ -417,6 +418,7 @@ pub(crate) mod tests {
     use crate::bus::EventSink;
     use crate::orchestration::test_lane::{OneSpareLane, ScriptedLane};
     use crate::orchestration::{AnswerDirs, WEB_RELAY_DECLINED};
+    use crate::raise::RaiseTool;
     use crate::transcript::{SessionContext, TranscriptLog};
     use crate::turn_driver::TurnDriver;
 
@@ -611,8 +613,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_fork_goes_on_from_the_callers_messages_cannot_relay_and_leaves_the_caller_one_result()
-     {
+    async fn a_fork_goes_on_from_the_callers_messages_without_relay_or_raise_and_leaves_one_result()
+    {
         let dir = tempfile::tempdir().unwrap();
         let fork_args = json!({
             "description": "count the files",
@@ -623,7 +625,11 @@ pub(crate) mod tests {
         let fork = Arc::new(
             ScriptedBackend::new([Step::tool_calls([
                 call("f-1", RELAY, fork_args.clone()),
-                call("f-2", "echo", json!({})),
+                call(
+                    "f-2",
+                    RAISE_TOOL,
+                    json!({"question": "Which?", "options": ["a", "b"]}),
+                ),
             ])])
             .then_replying("There are three files."),
         );
@@ -634,6 +640,7 @@ pub(crate) mod tests {
         );
         let mut tools = ToolRegistry::new();
         tools.register(relay_tool(&parent, dir.path()));
+        tools.register(RaiseTool);
         let caller = AgentHost::new(
             Arc::clone(&parent) as Arc<dyn LlmBackend>,
             None,
@@ -668,11 +675,12 @@ pub(crate) mod tests {
             .map(|result| result.call_id.as_str())
             .collect();
         assert_eq!(own_calls, ["f-1", "f-2"]);
-        let refused = &forked.tool_results[0][0].content;
-        assert!(
-            refused.contains("a fork cannot start sub-agents"),
-            "{refused}"
-        );
+        for refused in &forked.tool_results[0] {
+            assert!(
+                refused.content.contains("a fork cannot start sub-agents"),
+                "{refused:?}"
+            );
+        }
         assert_eq!(forked.offered_tools, parent.seen().offered_tools[..2]);
         let [results] = parent.seen().tool_results.try_into().unwrap();
         let [result] = results.as_slice() else {

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use assistd_ipc::{PausedPrompt, Request, RequestBody, TaskRunId};
+use assistd_ipc::{PausedConfirmation, PausedPrompt, Request, RequestBody, TaskRunId};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use uuid::Uuid;
 
@@ -55,11 +55,23 @@ impl App {
     }
 
     /// Show the prompt paused run `run` waits on, unless another prompt is open.
-    pub(super) fn open_task_run_confirmation(&mut self, run: TaskRunId, prompt: PausedPrompt) {
-        if self.confirmation.is_some() {
+    pub(super) fn open_task_run_prompt(&mut self, run: TaskRunId, prompt: PausedPrompt) {
+        if self.confirmation.is_some() || self.question.is_some() {
             self.set_notice("answer the open prompt first");
             return;
         }
+        match prompt {
+            PausedPrompt::Confirmation(confirmation) => {
+                self.open_task_run_confirmation(run, confirmation);
+            }
+            PausedPrompt::Question {
+                question_id,
+                question,
+            } => self.open_task_run_question(run, question_id, question),
+        }
+    }
+
+    fn open_task_run_confirmation(&mut self, run: TaskRunId, prompt: PausedConfirmation) {
         self.confirmation = Some(ConfirmationPrompt::for_task_run(run, prompt));
         self.type_ahead.arm(Instant::now());
     }

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     EventKind, Handoff, ImageAttachment, PermissionMode, PlanMode, PlanVerdict, PresenceTarget,
-    SearchKind, TaskRequest, WakeWordOp,
+    QuestionAnswer, SearchKind, TaskRequest, WakeWordOp,
 };
 
 /// Event-kind filter for [`RequestBody::Subscribe`]; empty `kinds` matches every kind.
@@ -23,8 +23,9 @@ impl SubscribeFilter {
 
 /// Client-to-daemon request, one JSON line: `id` beside the fields of `body`. A client sends one
 /// request and closes its write half unless answering
-/// [`EventBody::ConfirmRequest`](crate::EventBody::ConfirmRequest) or
-/// [`EventBody::PlanReview`](crate::EventBody::PlanReview).
+/// [`EventBody::ConfirmRequest`](crate::EventBody::ConfirmRequest),
+/// [`EventBody::PlanReview`](crate::EventBody::PlanReview) or
+/// [`EventBody::Question`](crate::EventBody::Question).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Request {
     /// Correlation id, echoed on every [`Event`](crate::Event) sent in response.
@@ -70,6 +71,7 @@ impl Request {
             RequestBody::ConfirmResponse { .. } => "confirm_response",
             RequestBody::SetPermissionMode { .. } => "set_permission_mode",
             RequestBody::PlanVerdict { .. } => "plan_verdict",
+            RequestBody::AnswerQuestion { .. } => "answer_question",
             RequestBody::GetCapabilities => "get_capabilities",
             RequestBody::Fork { .. } => "fork",
             RequestBody::Branches => "branches",
@@ -199,6 +201,12 @@ pub enum RequestBody {
     PlanVerdict {
         review_id: String,
         verdict: PlanVerdict,
+    },
+    /// Answer the [`EventBody::Question`](crate::EventBody::Question) with this `question_id`
+    /// on the same connection.
+    AnswerQuestion {
+        question_id: String,
+        answer: QuestionAnswer,
     },
     /// Probe runtime capabilities. Emits `Capabilities`, then `Done`.
     GetCapabilities,

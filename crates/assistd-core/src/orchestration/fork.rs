@@ -1,5 +1,5 @@
 //! Running a fork: a copy of the calling agent that goes on from its history with its
-//! tools, of which `relay` refuses it, and hands back only its final message.
+//! tools, of which the main agent's own refuse it, and hands back only its final message.
 
 use std::sync::Arc;
 
@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use assistd_config::FORK_AGENT_NAME;
-use assistd_ipc::{Access, AgentId, LlmEvent};
+use assistd_ipc::{Access, AgentId, LlmEvent, RAISE_TOOL};
 use assistd_llm::{LlmError, LlmResult};
 use assistd_tools::TurnContext;
 
@@ -25,11 +25,13 @@ const FORK_INTRO: &str = "You are now a fork of the agent whose conversation is 
      final message, never your tool calls or their output, so that message must stand \
      alone: open with the answer, then give the facts behind it, each with the path or URL \
      it came from, and say plainly what you could not finish. Do this task and nothing \
-     else, and do not ask the user what to do next. You cannot start sub-agents.\n\nTask:\n";
+     else, and do not ask the user what to do next. You cannot start sub-agents or \
+     raise questions.\n\nTask:\n";
 
 /// The result of a call a fork makes to a tool it is shown but may not use.
-const WITHHELD_FROM_FORKS: &str = "[error] a fork cannot start sub-agents or change plan \
-     mode. Do the task with your other tools and report";
+const WITHHELD_FROM_FORKS: &str = "[error] a fork cannot start sub-agents, question the \
+     user or change plan mode. Do the task with your other tools, and report any question it \
+     leaves open";
 
 /// The result of a fork asked for where no agent's history can be copied.
 const NOTHING_TO_FORK: &str = "[error] relay: a fork is not available here";
@@ -88,13 +90,13 @@ impl Orchestrator {
 
 /// A fork of the agent whose tool call `turn` is, yielding on the lane `turn` holds. Its
 /// tool list is the caller's unchanged, so its requests start with the prompt the server
-/// has cached; `relay` and the plan-mode tools refuse it.
+/// has cached; `relay`, `raise` and the plan-mode tools refuse it.
 async fn fork_of_caller(turn: &TurnContext) -> LlmResult<Agent> {
     let offered = turn
         .offered_tools()
         .ok_or_else(|| LlmError::Unavailable("no tool call is in flight".into()))?;
     let tools = offered.withholding(
-        |name| name == RELAY || PLAN_MODE_TOOLS.contains(&name),
+        |name| [RELAY, RAISE_TOOL].contains(&name) || PLAN_MODE_TOOLS.contains(&name),
         WITHHELD_FROM_FORKS,
     );
     let fork = Agent::fork_of_caller(Arc::new(tools)).await?;

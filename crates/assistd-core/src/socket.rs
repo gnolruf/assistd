@@ -616,7 +616,7 @@ fn is_peer_gone(err: &io::Error) -> bool {
     )
 }
 
-/// Route mid-stream `ConfirmResponse` and `SetPermissionMode` frames to
+/// Route the client's mid-stream answers and permission-mode changes to
 /// `router` until the client closes its write side, then close the router.
 async fn route_confirm_responses(mut reader: BufReader<OwnedReadHalf>, router: Arc<ConfirmRouter>) {
     let mut buf = String::new();
@@ -681,11 +681,19 @@ fn route_mid_stream_line(line: &str, router: &ConfirmRouter) {
                 warn!(review_id = %review_id, reason = %e, "unmatched PlanVerdict");
             }
         }
+        RequestBody::AnswerQuestion {
+            question_id,
+            answer,
+        } => {
+            if let Err(e) = router.route_answer(&question_id, answer) {
+                warn!(question_id = %question_id, reason = %e, "unmatched AnswerQuestion");
+            }
+        }
         _ => {
             warn!(
                 kind,
-                "unexpected mid-stream request; only ConfirmResponse, SetPermissionMode and \
-                 PlanVerdict are honored after the initial request"
+                "unexpected mid-stream request; only ConfirmResponse, SetPermissionMode, \
+                 PlanVerdict and AnswerQuestion are honored after the initial request"
             );
         }
     }

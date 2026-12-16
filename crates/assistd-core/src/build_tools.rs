@@ -36,6 +36,7 @@ use assistd_wm::WindowManager;
 use crate::agent::OfferedAgents;
 use crate::orchestration::{AnswerDirs, RelayDeps, RelayPolicy};
 use crate::planner::{PlanModeTool, PlanningTools};
+use crate::raise::RaiseTool;
 use crate::relay::RelayTool;
 use crate::scratch;
 
@@ -174,8 +175,8 @@ fn output_cap(config: &Config, overflow_dir: PathBuf) -> Arc<OutputCap> {
 }
 
 /// Assemble the tool registry: the built-in commands behind `run`, `docs` among them only
-/// with `documents.enabled` and `search` with that or `memory.enabled`, `relay` and, with
-/// `memory.enabled`, `remember`; and beside it the planning registry. Removes earlier spill files from [`BuildToolsDeps::overflow_dir`].
+/// with `documents.enabled` and `search` with that or `memory.enabled`, `relay`, `raise`
+/// and, with `memory.enabled`, `remember`; and beside it the planning registry. Removes earlier spill files from [`BuildToolsDeps::overflow_dir`].
 pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsError> {
     let BuildToolsDeps {
         config,
@@ -271,6 +272,7 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
     let mut tools = ToolRegistry::with_output_cap(output_cap);
     tools.register(run);
     tools.register(relay);
+    tools.register(RaiseTool);
     if config.memory.enabled {
         tools.register(RememberTool::new(memory_ops));
     }

@@ -52,7 +52,11 @@ impl App {
     /// A key pressed with no panel on screen: an open prompt answers first, then
     /// shortcuts, then the input line.
     fn on_chat_key(&mut self, ev: KeyEvent) {
-        if self.plan_review.is_some() && self.confirmation.is_none() {
+        if self.question.is_some() && self.confirmation.is_none() {
+            if !self.held_from_prompt(ev) {
+                self.on_question_key(ev);
+            }
+        } else if self.plan_review.is_some() && self.confirmation.is_none() {
             if !self.held_from_prompt(ev) {
                 self.on_plan_review_key(ev);
             }

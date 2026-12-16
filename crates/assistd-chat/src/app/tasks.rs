@@ -1,12 +1,14 @@
 //! `/tasks`: the tasks panel drawn in place of the transcript, its requests sent on
 //! connections of their own, and the answers to the prompts paused task runs wait on.
 
-use assistd_ipc::{Event, TaskQueueSnapshot, TaskRunId};
+use assistd_ipc::{Event, QuestionAnswer, TaskQueueSnapshot, TaskRunId};
 use crossterm::event::KeyEvent;
 use uuid::Uuid;
 
 use super::{AnswerTo, App, ConfirmAnswer, Panel, WireStream};
-use crate::tasks::{PanelAction, RunOffers, TasksPanel, paused_prompts, task_confirm, waits_on};
+use crate::tasks::{
+    PanelAction, RunOffers, TasksPanel, paused_prompts, task_answer, task_confirm, waits_on,
+};
 
 impl App {
     pub(super) fn open_tasks_panel(&mut self) {
@@ -36,7 +38,7 @@ impl App {
                 self.panel = None;
                 self.switch_branch(target);
             }
-            PanelAction::Answer(run, prompt) => self.open_task_run_confirmation(run, prompt),
+            PanelAction::Answer(run, prompt) => self.open_task_run_prompt(run, prompt),
         }
     }
 
@@ -60,21 +62,23 @@ impl App {
             .find(|(run, prompt)| {
                 self.task_queue
                     .as_ref()
-                    .is_none_or(|known| !waits_on(known, *run, &prompt.confirm_id))
+                    .is_none_or(|known| !waits_on(known, *run, prompt.id()))
             })
             .map(|(run, _)| run);
         if let Some(run) = newly_paused {
             self.set_notice(&format!("task run {run} needs input · answer it in /tasks"));
         }
-        let stale = self
+        let stale = |answer_to: AnswerTo, prompt_id: &str| match answer_to {
+            AnswerTo::TaskRun(run) => !waits_on(&snapshot, run, prompt_id),
+            AnswerTo::Reply => false,
+        };
+        let closed_confirmation = self
             .confirmation
-            .as_ref()
-            .is_some_and(|prompt| match prompt.answer_to {
-                AnswerTo::TaskRun(run) => !waits_on(&snapshot, run, &prompt.confirm_id),
-                AnswerTo::Reply => false,
-            });
-        if stale {
-            self.confirmation = None;
+            .take_if(|prompt| stale(prompt.answer_to, &prompt.confirm_id));
+        let closed_question = self
+            .question
+            .take_if(|prompt| stale(prompt.answer_to, prompt.question_id()));
+        if closed_confirmation.is_some() || closed_question.is_some() {
             self.set_notice("the task run no longer waits on that prompt");
         }
         if let Some(Panel::Tasks(panel)) = self.panel.as_mut() {
@@ -99,6 +103,23 @@ impl App {
         }
         let req = task_confirm(Uuid::new_v4().to_string(), run, confirm_id, answer);
         self.spawn_one_shot(req, WireStream::Status, "task confirm");
+    }
+
+    /// Send `answer` to question `question_id` of paused run `run`, as
+    /// [`answer_task_run`](Self::answer_task_run) sends a confirmation's.
+    pub(super) fn answer_task_run_question(
+        &mut self,
+        run: TaskRunId,
+        question_id: String,
+        answer: QuestionAnswer,
+    ) {
+        if let Some(Panel::Tasks(panel)) = self.panel.as_mut() {
+            panel.answer_question(run, question_id, answer);
+            self.send_tasks_requests();
+            return;
+        }
+        let req = task_answer(Uuid::new_v4().to_string(), run, question_id, answer);
+        self.spawn_one_shot(req, WireStream::Status, "task answer");
     }
 
     fn send_tasks_requests(&mut self) {

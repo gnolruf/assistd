@@ -36,7 +36,8 @@ pub use approvals::{
 pub use confirm::{
     Answer, Approval, CONFIRM_TIMEOUT, ConfirmRouter, ConfirmationGate, ConfirmationRequest,
     IpcConfirmationGate, JudgeContext, JudgedClass, MAX_PENDING_CONFIRMS, NoPendingConfirm,
-    NoPendingReview, PromptParking, Risk, SpokenAnswer, Summary, Unattended, VoiceGate,
+    NoPendingQuestion, NoPendingReview, PromptParking, Risk, SpokenAnswer, Summary, Unattended,
+    VoiceGate,
 };
 pub(crate) use confirm::{spoken_list, spoken_path};
 pub(crate) use egress::EgressPolicy;

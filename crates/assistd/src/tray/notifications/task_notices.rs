@@ -28,7 +28,7 @@ impl TaskNotice {
 /// What a [`TaskNotice`] reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum NoticeKind {
-    /// Why the prompt the run waits on needs confirming.
+    /// Why the command the run waits on needs confirming, or the question it asks.
     NeedsInput { reason: String },
     /// The start of the run's final reply.
     Reply { text: String },
@@ -37,7 +37,7 @@ pub(super) enum NoticeKind {
 /// Turns task events into [`TaskNotice`]s, each paused prompt noticed once.
 #[derive(Debug, Default)]
 pub(super) struct TaskNoticeTracker {
-    /// Confirmation ids of the prompts paused runs wait on, as last broadcast.
+    /// Ids of the prompts paused runs wait on, as last broadcast.
     paused: HashSet<String>,
 }
 
@@ -75,16 +75,16 @@ impl TaskNoticeTracker {
             else {
                 continue;
             };
-            if !self.paused.contains(&prompt.confirm_id) {
+            if !self.paused.contains(prompt.id()) {
                 notices.push(TaskNotice {
                     run: *run,
                     task_name: task_name.to_string(),
                     kind: NoticeKind::NeedsInput {
-                        reason: prompt.matched_pattern.clone(),
+                        reason: prompt.reason().to_string(),
                     },
                 });
             }
-            paused.insert(prompt.confirm_id.clone());
+            paused.insert(prompt.id().to_string());
         }
         self.paused = paused;
         notices

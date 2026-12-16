@@ -148,7 +148,7 @@ impl App {
     }
 
     /// Send `req` on the active reply's query connection, if this chat owns it.
-    fn send_on_reply(&mut self, req: Request) {
+    pub(super) fn send_on_reply(&mut self, req: Request) {
         let Some(writer) = self
             .active_reply
             .as_ref()

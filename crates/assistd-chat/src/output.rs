@@ -12,7 +12,9 @@ use ratatui_image::protocol::StatefulProtocol;
 use serde_json::Value;
 use textwrap::core::display_width;
 
-use assistd_ipc::{AgentId, Component, EventBody, RelayStepPlan, Role, StatusKind, StatusSeverity};
+use assistd_ipc::{
+    AgentId, Component, EventBody, RAISE_TOOL, RelayStepPlan, Role, StatusKind, StatusSeverity,
+};
 use assistd_utils::terminal_text::escape_bidi_controls;
 
 use super::markdown::{last_block_boundary, render_markdown};
@@ -1351,12 +1353,14 @@ fn starts_expanded(output: &str) -> bool {
     split_body(output).len() <= COLLAPSE_THRESHOLD
 }
 
-/// A tool block's header: the `command` argument when the call has one,
-/// else the tool's name.
+/// A tool block's header: the `command` argument when the call has one, the question when it
+/// raises one, else the tool's name.
 fn tool_block_label(name: String, args: Option<&Value>) -> String {
-    args.and_then(|args| args.get("command"))
-        .and_then(Value::as_str)
-        .map_or(name, str::to_string)
+    let argument = |key| args.and_then(|args| args.get(key)).and_then(Value::as_str);
+    match argument("question") {
+        Some(question) if name == RAISE_TOOL => format!("{RAISE_TOOL}: {question}"),
+        _ => argument("command").map_or(name, str::to_string),
+    }
 }
 
 fn expanded_without_bidi_controls(text: String) -> String {
