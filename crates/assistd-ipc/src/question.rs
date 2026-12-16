@@ -1,9 +1,9 @@
-//! A question an agent puts to the user, and what the user says to it.
+//! The questions an agent puts to the user, and what the user says to them.
 
 use serde::{Deserialize, Serialize};
 
-/// The tool an agent raises a [`Question`] with, whose `question` argument is the question's
-/// text.
+/// The tool an agent raises [`Question`]s with. Its `questions` argument lists them, each
+/// with its text as `question`.
 pub const RAISE_TOOL: &str = "raise";
 
 /// What an agent asks the user, with the answers it suggests. The user may always give
@@ -20,6 +20,6 @@ pub struct Question {
 pub enum QuestionAnswer {
     /// The option picked, or the user's own words.
     Answered { text: String },
-    /// The user closed the question without answering it.
-    Dismissed,
+    /// The user left the question unanswered.
+    Skipped,
 }

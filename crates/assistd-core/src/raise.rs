@@ -1,7 +1,8 @@
-//! The `raise` tool: the main agent puts a question to the user, with answers to pick from,
+//! The `raise` tool: the main agent puts questions to the user, with answers to pick from,
 //! and waits for what they say.
 
 use std::borrow::Cow;
+use std::iter;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -15,15 +16,17 @@ const QUESTION_MAX_CHARS: usize = 400;
 const OPTION_MAX_CHARS: usize = 120;
 const MIN_OPTIONS: usize = 2;
 const MAX_OPTIONS: usize = 6;
+const MAX_QUESTIONS: usize = 4;
 
-const DESCRIPTION: &str = "Raise a question with the user and wait for the answer. They pick one \
-     of your options or answer in their own words. Use it when the work turns on something \
+const DESCRIPTION: &str = "Raise a question with the user, or up to four at once, and wait for the \
+     answers. They pick one of your options or answer in their own words. Use it when the work turns on something \
      only the user can settle and the answer changes what you do next: which of several \
      things they meant, a choice between real alternatives, a detail you cannot find out. \
      First look for the answer with your other tools. Do not use it to ask permission, since \
      a command that needs approval asks for itself, nor to ask whether to go on, nor for \
-     a choice with an obvious default: take the default and say so. Ask one question per \
-     call. When a sub-agent's report leaves a question open, raise it yourself.";
+     a choice with an obvious default: take the default and say so. When you \
+     already know several questions the work needs settled, put them in one call; keep a \
+     question that depends on another's answer for a later call. When a sub-agent's report leaves a question open, raise it yourself.";
 
 const QUESTION_PARAMETER: &str = "The question, complete in itself and ending in a question \
      mark: the user may see nothing else. No Markdown.";
@@ -31,19 +34,25 @@ const QUESTION_PARAMETER: &str = "The question, complete in itself and ending in
 const OPTIONS_PARAMETER: &str = "The answers you suggest, each a few words, distinct, and the \
      one you recommend first. Leave out \"other\": the user can always type another answer.";
 
-const DISMISSED: &str = "The user closed the question without answering. Do not raise it again. \
-     If the rest of the work does not depend on it, go on and say what you assumed; otherwise \
-     stop and say what you need to know.";
+const QUESTIONS_PARAMETER: &str = "The questions, in the order to ask them. Usually one.";
 
-const UNANSWERED: &str = "Nobody answered the question. Do not raise it again this turn. If the \
-     rest of the work does not depend on it, go on and say what you assumed; otherwise stop \
-     and say what you need to know.";
+const NOT_ANSWERED: &str = "(not answered)";
 
-/// Puts a question to whoever answers the turn's prompts.
+/// Follows answers that leave a question open.
+const UNANSWERED: &str = "Do not raise an unanswered question again this turn. If the rest of \
+     the work does not depend on it, go on and say what you assumed; otherwise stop and say \
+     what you need to know.";
+
+/// Puts questions to whoever answers the turn's prompts.
 #[derive(Debug)]
 pub(crate) struct RaiseTool;
 
-/// A question as the model writes it.
+/// The call's arguments as the model writes them.
+#[derive(Debug, Deserialize)]
+struct RaiseArgs {
+    questions: Vec<Draft>,
+}
+
 #[derive(Debug, Deserialize)]
 struct Draft {
     question: String,
@@ -64,20 +73,15 @@ impl Tool for RaiseTool {
         json!({
             "type": "object",
             "properties": {
-                "question": {
-                    "type": "string",
-                    "maxLength": QUESTION_MAX_CHARS,
-                    "description": QUESTION_PARAMETER
-                },
-                "options": {
+                "questions": {
                     "type": "array",
-                    "items": { "type": "string", "maxLength": OPTION_MAX_CHARS },
-                    "minItems": MIN_OPTIONS,
-                    "maxItems": MAX_OPTIONS,
-                    "description": OPTIONS_PARAMETER
+                    "items": question_schema(),
+                    "minItems": 1,
+                    "maxItems": MAX_QUESTIONS,
+                    "description": QUESTIONS_PARAMETER
                 }
             },
-            "required": ["question", "options"]
+            "required": ["questions"]
         })
     }
 
@@ -91,26 +95,81 @@ impl Tool for RaiseTool {
 
     async fn invoke(&self, turn: &TurnContext, args: Value) -> Result<ToolOutput, ToolError> {
         let start = Instant::now();
-        let question = question_in(args)?;
-        let answer = match turn.router() {
-            Some(router) => router.raise(question).await,
+        let questions = questions_in(args)?;
+        let answers = match turn.router() {
+            Some(router) => router.raise(questions.clone()).await,
             None => None,
         };
-        let reply = match answer {
-            Some(QuestionAnswer::Answered { text }) => format!("The user answered: {text}"),
-            Some(QuestionAnswer::Dismissed) => DISMISSED.to_string(),
-            None => UNANSWERED.to_string(),
-        };
+        let reply = answers_reply(&questions, answers.unwrap_or_default());
         Ok(ToolOutput::text(reply, start.elapsed()))
     }
 }
 
-/// The question in `args`, trimmed. Errors unless it has text and from [`MIN_OPTIONS`] to
-/// [`MAX_OPTIONS`] options that do too, all short enough to show.
-fn question_in(args: Value) -> Result<Question, ToolError> {
-    let draft: Draft = serde_json::from_value(args).map_err(|error| {
-        ToolError::InvalidArgs(format!("the question could not be read: {error}"))
+fn question_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "maxLength": QUESTION_MAX_CHARS,
+                "description": QUESTION_PARAMETER
+            },
+            "options": {
+                "type": "array",
+                "items": { "type": "string", "maxLength": OPTION_MAX_CHARS },
+                "minItems": MIN_OPTIONS,
+                "maxItems": MAX_OPTIONS,
+                "description": OPTIONS_PARAMETER
+            }
+        },
+        "required": ["question", "options"]
+    })
+}
+
+/// What the model is told: each question with its answer, those past the last of `answers`
+/// being unanswered, and what to do about any that are.
+fn answers_reply(questions: &[Question], answers: Vec<QuestionAnswer>) -> String {
+    let answers = answers
+        .into_iter()
+        .map(|answer| match answer {
+            QuestionAnswer::Answered { text } => Some(text),
+            QuestionAnswer::Skipped => None,
+        })
+        .chain(iter::repeat(None));
+    let answered: Vec<(&Question, Option<String>)> = questions.iter().zip(answers).collect();
+    if answered.iter().all(|(_, answer)| answer.is_none()) {
+        return format!("The user did not answer. {UNANSWERED}");
+    }
+    if let [(_, Some(only))] = answered.as_slice() {
+        return format!("The user answered: {only}");
+    }
+    let mut reply = "The user answered:".to_string();
+    for (question, answer) in &answered {
+        let answer = answer.as_deref().unwrap_or(NOT_ANSWERED);
+        reply.push_str(&format!("\n- {} {answer}", question.text));
+    }
+    if answered.iter().any(|(_, answer)| answer.is_none()) {
+        reply.push_str(&format!("\n{UNANSWERED}"));
+    }
+    reply
+}
+
+/// The questions in `args`, from one to [`MAX_QUESTIONS`] of them.
+fn questions_in(args: Value) -> Result<Vec<Question>, ToolError> {
+    let args: RaiseArgs = serde_json::from_value(args).map_err(|error| {
+        ToolError::InvalidArgs(format!("the questions could not be read: {error}"))
     })?;
+    if !(1..=MAX_QUESTIONS).contains(&args.questions.len()) {
+        return Err(ToolError::InvalidArgs(format!(
+            "`questions` must hold 1 to {MAX_QUESTIONS} questions"
+        )));
+    }
+    args.questions.iter().map(question_from).collect()
+}
+
+/// The question `draft` asks, trimmed. Errors unless it has text and from [`MIN_OPTIONS`] to
+/// [`MAX_OPTIONS`] options that do too, all short enough to show.
+fn question_from(draft: &Draft) -> Result<Question, ToolError> {
     if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&draft.options.len()) {
         return Err(ToolError::InvalidArgs(format!(
             "`options` must hold {MIN_OPTIONS} to {MAX_OPTIONS} answers"

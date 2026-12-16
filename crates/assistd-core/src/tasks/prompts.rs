@@ -28,7 +28,7 @@ pub enum TaskPromptError {
     #[error("task run {0} is not waiting on confirmation {1}")]
     NotConfirming(TaskRunId, String),
 
-    #[error("task run {0} is not waiting on question {1}")]
+    #[error("task run {0} is not waiting on questions {1}")]
     NotAsking(TaskRunId, String),
 
     #[error("confirmation {0} offers no host to allow for the task")]
@@ -110,18 +110,18 @@ impl PausedRuns<ConfirmWait> {
     }
 }
 
-impl PausedRuns<oneshot::Sender<QuestionAnswer>> {
-    /// Answer question `question_id`, which `run` must wait on, with `answer`.
+impl PausedRuns<oneshot::Sender<Vec<QuestionAnswer>>> {
+    /// Answer questions `raise_id`, which `run` must wait on, with `answers`.
     fn answer(
         &self,
         run: TaskRunId,
-        question_id: &str,
-        answer: QuestionAnswer,
+        raise_id: &str,
+        answers: Vec<QuestionAnswer>,
     ) -> Result<(), TaskPromptError> {
         let mut waiting = self.waiting.lock();
-        let entry = waiting_on(&mut waiting, run, question_id)
-            .ok_or_else(|| TaskPromptError::NotAsking(run, question_id.to_string()))?;
-        let _ = entry.remove().answer_to.send(answer);
+        let entry = waiting_on(&mut waiting, run, raise_id)
+            .ok_or_else(|| TaskPromptError::NotAsking(run, raise_id.to_string()))?;
+        let _ = entry.remove().answer_to.send(answers);
         Ok(())
     }
 }
@@ -160,8 +160,9 @@ impl<W> Drop for RegisteredWait<'_, W> {
     }
 }
 
-/// Parks a task run's questions and the prompts its mode and hosts leave open: the run shows as needing input
-/// and gives up its hold until the user answers, then waits first in the queue for a lane.
+/// Parks a task run's questions and the prompts its mode and hosts leave open: the run shows
+/// as needing input and gives up its hold until the user answers, then waits first in the
+/// queue for a lane.
 #[derive(Debug)]
 pub(super) struct TaskRunParking {
     pub(super) lane: Arc<RunLane>,
@@ -205,18 +206,18 @@ impl PromptParking for TaskRunParking {
             .unwrap_or(Approval::Deny.into())
     }
 
-    async fn park_question(&self, question: Question) -> Option<QuestionAnswer> {
-        let (answer, answered) = oneshot::channel();
-        let question_id = uuid::Uuid::new_v4().to_string();
+    async fn park_questions(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
+        let (answers, answered) = oneshot::channel();
+        let raise_id = uuid::Uuid::new_v4().to_string();
         let lane = &self.lane;
         let _registered = lane
             .tasks
             .questions
-            .register(lane.run, question_id.clone(), answer);
-        info!(target: "assistd::tasks", "task run paused on a question");
-        let prompt = PausedPrompt::Question {
-            question_id,
-            question,
+            .register(lane.run, raise_id.clone(), answers);
+        info!(target: "assistd::tasks", "task run paused on questions");
+        let prompt = PausedPrompt::Questions {
+            raise_id,
+            questions,
         };
         self.pause_until(prompt, answered).await
     }
@@ -301,10 +302,10 @@ impl TaskService {
     pub(super) fn handle_task_answer(
         &self,
         run: TaskRunId,
-        question_id: &str,
-        answer: QuestionAnswer,
+        raise_id: &str,
+        answers: Vec<QuestionAnswer>,
     ) -> Result<(), TaskError> {
-        Ok(self.questions.answer(run, question_id, answer)?)
+        Ok(self.questions.answer(run, raise_id, answers)?)
     }
 
     /// Add `allowed.host` to its task's allowed hosts, unless already there.

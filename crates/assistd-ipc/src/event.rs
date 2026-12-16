@@ -159,7 +159,7 @@ impl Event {
             | EventBody::SearchHit { .. }
             | EventBody::ConfirmRequest { .. }
             | EventBody::PlanReview { .. }
-            | EventBody::Question { .. }
+            | EventBody::Questions { .. }
             | EventBody::PlanModeEntered
             | EventBody::Capabilities { .. }
             | EventBody::Status { .. }
@@ -306,11 +306,11 @@ pub enum EventBody {
     /// Asks the user to review `plan`; the turn waits for a matching `PlanVerdict`, and a
     /// disconnect leaves it unreviewed.
     PlanReview { review_id: String, plan: String },
-    /// Asks the user `question`; the turn waits for a matching `AnswerQuestion`, and a
-    /// disconnect leaves it unanswered.
-    Question {
-        question_id: String,
-        question: Question,
+    /// Asks the user `questions`, never empty; the turn waits for a matching
+    /// `AnswerQuestions`, and a disconnect leaves them unanswered.
+    Questions {
+        raise_id: String,
+        questions: Vec<Question>,
     },
     /// The user agreed to the model's ask to plan first; the turn now plans.
     PlanModeEntered,

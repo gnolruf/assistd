@@ -133,7 +133,7 @@ pub(crate) struct TaskDeps {
 pub struct TaskService {
     deps: TaskDeps,
     confirms: PausedRuns<ConfirmWait>,
-    questions: PausedRuns<oneshot::Sender<QuestionAnswer>>,
+    questions: PausedRuns<oneshot::Sender<Vec<QuestionAnswer>>>,
     scheduler: TaskScheduler,
     events: TaskEvents,
     plans: TaskPlans,

@@ -997,9 +997,9 @@ logged on `assistd::policy`, and never reaches the allowlist or the
 parked instead, whatever its host. Anything else is parked: the run turns `NeedsInput`,
 gives up its lane and request guard (on lane 0 its slot state stays in the
 stash), and the queue snapshot carries the prompt as the run's `PausedPrompt`,
-so a client that subscribes later can still answer it. A question the run
-[raises](#questions-for-the-user-raise) is parked the same way, as
-`PausedPrompt::Question`, and answered with `TaskRequest::Answer`. The tool deadline stops while a prompt is
+so a client that subscribes later can still answer it. Questions the run
+[raises](#questions-for-the-user-raise) are parked the same way, as one
+`PausedPrompt::Questions`, and answered together with `TaskRequest::Answer`. The tool deadline stops while a prompt is
 parked. `TaskRequest::Confirm` answers a confirmation for that prompt alone, except that
 `always` on a host fetch adds the host to the task's `allowed_hosts`, for the
 rest of the run and later ones; the run then waits first in the queue for a lane,
@@ -1029,25 +1029,29 @@ when it lifts, rides on the `TaskQueue` snapshot.
 
 ### Questions for the user (`raise`)
 
-The main agent asks the user something with the `raise` tool: one question and
-two to six options. The client adds a last row to type an answer on, so the
-options are never the only choices. Sub-agents and forks do not have it. The call waits in
-`ConfirmRouter::raise`, with no timeout, and its result is the option's text or
-the user's own words. No permission mode, grant or judge answers it, and it
+The main agent asks the user something with the `raise` tool: one to four
+questions, each with two to six options. It is told to put questions that do not
+depend on each other in one call. The client adds a last row to type an answer on, so the
+options are never the only choices. Sub-agents and forks do not have the tool. The call waits in
+`ConfirmRouter::raise`, with no timeout, and its result pairs each question with
+the option's text or the user's own words, or says it was not answered. No permission mode, grant or judge answers it, and it
 approves nothing. The session decides who is asked:
 
-- On a query connection the client is sent `EventBody::Question` and answers with
-  `RequestBody::AnswerQuestion`. The turn keeps the model while it waits, as it
+- On a query connection the client is sent `EventBody::Questions` and answers them
+  together with `RequestBody::AnswerQuestions`. The turn keeps the model while it waits, as it
   does for a plan review.
-- A task run is parked, as it is for a confirmation.
-- On a headless turn the voice gate reads the question and its options aloud
-  and hands the agent the words it hears, with no model reading them first.
-  Silence counts as a question nobody answered, so the turn's later prompts go
-  unasked.
+- A task run is parked once for the whole call, as it is for a confirmation.
+- On a headless turn the voice gate reads each question and its options aloud in
+  turn and hands the agent the words it hears, with no model reading them first.
+  Silence leaves that question and those after it unanswered, and the turn's
+  later prompts go unasked.
 
-A question the user closes, or that reaches nobody, gives a result telling
-the agent not to raise it again, and to go on only with work that does not
-depend on it.
+The chat shows one question at a time, then a page with every answer that
+submits them. Left and right turn the pages, so an answer can be changed or a
+question passed over until then. Esc sends the answers given so far. When a
+question is left unanswered, or the call reaches nobody, the result tells the
+agent not to raise it again, and to go on only with work that does not depend
+on it.
 
 ### Plan mode (`assistd-core::Planner`)
 
@@ -1135,7 +1139,7 @@ cancels it. The rewrite replaces the box's text, unapplied, with the
 recommended mode and a brief reason on a line below. `r` on a task queues a
 manual run. The Queue tab draws the broadcast `TaskQueue` and reorders, cancels
 and pauses it through `TaskRequest::Queue`; Enter on a run needing input opens
-its confirmation or question in the dialog the chat's own use, answered with
+its confirmation or questions in the dialog the chat's own use, answered with
 `TaskRequest::Confirm` or `TaskRequest::Answer`. The
 Runs tab lists the selected task's runs, and Enter switches to a run's session
 as `/resume` does. Outside the panel, the status line counts runs needing input
@@ -2044,7 +2048,7 @@ A walk through "what files changed this week?" typed into `assistd chat`:
    `$XDG_RUNTIME_DIR/assistd.sock`, writes the JSON line, and reads
    `Event` lines until `Done`, keeping the write side open to answer
    confirmation prompts with `RequestBody::ConfirmResponse` and questions with
-   `RequestBody::AnswerQuestion`.
+   `RequestBody::AnswerQuestions`.
 
 2. **Socket server** ([`crates/assistd-core/src/socket.rs`](../crates/assistd-core/src/socket.rs)).
    Parses the request and hands it to `AppState::dispatch` with the

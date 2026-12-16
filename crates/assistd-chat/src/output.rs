@@ -1353,14 +1353,26 @@ fn starts_expanded(output: &str) -> bool {
     split_body(output).len() <= COLLAPSE_THRESHOLD
 }
 
-/// A tool block's header: the `command` argument when the call has one, the question when it
-/// raises one, else the tool's name.
+/// A tool block's header: the `command` argument when the call has one, the questions when it
+/// raises any, else the tool's name.
 fn tool_block_label(name: String, args: Option<&Value>) -> String {
-    let argument = |key| args.and_then(|args| args.get(key)).and_then(Value::as_str);
-    match argument("question") {
-        Some(question) if name == RAISE_TOOL => format!("{RAISE_TOOL}: {question}"),
-        _ => argument("command").map_or(name, str::to_string),
+    let argument = |key| args.and_then(|args| args.get(key));
+    if name == RAISE_TOOL
+        && let Some(questions) = argument("questions").and_then(Value::as_array)
+    {
+        return raise_label(questions);
     }
+    argument("command")
+        .and_then(Value::as_str)
+        .map_or(name, str::to_string)
+}
+
+fn raise_label(questions: &[Value]) -> String {
+    let texts: Vec<&str> = questions
+        .iter()
+        .filter_map(|question| question.get("question")?.as_str())
+        .collect();
+    format!("{RAISE_TOOL}: {}", texts.join(" · "))
 }
 
 fn expanded_without_bidi_controls(text: String) -> String {

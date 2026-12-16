@@ -204,9 +204,9 @@ pub trait PromptParking: fmt::Debug + Send + Sync + 'static {
     /// fetch also allows its host for the rest of the run. Every failure is [`Approval::Deny`].
     async fn park(&self, req: ConfirmationRequest) -> Answer;
 
-    /// Pause the run on `question` and resume it once answered; `None` when the run is
-    /// cancelled first.
-    async fn park_question(&self, question: Question) -> Option<QuestionAnswer>;
+    /// Pause the run on `questions` and resume it once the user has answered them; `None`
+    /// when the run is cancelled first.
+    async fn park_questions(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>>;
 }
 
 /// The user's answer to a prompt asked out loud.
@@ -353,21 +353,28 @@ impl VoiceAsks {
         }
     }
 
-    /// Ask `question` and return what the user says to it; `None` when nothing is said, or
-    /// an earlier prompt of the turn went unanswered.
-    async fn raise(&self, question: &Question) -> Option<QuestionAnswer> {
+    /// Ask `questions` one at a time until one gets silence, and return what the user says to
+    /// those before it; `None` when an earlier prompt of the turn went unanswered.
+    async fn raise(&self, questions: &[Question]) -> Option<Vec<QuestionAnswer>> {
         let mut unanswered = self.unanswered.lock().await;
         if *unanswered {
             warn!(
                 target: "assistd::policy",
-                "question not asked: an earlier spoken prompt of this turn went unanswered"
+                "questions not asked: an earlier spoken prompt of this turn went unanswered"
             );
             return None;
         }
-        let said = self.gate.question_aloud(question).await;
-        info!(target: "assistd::policy", answered = said.is_some(), "spoken question ended");
-        *unanswered = said.is_none();
-        said.map(|text| QuestionAnswer::Answered { text })
+        let mut answers = Vec::with_capacity(questions.len());
+        for question in questions {
+            let said = self.gate.question_aloud(question).await;
+            info!(target: "assistd::policy", answered = said.is_some(), "spoken question ended");
+            let Some(text) = said else {
+                *unanswered = true;
+                break;
+            };
+            answers.push(QuestionAnswer::Answered { text });
+        }
+        Some(answers).filter(|answers| !answers.is_empty())
     }
 }
 
@@ -384,7 +391,7 @@ struct PendingPrompts {
     closed: bool,
     prompts: HashMap<String, oneshot::Sender<Answer>>,
     reviews: HashMap<String, oneshot::Sender<PlanVerdict>>,
-    questions: HashMap<String, oneshot::Sender<QuestionAnswer>>,
+    questions: HashMap<String, oneshot::Sender<Vec<QuestionAnswer>>>,
 }
 
 impl PendingPrompts {
@@ -403,9 +410,9 @@ pub struct NoPendingConfirm;
 #[error("no pending plan review for this review_id")]
 pub struct NoPendingReview;
 
-/// An answer named a `question_id` with no question in flight.
+/// Answers named a `raise_id` with no questions in flight.
 #[derive(Debug, thiserror::Error)]
-#[error("no pending question for this question_id")]
+#[error("no pending questions for this raise_id")]
 pub struct NoPendingQuestion;
 
 /// Per-connection routing table for in-flight confirmation prompts,
@@ -614,28 +621,28 @@ impl ConfirmRouter {
         verdict.await.ok()
     }
 
-    /// Put `question` to the user and await the answer, with no timeout: shown to the client,
-    /// asked out loud in a headless turn, or parked in a task run. No mode, grant or judge
-    /// answers it. `None` when nobody can answer, or they leave first.
-    pub async fn raise(&self, question: Question) -> Option<QuestionAnswer> {
+    /// Put `questions` to the user and await the answers, in order and with no timeout: shown
+    /// to the client, asked out loud in a headless turn, or parked in a task run. Questions
+    /// past the last answer went unanswered; `None` when nobody can answer, or they leave first.
+    pub async fn raise(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
         match &self.answerer {
-            Answerer::Client => self.raise_to_client(question).await,
-            Answerer::TaskRun(run) => run.parking.park_question(question).await,
-            Answerer::Voice(asks) => asks.raise(&question).await,
+            Answerer::Client => self.raise_to_client(questions).await,
+            Answerer::TaskRun(run) => run.parking.park_questions(questions).await,
+            Answerer::Voice(asks) => asks.raise(&questions).await,
         }
     }
 
-    async fn raise_to_client(&self, question: Question) -> Option<QuestionAnswer> {
-        let (prompt, answer) = self.register_unhurried(|pending| &mut pending.questions)?;
+    async fn raise_to_client(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
+        let (prompt, answers) = self.register_unhurried(|pending| &mut pending.questions)?;
         let event = Event::new(
             self.request_id.clone(),
-            EventBody::Question {
-                question_id: prompt.id.clone(),
-                question,
+            EventBody::Questions {
+                raise_id: prompt.id.clone(),
+                questions,
             },
         );
         self.wire.send(event).await.ok()?;
-        answer.await.ok()
+        answers.await.ok()
     }
 
     /// Record a plan review or question, which wait without a timeout, under a fresh id in
@@ -658,19 +665,19 @@ impl ConfirmRouter {
         Some((PendingPrompt { router: self, id }, rx))
     }
 
-    /// Deliver a client's answer to the matching question.
-    pub fn route_answer(
+    /// Deliver a client's answers to the matching questions.
+    pub fn route_answers(
         &self,
-        question_id: &str,
-        answer: QuestionAnswer,
+        raise_id: &str,
+        answers: Vec<QuestionAnswer>,
     ) -> Result<(), NoPendingQuestion> {
         let tx = self
             .pending
             .lock()
             .questions
-            .remove(question_id)
+            .remove(raise_id)
             .ok_or(NoPendingQuestion)?;
-        let _ = tx.send(answer);
+        let _ = tx.send(answers);
         Ok(())
     }
 

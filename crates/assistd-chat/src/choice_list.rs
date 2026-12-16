@@ -87,11 +87,14 @@ impl<C: Copy> ChoiceList<C> {
                 self.typed.pop();
             }
             KeyCode::Char(typed) if on_text_row => self.typed.push(typed),
-            KeyCode::Char(digit) => match self.numbered_row(digit) {
-                Some(row) if row == last_row => self.selected = Selection::at(row),
-                Some(row) => return ChoiceKey::Answered(self.choices[row]),
-                None => {}
-            },
+            KeyCode::Char(digit) => {
+                if let Some(row) = self.numbered_row(digit) {
+                    self.selected = Selection::at(row);
+                    if row != last_row {
+                        return ChoiceKey::Answered(self.choices[row]);
+                    }
+                }
+            }
             _ => return ChoiceKey::Passed,
         }
         ChoiceKey::Taken

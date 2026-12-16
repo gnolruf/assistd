@@ -554,15 +554,20 @@ fn choice_rows<C: Copy>(
     list.rows()
         .enumerate()
         .flat_map(|(index, (choice, selected))| {
-            let (pointer, style) = if selected {
-                ("❯", theme.title_style())
-            } else {
-                (" ", Style::default())
-            };
-            let lead = format!("{pointer} {}. ", index + 1);
+            let (lead, style) = choice_lead(index, selected, theme);
             indented_rows(&lead, &label(choice), style, width)
         })
         .collect()
+}
+
+/// The marker and number before the choice at `index`, and the style of its row.
+fn choice_lead(index: usize, selected: bool, theme: &Theme) -> (String, Style) {
+    let (pointer, style) = if selected {
+        ("❯", theme.title_style())
+    } else {
+        (" ", Style::default())
+    };
+    (format!("{pointer} {}. ", index + 1), style)
 }
 
 /// The row text is typed on: `typed` after `lead` with a cursor, or `placeholder` before
@@ -814,8 +819,8 @@ fn status_hint(app: &App) -> Option<String> {
     if app.confirmation.is_some() {
         return Some("↑/↓ select · Enter confirm · Esc deny".to_string());
     }
-    if app.question.is_some() {
-        return Some("↑/↓ select · Enter answer · Esc dismiss".to_string());
+    if let Some(prompt) = &app.question {
+        return Some(question::question_hint(prompt).to_string());
     }
     if let Some(notice) = app.notice() {
         return Some(notice.to_string());

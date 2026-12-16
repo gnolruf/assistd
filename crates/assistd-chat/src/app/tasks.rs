@@ -77,7 +77,7 @@ impl App {
             .take_if(|prompt| stale(prompt.answer_to, &prompt.confirm_id));
         let closed_question = self
             .question
-            .take_if(|prompt| stale(prompt.answer_to, prompt.question_id()));
+            .take_if(|prompt| stale(prompt.answer_to, prompt.raise_id()));
         if closed_confirmation.is_some() || closed_question.is_some() {
             self.set_notice("the task run no longer waits on that prompt");
         }
@@ -105,20 +105,20 @@ impl App {
         self.spawn_one_shot(req, WireStream::Status, "task confirm");
     }
 
-    /// Send `answer` to question `question_id` of paused run `run`, as
+    /// Send `answers` to questions `raise_id` of paused run `run`, as
     /// [`answer_task_run`](Self::answer_task_run) sends a confirmation's.
-    pub(super) fn answer_task_run_question(
+    pub(super) fn answer_task_run_questions(
         &mut self,
         run: TaskRunId,
-        question_id: String,
-        answer: QuestionAnswer,
+        raise_id: String,
+        answers: Vec<QuestionAnswer>,
     ) {
         if let Some(Panel::Tasks(panel)) = self.panel.as_mut() {
-            panel.answer_question(run, question_id, answer);
+            panel.answer_questions(run, raise_id, answers);
             self.send_tasks_requests();
             return;
         }
-        let req = task_answer(Uuid::new_v4().to_string(), run, question_id, answer);
+        let req = task_answer(Uuid::new_v4().to_string(), run, raise_id, answers);
         self.spawn_one_shot(req, WireStream::Status, "task answer");
     }
 

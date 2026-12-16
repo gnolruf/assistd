@@ -49,7 +49,7 @@ use completion::{CompletionPopup, WorkingDirPaths};
 pub(super) use connection::request_capabilities;
 pub(super) use modal::TypeAheadGuard;
 pub(super) use plan_mode::{ChatMode, PlanChoice, PlanReview};
-pub(super) use question::{QuestionChoice, QuestionPrompt};
+pub(super) use question::{QuestionChoice, QuestionPage, QuestionPrompt};
 use wakeword::WakeWordStream;
 pub(super) use wakeword::{
     ComputerScene, LANE_COLUMNS, Mood, RECENT_RESULTS, StatusState, TestProgress, WakeWordPanel,
@@ -322,7 +322,7 @@ pub(super) struct App {
     pub confirmation: Option<ConfirmationPrompt>,
     /// The plan the active reply waits on the user to accept or send back.
     pub plan_review: Option<PlanReview>,
-    /// The question the active reply or a paused task run waits on the user to answer.
+    /// The questions the active reply or a paused task run waits on the user to answer.
     pub question: Option<QuestionPrompt>,
     /// Keeps keys typed for the input line from answering a prompt that just opened.
     pub type_ahead: TypeAheadGuard,

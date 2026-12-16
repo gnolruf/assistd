@@ -63,7 +63,7 @@ enum PendingOp {
     Runs,
     /// An answer to a paused run's confirmation.
     Confirm,
-    /// An answer to a paused run's question.
+    /// The answers to a paused run's questions.
     Answer,
 }
 
@@ -225,15 +225,15 @@ impl TasksPanel {
         });
     }
 
-    /// Answer question `question_id` of paused run `run` with `answer`.
-    pub(super) fn answer_question(
+    /// Answer questions `raise_id` of paused run `run` with `answers`.
+    pub(super) fn answer_questions(
         &mut self,
         run: TaskRunId,
-        question_id: String,
-        answer: QuestionAnswer,
+        raise_id: String,
+        answers: Vec<QuestionAnswer>,
     ) {
         self.outbox.send(PendingOp::Answer, |id| {
-            task_answer(id, run, question_id, answer)
+            task_answer(id, run, raise_id, answers)
         });
     }
 
@@ -684,19 +684,19 @@ pub(super) fn task_confirm(
     )
 }
 
-/// The `TaskAnswer` giving question `question_id` of paused run `run` `answer`.
+/// The `TaskAnswer` giving questions `raise_id` of paused run `run` their `answers`.
 pub(super) fn task_answer(
     id: String,
     run: TaskRunId,
-    question_id: String,
-    answer: QuestionAnswer,
+    raise_id: String,
+    answers: Vec<QuestionAnswer>,
 ) -> Request {
     Request::new(
         id,
         RequestBody::Task(TaskRequest::Answer {
             run,
-            question_id,
-            answer,
+            raise_id,
+            answers,
         }),
     )
 }

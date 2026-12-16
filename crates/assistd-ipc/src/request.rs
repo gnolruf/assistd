@@ -25,7 +25,7 @@ impl SubscribeFilter {
 /// request and closes its write half unless answering
 /// [`EventBody::ConfirmRequest`](crate::EventBody::ConfirmRequest),
 /// [`EventBody::PlanReview`](crate::EventBody::PlanReview) or
-/// [`EventBody::Question`](crate::EventBody::Question).
+/// [`EventBody::Questions`](crate::EventBody::Questions).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Request {
     /// Correlation id, echoed on every [`Event`](crate::Event) sent in response.
@@ -71,7 +71,7 @@ impl Request {
             RequestBody::ConfirmResponse { .. } => "confirm_response",
             RequestBody::SetPermissionMode { .. } => "set_permission_mode",
             RequestBody::PlanVerdict { .. } => "plan_verdict",
-            RequestBody::AnswerQuestion { .. } => "answer_question",
+            RequestBody::AnswerQuestions { .. } => "answer_questions",
             RequestBody::GetCapabilities => "get_capabilities",
             RequestBody::Fork { .. } => "fork",
             RequestBody::Branches => "branches",
@@ -202,11 +202,11 @@ pub enum RequestBody {
         review_id: String,
         verdict: PlanVerdict,
     },
-    /// Answer the [`EventBody::Question`](crate::EventBody::Question) with this `question_id`
-    /// on the same connection.
-    AnswerQuestion {
-        question_id: String,
-        answer: QuestionAnswer,
+    /// Answer the [`EventBody::Questions`](crate::EventBody::Questions) with this `raise_id`
+    /// on the same connection, with one answer per question in their order.
+    AnswerQuestions {
+        raise_id: String,
+        answers: Vec<QuestionAnswer>,
     },
     /// Probe runtime capabilities. Emits `Capabilities`, then `Done`.
     GetCapabilities,

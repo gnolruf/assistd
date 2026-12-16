@@ -628,7 +628,7 @@ pub(crate) mod tests {
                 call(
                     "f-2",
                     RAISE_TOOL,
-                    json!({"question": "Which?", "options": ["a", "b"]}),
+                    json!({"questions": [{"question": "Which?", "options": ["a", "b"]}]}),
                 ),
             ])])
             .then_replying("There are three files."),

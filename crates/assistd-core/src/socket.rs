@@ -681,19 +681,16 @@ fn route_mid_stream_line(line: &str, router: &ConfirmRouter) {
                 warn!(review_id = %review_id, reason = %e, "unmatched PlanVerdict");
             }
         }
-        RequestBody::AnswerQuestion {
-            question_id,
-            answer,
-        } => {
-            if let Err(e) = router.route_answer(&question_id, answer) {
-                warn!(question_id = %question_id, reason = %e, "unmatched AnswerQuestion");
+        RequestBody::AnswerQuestions { raise_id, answers } => {
+            if let Err(e) = router.route_answers(&raise_id, answers) {
+                warn!(raise_id = %raise_id, reason = %e, "unmatched AnswerQuestions");
             }
         }
         _ => {
             warn!(
                 kind,
                 "unexpected mid-stream request; only ConfirmResponse, SetPermissionMode, \
-                 PlanVerdict and AnswerQuestion are honored after the initial request"
+                 PlanVerdict and AnswerQuestions are honored after the initial request"
             );
         }
     }

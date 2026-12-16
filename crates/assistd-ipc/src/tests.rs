@@ -115,13 +115,16 @@ fn voice_and_presence_request_cases() -> Vec<(Request, &'static str)> {
             r#"{"id":"r","type":"plan_verdict","review_id":"v","verdict":{"verdict":"keep_planning","feedback":"skip the tests"}}"#,
         ),
         (
-            request(RequestBody::AnswerQuestion {
-                question_id: "q".into(),
-                answer: QuestionAnswer::Answered {
-                    text: "main".into(),
-                },
+            request(RequestBody::AnswerQuestions {
+                raise_id: "q".into(),
+                answers: vec![
+                    QuestionAnswer::Answered {
+                        text: "main".into(),
+                    },
+                    QuestionAnswer::Skipped,
+                ],
             }),
-            r#"{"id":"r","type":"answer_question","question_id":"q","answer":{"kind":"answered","text":"main"}}"#,
+            r#"{"id":"r","type":"answer_questions","raise_id":"q","answers":[{"kind":"answered","text":"main"},{"kind":"skipped"}]}"#,
         ),
         (
             request(RequestBody::SetPresence {
@@ -597,11 +600,11 @@ fn confirmation_and_status_event_cases() -> Vec<(Event, &'static str)> {
             r#"{"id":"r","type":"confirm_request","confirm_id":"c-abc","tool":"web","script":"web fetch https://example.com","matched_pattern":"fetches from example.com","always_allow":["example.com"],"source":{"agent":"relay","task":"summarise the page","run":9}}"#,
         ),
         (
-            event(EventBody::Question {
-                question_id: "q".into(),
-                question: branch_question(),
+            event(EventBody::Questions {
+                raise_id: "q".into(),
+                questions: vec![branch_question()],
             }),
-            r#"{"id":"r","type":"question","question_id":"q","question":{"text":"Which branch?","options":["main","develop"]}}"#,
+            r#"{"id":"r","type":"questions","raise_id":"q","questions":[{"text":"Which branch?","options":["main","develop"]}]}"#,
         ),
         (
             event(EventBody::Capabilities {
@@ -999,10 +1002,10 @@ fn task_confirm_request_cases() -> Vec<(Request, &'static str)> {
         (
             request(RequestBody::Task(TaskRequest::Answer {
                 run: TaskRunId(9),
-                question_id: "q".into(),
-                answer: QuestionAnswer::Dismissed,
+                raise_id: "q".into(),
+                answers: vec![QuestionAnswer::Skipped],
             })),
-            r#"{"id":"r","type":"task","action":"answer","run":9,"question_id":"q","answer":{"kind":"dismissed"}}"#,
+            r#"{"id":"r","type":"task","action":"answer","run":9,"raise_id":"q","answers":[{"kind":"skipped"}]}"#,
         ),
         (
             request(RequestBody::Task(TaskRequest::Runs { task: TaskId(4) })),
@@ -1350,9 +1353,9 @@ fn task_queue_event_cases() -> Vec<(Event, &'static str)> {
                             task_name: "release".to_string().try_into().unwrap(),
                             state: TaskRunState::NeedsInput,
                             started_at: None,
-                            prompt: Some(PausedPrompt::Question {
-                                question_id: "q".into(),
-                                question: branch_question(),
+                            prompt: Some(PausedPrompt::Questions {
+                                raise_id: "q".into(),
+                                questions: vec![branch_question()],
                             }),
                         },
                         QueueItem::UserTurn {
@@ -1377,7 +1380,7 @@ fn task_queue_event_cases() -> Vec<(Event, &'static str)> {
                     }),
                 },
             }),
-            r#"{"id":"r","type":"task_queue","snapshot":{"items":[{"kind":"run","run":9,"task":4,"task_name":"digest","state":{"state":"suspended","reason":"gpu_busy"}},{"kind":"run","run":8,"task":5,"task_name":"fetch","state":{"state":"needs_input"},"prompt":{"kind":"confirmation","confirm_id":"c","tool":"web","script":"web fetch https://example.org/","matched_pattern":"fetches from example.org","host":"example.org","source":{"agent":"task","task":5,"run":8}},"started_at":"2026-11-05T14:00:00Z"},{"kind":"run","run":7,"task":6,"task_name":"release","state":{"state":"needs_input"},"prompt":{"kind":"question","question_id":"q","question":{"text":"Which branch?","options":["main","develop"]}}},{"kind":"user_turn","id":"q","preview":"hi"}],"lanes":[{"holder":"main"},{"holder":"task","run":8},{"holder":"idle"}],"paused":false,"held":{"resumes_at":"2026-11-05T09:30:00Z"}}}"#,
+            r#"{"id":"r","type":"task_queue","snapshot":{"items":[{"kind":"run","run":9,"task":4,"task_name":"digest","state":{"state":"suspended","reason":"gpu_busy"}},{"kind":"run","run":8,"task":5,"task_name":"fetch","state":{"state":"needs_input"},"prompt":{"kind":"confirmation","confirm_id":"c","tool":"web","script":"web fetch https://example.org/","matched_pattern":"fetches from example.org","host":"example.org","source":{"agent":"task","task":5,"run":8}},"started_at":"2026-11-05T14:00:00Z"},{"kind":"run","run":7,"task":6,"task_name":"release","state":{"state":"needs_input"},"prompt":{"kind":"questions","raise_id":"q","questions":[{"text":"Which branch?","options":["main","develop"]}]}},{"kind":"user_turn","id":"q","preview":"hi"}],"lanes":[{"holder":"main"},{"holder":"task","run":8},{"holder":"idle"}],"paused":false,"held":{"resumes_at":"2026-11-05T09:30:00Z"}}}"#,
         ),
         (
             event(EventBody::TaskReply {

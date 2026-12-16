@@ -1,6 +1,7 @@
 //! Wire types for saved tasks: a prompt run unattended when one of its
 //! triggers fires, and the state of each of its runs.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -446,9 +447,9 @@ pub enum PausedPrompt {
     /// Answered with [`crate::TaskRequest::Confirm`].
     Confirmation(PausedConfirmation),
     /// Answered with [`crate::TaskRequest::Answer`].
-    Question {
-        question_id: String,
-        question: Question,
+    Questions {
+        raise_id: String,
+        questions: Vec<Question>,
     },
 }
 
@@ -457,15 +458,20 @@ impl PausedPrompt {
     pub fn id(&self) -> &str {
         match self {
             Self::Confirmation(confirmation) => &confirmation.confirm_id,
-            Self::Question { question_id, .. } => question_id,
+            Self::Questions { raise_id, .. } => raise_id,
         }
     }
 
-    /// Why confirmation is needed, or the question asked, for display.
-    pub fn reason(&self) -> &str {
+    /// Why confirmation is needed, or the first question asked and how many follow it, for
+    /// display.
+    pub fn reason(&self) -> Cow<'_, str> {
         match self {
-            Self::Confirmation(confirmation) => &confirmation.matched_pattern,
-            Self::Question { question, .. } => &question.text,
+            Self::Confirmation(confirmation) => confirmation.matched_pattern.as_str().into(),
+            Self::Questions { questions, .. } => match questions.as_slice() {
+                [] => "".into(),
+                [only] => only.text.as_str().into(),
+                [first, rest @ ..] => format!("{} (+{} more)", first.text, rest.len()).into(),
+            },
         }
     }
 }
@@ -627,12 +633,12 @@ pub enum TaskRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
-    /// Answer the question `question_id` paused task run `run` waits on. Errors when the run
-    /// is not waiting on it. Emits `Done`.
+    /// Answer the questions `raise_id` paused task run `run` waits on, with one answer per
+    /// question in their order. Errors when the run is not waiting on them. Emits `Done`.
     Answer {
         run: TaskRunId,
-        question_id: String,
-        answer: QuestionAnswer,
+        raise_id: String,
+        answers: Vec<QuestionAnswer>,
     },
     /// Explore task prompt `prompt` on a backend of its own and rewrite it as a brief for
     /// an unattended run under `mode` and `allowed_hosts`, or with `feedback` revise the last

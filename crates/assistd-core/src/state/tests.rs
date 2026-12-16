@@ -1553,7 +1553,7 @@ pub(crate) fn paused_prompt(snapshot: TaskQueueSnapshot) -> Option<PausedPrompt>
 pub(crate) fn paused_confirmation(snapshot: TaskQueueSnapshot) -> Option<PausedConfirmation> {
     match paused_prompt(snapshot)? {
         PausedPrompt::Confirmation(confirmation) => Some(confirmation),
-        PausedPrompt::Question { .. } => None,
+        PausedPrompt::Questions { .. } => None,
     }
 }
 

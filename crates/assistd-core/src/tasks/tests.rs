@@ -413,14 +413,14 @@ async fn a_run_fetches_unasked_only_from_its_allowed_hosts_and_pauses_on_others(
 }
 
 #[tokio::test]
-async fn a_question_pauses_its_run_off_the_lane_until_answered_and_the_answer_reaches_the_model() {
+async fn questions_pause_their_run_off_the_lane_until_answered_and_the_answers_reach_the_model() {
     let raise = Step::tool_calls(vec![ToolCall {
         id: "c".into(),
         name: "raise".into(),
-        arguments: serde_json::json!({
-            "question": "Which inbox?",
-            "options": ["work", "home"],
-        }),
+        arguments: serde_json::json!({"questions": [
+            {"question": "Which inbox?", "options": ["work", "home"]},
+            {"question": "Since when?", "options": ["today", "Monday"]},
+        ]}),
     }]);
     let task_backend = scripted([raise], "done.");
     let mut tools = ToolRegistry::new();
@@ -431,14 +431,14 @@ async fn a_question_pauses_its_run_off_the_lane_until_answered_and_the_answer_re
 
     let run = queue_task_run(&state, task).await;
     let prompt = await_task_queue(&state, paused_prompt).await;
-    let PausedPrompt::Question {
-        question_id,
-        question,
+    let PausedPrompt::Questions {
+        raise_id,
+        questions,
     } = prompt
     else {
-        panic!("expected a question, got {prompt:?}");
+        panic!("expected questions, got {prompt:?}");
     };
-    assert_eq!(question.options, ["work", "home"]);
+    assert_eq!(questions[0].options, ["work", "home"]);
     assert_eq!(queued_runs(&state), [(run, TaskRunState::NeedsInput)]);
     assert_eq!(
         state.tasks.deps.admission.queue_snapshot().lanes,
@@ -451,7 +451,7 @@ async fn a_question_pauses_its_run_off_the_lane_until_answered_and_the_answer_re
         &state,
         answer_with(TaskRequest::Confirm {
             run,
-            confirm_id: question_id.clone(),
+            confirm_id: raise_id.clone(),
             allow: true,
             always: false,
             message: None,
@@ -463,20 +463,25 @@ async fn a_question_pauses_its_run_off_the_lane_until_answered_and_the_answer_re
         &state,
         answer_with(TaskRequest::Answer {
             run,
-            question_id: question_id.clone(),
-            answer: QuestionAnswer::Answered {
-                text: "both".into(),
-            },
+            raise_id: raise_id.clone(),
+            answers: vec![
+                QuestionAnswer::Answered {
+                    text: "both".into(),
+                },
+                QuestionAnswer::Skipped,
+            ],
         }),
     )
     .await;
     res.unwrap();
     assert_eq!(events, [done("a")]);
-    runs_end_unasked(&state, Some(&question_id)).await;
+    runs_end_unasked(&state, Some(&raise_id)).await;
     settle_task_runs(&state).await;
 
     let results = task_backend.seen().tool_results;
-    assert_eq!(results[0][0].content, "The user answered: both");
+    let told = &results[0][0].content;
+    assert!(told.contains("Which inbox? both"), "{told}");
+    assert!(told.contains("Since when? (not answered)"), "{told}");
     assert_eq!(listed_run_states(&conv).await, [TaskRunState::Succeeded]);
 }
 

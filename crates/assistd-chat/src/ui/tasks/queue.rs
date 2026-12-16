@@ -100,7 +100,7 @@ fn item_rows(item: &QueueItem, selected: bool, theme: &Theme) -> [Line<'static>;
             let detail = match prompt {
                 Some(prompt) => format!(
                     "needs input: {} · Enter to answer",
-                    escape_controls_single_line(prompt.reason())
+                    escape_controls_single_line(&prompt.reason())
                 ),
                 None => queued_state(state),
             };

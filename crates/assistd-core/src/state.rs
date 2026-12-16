@@ -94,7 +94,7 @@ pub enum DispatchError {
     #[error("PlanVerdict answers a plan review on its Query connection")]
     PlanVerdictOffQuery,
 
-    #[error("AnswerQuestion answers a question on its Query connection")]
+    #[error("AnswerQuestions answers questions on their Query connection")]
     AnswerOffQuery,
 
     #[error("/fork: name must not be empty")]
@@ -541,7 +541,7 @@ impl AppState {
             }
             RequestBody::SetPermissionMode { .. } => Err(DispatchError::PermissionModeOffQuery),
             RequestBody::PlanVerdict { .. } => Err(DispatchError::PlanVerdictOffQuery),
-            RequestBody::AnswerQuestion { .. } => Err(DispatchError::AnswerOffQuery),
+            RequestBody::AnswerQuestions { .. } => Err(DispatchError::AnswerOffQuery),
         }
     }
 }

@@ -52,9 +52,9 @@ impl TaskService {
             }
             TaskRequest::Answer {
                 run,
-                question_id,
-                answer,
-            } => self.handle_task_answer(run, &question_id, answer),
+                raise_id,
+                answers,
+            } => self.handle_task_answer(run, &raise_id, answers),
             TaskRequest::Runs { task } => self.handle_task_runs(id, task, tx).await,
             TaskRequest::Refine {
                 prompt,

@@ -40,8 +40,8 @@ const EVENT_BUFFER: usize = 32;
 const TASK_PREAMBLE: &str = "You are running a saved task on your own. No user is present, so \
      ask nothing in a reply: nobody will answer it. A command needing confirmation, or a \
      question asked with raise, pauses the run until the user answers, perhaps hours later. \
-     Raise one only when the work cannot go on without the answer; otherwise make the choice \
-     yourself and say so in your final reply. Do the work with your tools, then make your \
+     Raise one only when the work cannot go on without the answer, and ask all you need to \
+     know in that one call; otherwise make the choice yourself and say so in your final reply. Do the work with your tools, then make your \
      final reply the task's result, complete in itself.";
 
 /// Why a run the daemon stopped mid-turn failed.

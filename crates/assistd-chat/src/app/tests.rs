@@ -634,26 +634,22 @@ async fn a_plan_is_sent_back_with_typed_feedback_or_accepted_into_its_mode() {
     assert!(app.plan_review.is_none());
 }
 
-/// The answer the open question sent on the reply's connection.
-async fn sent_answer(writer_rx: &mut mpsc::Receiver<Request>) -> QuestionAnswer {
+/// The answers the open questions sent on the reply's connection.
+async fn sent_answers(writer_rx: &mut mpsc::Receiver<Request>) -> Vec<QuestionAnswer> {
     match tokio::time::timeout(Duration::from_secs(5), writer_rx.recv()).await {
         Ok(Some(Request {
-            body:
-                RequestBody::AnswerQuestion {
-                    question_id,
-                    answer,
-                },
+            body: RequestBody::AnswerQuestions { raise_id, answers },
             ..
         })) => {
-            assert_eq!(question_id, "q");
-            answer
+            assert_eq!(raise_id, "q");
+            answers
         }
-        other => panic!("expected AnswerQuestion, got {other:?}"),
+        other => panic!("expected AnswerQuestions, got {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn a_question_is_answered_by_an_option_or_typed_words_and_never_by_an_empty_line() {
+async fn answers_are_sent_from_the_submit_page_as_last_changed_and_esc_skips_the_rest() {
     let (mut app, _rx) = test_app();
     let (writer_tx, mut writer_rx) = mpsc::channel(4);
     app.active_reply = Some(ActiveReply {
@@ -661,14 +657,18 @@ async fn a_question_is_answered_by_an_option_or_typed_words_and_never_by_an_empt
         writer: Some(writer_tx),
     });
     let ask = |app: &mut App| {
+        let question = |text: &str, options: [&str; 2]| Question {
+            text: text.into(),
+            options: options.map(String::from).into(),
+        };
         app.on_chat_event(reply(Event::new(
             "r",
-            EventBody::Question {
-                question_id: "q".into(),
-                question: Question {
-                    text: "Which branch?".into(),
-                    options: vec!["main".into(), "develop".into()],
-                },
+            EventBody::Questions {
+                raise_id: "q".into(),
+                questions: vec![
+                    question("Which branch?", ["main", "develop"]),
+                    question("Which tag?", ["v1", "v2"]),
+                ],
             },
         )));
         app.type_ahead = TypeAheadGuard::default();
@@ -677,23 +677,40 @@ async fn a_question_is_answered_by_an_option_or_typed_words_and_never_by_an_empt
 
     ask(&mut app);
     app.on_key(typed('2'));
-    assert_eq!(sent_answer(&mut writer_rx).await, answered("develop"));
-    assert!(app.question.is_none());
-
-    ask(&mut app);
     app.on_key(typed('3'));
     app.on_key(key(KeyCode::Enter));
-    assert!(app.question.is_some(), "nothing was typed to answer with");
-    assert!(writer_rx.try_recv().is_err());
+    let shown = app.question.as_ref().and_then(|q| q.shown_question());
+    assert_eq!(
+        shown.map(|(number, _)| number),
+        Some(2),
+        "nothing was typed to answer with"
+    );
     for c in "v2 beta".chars() {
         app.on_key(typed(c));
     }
     app.on_key(key(KeyCode::Enter));
-    assert_eq!(sent_answer(&mut writer_rx).await, answered("v2 beta"));
+    assert!(
+        writer_rx.try_recv().is_err(),
+        "sent before it was submitted"
+    );
+    app.on_key(key(KeyCode::Left));
+    app.on_key(key(KeyCode::Left));
+    app.on_key(typed('1'));
+    app.on_key(key(KeyCode::Right));
+    app.on_key(key(KeyCode::Enter));
+    assert_eq!(
+        sent_answers(&mut writer_rx).await,
+        [answered("main"), answered("v2 beta")]
+    );
+    assert!(app.question.is_none());
 
     ask(&mut app);
+    app.on_key(typed('2'));
     app.on_key(key(KeyCode::Esc));
-    assert_eq!(sent_answer(&mut writer_rx).await, QuestionAnswer::Dismissed);
+    assert_eq!(
+        sent_answers(&mut writer_rx).await,
+        [answered("develop"), QuestionAnswer::Skipped]
+    );
 }
 
 #[tokio::test]

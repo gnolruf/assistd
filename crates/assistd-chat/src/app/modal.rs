@@ -64,10 +64,10 @@ impl App {
             PausedPrompt::Confirmation(confirmation) => {
                 self.open_task_run_confirmation(run, confirmation);
             }
-            PausedPrompt::Question {
-                question_id,
-                question,
-            } => self.open_task_run_question(run, question_id, question),
+            PausedPrompt::Questions {
+                raise_id,
+                questions,
+            } => self.open_task_run_questions(run, raise_id, questions),
         }
     }
 
