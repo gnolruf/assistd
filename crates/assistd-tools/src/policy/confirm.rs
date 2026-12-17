@@ -374,7 +374,7 @@ impl VoiceAsks {
             };
             answers.push(QuestionAnswer::Answered { text });
         }
-        Some(answers).filter(|answers| !answers.is_empty())
+        Some(answers)
     }
 }
 

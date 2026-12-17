@@ -67,7 +67,7 @@ impl App {
             PausedPrompt::Questions {
                 raise_id,
                 questions,
-            } => self.open_task_run_questions(run, raise_id, questions),
+            } => self.open_questions(raise_id, questions, AnswerTo::TaskRun(run)),
         }
     }
 

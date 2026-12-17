@@ -253,7 +253,7 @@ impl App {
             EventBody::Questions {
                 raise_id,
                 questions,
-            } => self.open_questions(raise_id, questions),
+            } => self.open_questions(raise_id, questions, AnswerTo::Reply),
             EventBody::PlanModeEntered => self.mode = ChatMode::Plan,
             EventBody::Transcription { text } if text.trim().is_empty() => {
                 self.set_notice("no speech detected");

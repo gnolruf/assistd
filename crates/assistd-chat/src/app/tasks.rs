@@ -77,7 +77,7 @@ impl App {
             .take_if(|prompt| stale(prompt.answer_to, &prompt.confirm_id));
         let closed_question = self
             .question
-            .take_if(|prompt| stale(prompt.answer_to, prompt.raise_id()));
+            .take_if(|prompt| stale(prompt.answer_to, &prompt.raise_id));
         if closed_confirmation.is_some() || closed_question.is_some() {
             self.set_notice("the task run no longer waits on that prompt");
         }

@@ -22,10 +22,8 @@ impl SubscribeFilter {
 }
 
 /// Client-to-daemon request, one JSON line: `id` beside the fields of `body`. A client sends one
-/// request and closes its write half unless answering
-/// [`EventBody::ConfirmRequest`](crate::EventBody::ConfirmRequest),
-/// [`EventBody::PlanReview`](crate::EventBody::PlanReview) or
-/// [`EventBody::Questions`](crate::EventBody::Questions).
+/// request and closes its write half, unless it stays to answer that request's confirmation
+/// prompts, plan reviews and questions.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Request {
     /// Correlation id, echoed on every [`Event`](crate::Event) sent in response.

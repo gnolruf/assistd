@@ -217,10 +217,7 @@ impl PromptParking for RecordingParking {
         self.answer.into()
     }
 
-    async fn park_questions(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
-        self.parked
-            .lock()
-            .extend(questions.into_iter().map(|question| question.text));
+    async fn park_questions(&self, _questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
         None
     }
 }

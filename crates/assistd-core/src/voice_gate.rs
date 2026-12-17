@@ -46,9 +46,8 @@ enum Reply {
 }
 
 /// Speaks each prompt of a headless turn as one short question and has the chat model read
-/// the next thing the user says as a yes, a no or words for the agent. Silence, muted or
-/// unavailable speech and a failed reading all refuse. What the user says to a question of
-/// the agent's own goes back unread.
+/// the spoken reply as a yes, a no or words for the agent; a reply to a question of the agent's
+/// own goes back unread. Silence, muted or unavailable speech and a failed reading all refuse.
 #[derive(Debug)]
 pub(crate) struct VoiceConfirmationGate {
     voice: Arc<VoiceManager>,
@@ -254,7 +253,6 @@ fn spoken_options(question: &Question) -> String {
     speakable(&format!("{} Or say something else.", sentences.join(" ")))
 }
 
-/// `text` ending as a sentence does.
 fn as_sentence(text: &str) -> String {
     let text = text.trim();
     if text.ends_with(['.', '!', '?']) {

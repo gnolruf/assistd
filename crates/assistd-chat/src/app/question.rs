@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use assistd_ipc::{Question, QuestionAnswer, Request, RequestBody, TaskRunId};
+use assistd_ipc::{Question, QuestionAnswer, Request, RequestBody};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use uuid::Uuid;
 
@@ -65,7 +65,7 @@ impl QuestionPage {
 
 /// Questions the active reply or a paused task run waits on the user to answer.
 pub(crate) struct QuestionPrompt {
-    raise_id: String,
+    pub(super) raise_id: String,
     pub answer_to: AnswerTo,
     pages: Vec<QuestionPage>,
     /// The page on screen; the one past the questions submits the answers.
@@ -73,17 +73,13 @@ pub(crate) struct QuestionPrompt {
 }
 
 impl QuestionPrompt {
-    pub(crate) fn new(raise_id: String, questions: Vec<Question>, answer_to: AnswerTo) -> Self {
+    fn new(raise_id: String, questions: Vec<Question>, answer_to: AnswerTo) -> Self {
         Self {
             raise_id,
             answer_to,
             pages: questions.into_iter().map(QuestionPage::new).collect(),
             shown: 0,
         }
-    }
-
-    pub(super) fn raise_id(&self) -> &str {
-        &self.raise_id
     }
 
     pub(crate) fn pages(&self) -> &[QuestionPage] {
@@ -146,20 +142,13 @@ fn on_submit_page_key(ev: KeyEvent) -> QuestionKey {
 }
 
 impl App {
-    /// Show the reply's `questions` in place of an open task run's, which stays paused.
-    pub(super) fn open_questions(&mut self, raise_id: String, questions: Vec<Question>) {
-        self.question = Some(QuestionPrompt::new(raise_id, questions, AnswerTo::Reply));
-        self.type_ahead.arm(Instant::now());
-    }
-
-    /// Show the questions paused run `run` waits on.
-    pub(super) fn open_task_run_questions(
+    /// Show `questions`; a reply's replace an open task run's, which stays paused.
+    pub(super) fn open_questions(
         &mut self,
-        run: TaskRunId,
         raise_id: String,
         questions: Vec<Question>,
+        answer_to: AnswerTo,
     ) {
-        let answer_to = AnswerTo::TaskRun(run);
         self.question = Some(QuestionPrompt::new(raise_id, questions, answer_to));
         self.type_ahead.arm(Instant::now());
     }

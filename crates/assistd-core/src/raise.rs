@@ -47,7 +47,6 @@ const UNANSWERED: &str = "Do not raise an unanswered question again this turn. I
 #[derive(Debug)]
 pub(crate) struct RaiseTool;
 
-/// The call's arguments as the model writes them.
 #[derive(Debug, Deserialize)]
 struct RaiseArgs {
     questions: Vec<Draft>,
@@ -154,7 +153,6 @@ fn answers_reply(questions: &[Question], answers: Vec<QuestionAnswer>) -> String
     reply
 }
 
-/// The questions in `args`, from one to [`MAX_QUESTIONS`] of them.
 fn questions_in(args: Value) -> Result<Vec<Question>, ToolError> {
     let args: RaiseArgs = serde_json::from_value(args).map_err(|error| {
         ToolError::InvalidArgs(format!("the questions could not be read: {error}"))
@@ -167,8 +165,6 @@ fn questions_in(args: Value) -> Result<Vec<Question>, ToolError> {
     args.questions.iter().map(question_from).collect()
 }
 
-/// The question `draft` asks, trimmed. Errors unless it has text and from [`MIN_OPTIONS`] to
-/// [`MAX_OPTIONS`] options that do too, all short enough to show.
 fn question_from(draft: &Draft) -> Result<Question, ToolError> {
     if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&draft.options.len()) {
         return Err(ToolError::InvalidArgs(format!(
