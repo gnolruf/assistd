@@ -26,6 +26,7 @@ use assistd_tools::{
 };
 
 use crate::agent::{Agent, AgentDefinition, AgentEnd, AgentHost};
+use crate::raise::RaiseTool;
 
 mod draft;
 mod recommend;
@@ -53,8 +54,8 @@ const FINDINGS_ENDING: &str = "Once you know enough, reply with only a short lis
      fixed format.";
 
 /// Ends the note of a user turn while it plans.
-const USER_TURN_PLAN_ENDING: &str = "If something about the work is unclear, ask the user and \
-     stop. Once you know enough, call exit_plan_mode with the whole plan; do not write it as \
+const USER_TURN_PLAN_ENDING: &str = "If something about the work is unclear, ask the user with \
+     raise. Once you know enough, call exit_plan_mode with the whole plan; do not write it as \
      a reply. The user accepts it there, and you then carry it out, or tells you what to \
      change.";
 
@@ -177,12 +178,13 @@ impl Planner {
 
     /// The main agent, defined by `main`, for the user turn `turn`. It acts with its own
     /// tools and one that asks the user to plan first; while the turn plans, it is offered
-    /// the planning tools and one that hands the plan to the user, with the plan-mode note
-    /// at the history's tail.
+    /// the planning tools, `raise`, and one that hands the plan to the user, with the
+    /// plan-mode note at the history's tail.
     pub fn user_turn_agent(&self, turn: &TurnContext, main: AgentDefinition) -> Agent {
         let mut acting = ToolRegistry::clone(&main.tools);
         acting.register(EnterPlanModeTool);
         let mut planning = ToolRegistry::clone(&self.tools.registry);
+        planning.register(RaiseTool);
         planning.register(ExitPlanModeTool);
         let definition = AgentDefinition {
             tools: Arc::new(acting),
@@ -194,11 +196,12 @@ impl Planner {
 
     /// The main agent, defined by `main`, for the headless turn `turn`. It acts with its
     /// own tools and one that starts it planning unasked; while it plans, it is offered
-    /// the planning tools and one that puts the plan to the user out loud.
+    /// the planning tools, `raise`, and one that puts the plan to the user out loud.
     pub fn headless_turn_agent(&self, turn: &TurnContext, main: AgentDefinition) -> Agent {
         let mut acting = ToolRegistry::clone(&main.tools);
         acting.register(EnterSpokenPlanTool);
         let mut planning = ToolRegistry::clone(&self.tools.registry);
+        planning.register(RaiseTool);
         planning.register(ProposeSpokenPlanTool {
             checks: self.tools.checks.clone(),
             catalog: Arc::clone(&self.catalog),

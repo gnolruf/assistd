@@ -18,8 +18,8 @@ use assistd_memory::{
 use assistd_tools::{ConfirmRouter, HostReads, TurnContext, YieldableLane};
 
 use super::announce::TaskReply;
-use super::confirms::TaskRunParking;
 use super::event_triggers::Occurrence;
+use super::prompts::TaskRunParking;
 use super::run_lane::{LaneHold, RunLane};
 use super::runner::RegisteredRun;
 use super::{FailedStep, TaskError, TaskService};
@@ -37,10 +37,12 @@ use crate::turn_driver::TurnDriver;
 const EVENT_BUFFER: usize = 32;
 
 /// Follows the main system prompt in every task run's history.
-const TASK_PREAMBLE: &str = "You are running a saved task on your own. No user is present: \
-     nobody will answer a question, so ask none. A command needing confirmation waits until \
-     the user answers it later. Do the work with your tools, then make your final reply the \
-     task's result, complete in itself.";
+const TASK_PREAMBLE: &str = "You are running a saved task on your own. No user is present, so \
+     ask nothing in a reply: nobody will answer it. A command needing confirmation, or a \
+     question asked with raise, pauses the run until the user answers, perhaps hours later. \
+     Raise one only when the work cannot go on without the answer, and ask all you need to \
+     know in that one call; otherwise make the choice yourself and say so in your final reply. Do the work with your tools, then make your \
+     final reply the task's result, complete in itself.";
 
 /// Why a run the daemon stopped mid-turn failed.
 pub(super) const DAEMON_STOPPED: &str = "the daemon stopped before the run finished";

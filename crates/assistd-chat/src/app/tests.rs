@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use assistd_ipc::{ConfirmSource, EventBody, Handoff, Hello, PlanVerdict, RequestBody};
+use assistd_ipc::{
+    ConfirmSource, EventBody, Handoff, Hello, PlanVerdict, Question, QuestionAnswer, RequestBody,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
@@ -630,6 +632,85 @@ async fn a_plan_is_sent_back_with_typed_feedback_or_accepted_into_its_mode() {
     );
     assert_eq!(app.mode, ChatMode::Act(PermissionMode::AcceptEdits));
     assert!(app.plan_review.is_none());
+}
+
+/// The answers the open questions sent on the reply's connection.
+async fn sent_answers(writer_rx: &mut mpsc::Receiver<Request>) -> Vec<QuestionAnswer> {
+    match tokio::time::timeout(Duration::from_secs(5), writer_rx.recv()).await {
+        Ok(Some(Request {
+            body: RequestBody::AnswerQuestions { raise_id, answers },
+            ..
+        })) => {
+            assert_eq!(raise_id, "q");
+            answers
+        }
+        other => panic!("expected AnswerQuestions, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn answers_are_sent_from_the_submit_page_as_last_changed_and_esc_skips_the_rest() {
+    let (mut app, _rx) = test_app();
+    let (writer_tx, mut writer_rx) = mpsc::channel(4);
+    app.active_reply = Some(ActiveReply {
+        id: "r".into(),
+        writer: Some(writer_tx),
+    });
+    let ask = |app: &mut App| {
+        let question = |text: &str, options: [&str; 2]| Question {
+            text: text.into(),
+            options: options.map(String::from).into(),
+        };
+        app.on_chat_event(reply(Event::new(
+            "r",
+            EventBody::Questions {
+                raise_id: "q".into(),
+                questions: vec![
+                    question("Which branch?", ["main", "develop"]),
+                    question("Which tag?", ["v1", "v2"]),
+                ],
+            },
+        )));
+        app.type_ahead = TypeAheadGuard::default();
+    };
+    let answered = |text: &str| QuestionAnswer::Answered { text: text.into() };
+
+    ask(&mut app);
+    app.on_key(typed('2'));
+    app.on_key(typed('3'));
+    app.on_key(key(KeyCode::Enter));
+    let shown = app.question.as_ref().and_then(|q| q.shown_question());
+    assert_eq!(
+        shown.map(|(number, _)| number),
+        Some(2),
+        "nothing was typed to answer with"
+    );
+    for c in "v2 beta".chars() {
+        app.on_key(typed(c));
+    }
+    app.on_key(key(KeyCode::Enter));
+    assert!(
+        writer_rx.try_recv().is_err(),
+        "sent before it was submitted"
+    );
+    app.on_key(key(KeyCode::Left));
+    app.on_key(key(KeyCode::Left));
+    app.on_key(typed('1'));
+    app.on_key(key(KeyCode::Right));
+    app.on_key(key(KeyCode::Enter));
+    assert_eq!(
+        sent_answers(&mut writer_rx).await,
+        [answered("main"), answered("v2 beta")]
+    );
+    assert!(app.question.is_none());
+
+    ask(&mut app);
+    app.on_key(typed('2'));
+    app.on_key(key(KeyCode::Esc));
+    assert_eq!(
+        sent_answers(&mut writer_rx).await,
+        [answered("develop"), QuestionAnswer::Skipped]
+    );
 }
 
 #[tokio::test]

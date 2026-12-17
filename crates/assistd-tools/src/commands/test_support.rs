@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use assistd_embed::{EmbedError, Embedder};
-use assistd_ipc::{Event, PermissionMode};
+use assistd_ipc::{Event, PermissionMode, Question, QuestionAnswer};
 use assistd_wm::{NoWindowManager, WindowManager};
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -215,6 +215,10 @@ impl PromptParking for RecordingParking {
     async fn park(&self, req: ConfirmationRequest) -> Answer {
         self.parked.lock().push(req.script);
         self.answer.into()
+    }
+
+    async fn park_questions(&self, _questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
+        None
     }
 }
 

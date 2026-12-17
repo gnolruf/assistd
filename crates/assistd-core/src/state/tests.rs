@@ -14,10 +14,10 @@ use assistd_config::Config;
 use assistd_embed::{EmbedError, EmbedderHandle};
 use assistd_ipc::{
     Component, ComponentReadiness, EventBody, ImageAttachment, ImageMime, ListenPhase,
-    McpServerState, McpTransportKind, PausedPrompt, PermissionMode, PlanMode, PlanVerdict,
-    PresenceState, PresenceTarget, QueueItem, RequestBody, SearchKind, StartupComponent,
-    StatusKind, StatusSeverity, SubscribeFilter, TaskId, TaskQueueSnapshot, TaskRequest, TaskRunId,
-    TaskRunState, TaskSpec, VoiceCaptureState,
+    McpServerState, McpTransportKind, PausedConfirmation, PausedPrompt, PermissionMode, PlanMode,
+    PlanVerdict, PresenceState, PresenceTarget, QueueItem, RequestBody, SearchKind,
+    StartupComponent, StatusKind, StatusSeverity, SubscribeFilter, TaskId, TaskQueueSnapshot,
+    TaskRequest, TaskRunId, TaskRunState, TaskSpec, VoiceCaptureState,
 };
 use assistd_llm::{
     EchoBackend, Gate, JournaledStep, LlmBackend, LlmError, ScriptedBackend, Step, StepJournal,
@@ -1549,15 +1549,23 @@ pub(crate) fn paused_prompt(snapshot: TaskQueueSnapshot) -> Option<PausedPrompt>
     })
 }
 
+/// The command a paused run in `snapshot` waits on the user to allow.
+pub(crate) fn paused_confirmation(snapshot: TaskQueueSnapshot) -> Option<PausedConfirmation> {
+    match paused_prompt(snapshot)? {
+        PausedPrompt::Confirmation(confirmation) => Some(confirmation),
+        PausedPrompt::Questions { .. } => None,
+    }
+}
+
 /// Wait for every run to leave the queue, panicking if one pauses on a prompt other
 /// than `answered`.
 pub(crate) async fn runs_end_unasked(state: &AppState, answered: Option<&str>) {
     await_task_queue(state, |snapshot| {
         let ended = snapshot.items.is_empty();
         if let Some(prompt) = paused_prompt(snapshot)
-            && Some(prompt.confirm_id.as_str()) != answered
+            && Some(prompt.id()) != answered
         {
-            panic!("asked the user: {}", prompt.script);
+            panic!("asked the user: {}", prompt.reason());
         }
         ended.then_some(())
     })

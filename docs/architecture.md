@@ -873,7 +873,7 @@ and moves with the caller when a task run regains a lane, and its request
 has the caller's prompt as its prefix: the server continues from the cached
 state without a `preserve_across`. The chat template renders the tool list
 at the head of the prompt, so a fork is sent the caller's list unchanged;
-`ToolRegistry::withholding` swaps `relay` and the plan-mode tools for
+`ToolRegistry::withholding` swaps `relay`, `raise` and the plan-mode tools for
 stand-ins with the same schema that refuse the call. It runs in the caller's
 own `TurnContext`: the same router and gate answer its prompts, its reads are
 recorded in the caller's `HostReads`, and in a task run each of its model
@@ -883,8 +883,8 @@ no files, and the call always counts as a host read. Its run is announced and
 stored like a one-step plan whose agent is `fork`.
 
 A tool whose `bounded_by_tool_deadline` is `false` is exempt from
-`timeouts.tool_call_secs`; `relay` is the only one, since its run is bounded by
-the sub-agent's step budget, each of its tool calls by that same deadline, and
+`timeouts.tool_call_secs`. `raise` and the plan-mode tools are, since they wait
+on the user, and so is `relay`, whose run is bounded by the sub-agent's step budget, each of its tool calls by that same deadline, and
 each step by the first-token and stream-inactivity timeouts and the
 response-token limit, as a main turn's steps are. The quarantine wrapper is
 looked up beside the `assistd` executable; without it, relays fail.
@@ -997,8 +997,10 @@ logged on `assistd::policy`, and never reaches the allowlist or the
 parked instead, whatever its host. Anything else is parked: the run turns `NeedsInput`,
 gives up its lane and request guard (on lane 0 its slot state stays in the
 stash), and the queue snapshot carries the prompt as the run's `PausedPrompt`,
-so a client that subscribes later can still answer it. The tool deadline stops while a prompt is
-parked. `TaskRequest::Confirm` answers it for that prompt alone, except that
+so a client that subscribes later can still answer it. Questions the run
+[raises](#questions-for-the-user-raise) are parked the same way, as one
+`PausedPrompt::Questions`, and answered together with `TaskRequest::Answer`. The tool deadline stops while a prompt is
+parked. `TaskRequest::Confirm` answers a confirmation for that prompt alone, except that
 `always` on a host fetch adds the host to the task's `allowed_hosts`, for the
 rest of the run and later ones; the run then waits first in the queue for a lane,
 moving its backend to that lane's slot. `TaskRequest::Runs` lists a task's
@@ -1025,6 +1027,32 @@ user's interaction, which holds waiting runs as `Suspended(UserInteraction)`
 until it ends ([activity and permits](#activity-and-permits)). Its hold, and
 when it lifts, rides on the `TaskQueue` snapshot.
 
+### Questions for the user (`raise`)
+
+The main agent asks the user something with the `raise` tool: one to four
+questions, each with two to six options. It is told to put questions that do not
+depend on each other in one call. The client adds a last row to type an answer on, so the
+options are never the only choices. Sub-agents and forks do not have the tool. The call waits in
+`ConfirmRouter::raise`, with no timeout, and its result pairs each question with
+the option's text or the user's own words, or says it was not answered. No permission mode, grant or judge answers it, and it
+approves nothing. The session decides who is asked:
+
+- On a query connection the client is sent `EventBody::Questions` and answers them
+  together with `RequestBody::AnswerQuestions`. The turn keeps the model while it waits, as it
+  does for a plan review.
+- A task run is parked once for the whole call, as it is for a confirmation.
+- On a headless turn the voice gate reads each question and its options aloud in
+  turn and hands the agent the words it hears, with no model reading them first.
+  Silence leaves that question and those after it unanswered, and the turn's
+  later prompts go unasked.
+
+The chat shows one question at a time, then a page with every answer that
+submits them. Left and right turn the pages, so an answer can be changed or a
+question passed over until then. Esc sends the answers given so far. When a
+question is left unanswered, or the call reaches nobody, the result tells the
+agent not to raise it again, and to go on only with work that does not depend
+on it.
+
 ### Plan mode (`assistd-core::Planner`)
 
 A planning turn shows how the agent means to do a piece of work before
@@ -1034,7 +1062,9 @@ agent loop over a given backend with the planning registry, which
 readers, `web`, `docs` with `documents.enabled`, `search` with that or
 `memory.enabled`, and a `bash` whose policy
 holds no "always allow" approvals. No
-`write`, `wm`, `see`, `screenshot`, `relay`, `remember` or MCP tools. The
+`write`, `wm`, `see`, `screenshot`, `relay`, `remember` or MCP tools. A
+user's planning turn can also `raise` a question; a refine, which no client
+sees, cannot. The
 turn runs under
 `ConfirmRouter::for_planning`, which refuses every ask without prompting
 anyone in any mode, so the planning turn runs only what needs no
@@ -1109,7 +1139,8 @@ cancels it. The rewrite replaces the box's text, unapplied, with the
 recommended mode and a brief reason on a line below. `r` on a task queues a
 manual run. The Queue tab draws the broadcast `TaskQueue` and reorders, cancels
 and pauses it through `TaskRequest::Queue`; Enter on a run needing input opens
-its prompt in the chat's confirmation dialog, answered with `TaskConfirm`. The
+its confirmation or questions in the dialog the chat's own use, answered with
+`TaskRequest::Confirm` or `TaskRequest::Answer`. The
 Runs tab lists the selected task's runs, and Enter switches to a run's session
 as `/resume` does. Outside the panel, the status line counts runs needing input
 (Ctrl+T opens the panel) and names the running ones. The tray's tooltip lists
@@ -1128,8 +1159,8 @@ and dispatched through an internal `CommandRegistry` of Rust handlers.
 So `cat /etc/hosts | grep -v '^#'` is one tool call that fans out into
 two commands chained by a byte-level pipe.
 
-Two additional `Tool`s sit alongside `run`: `relay` (hand a task to a
-sub-agent) and `remember` (save a fact). They don't fit the shell mold, so they're regular
+Three additional `Tool`s sit alongside `run`: `relay` (hand a task to a
+sub-agent), `raise` (ask the user a question) and `remember` (save a fact). They don't fit the shell mold, so they're regular
 LLM-facing tools with their own JSON schemas.
 
 Built-in commands: `bash`, `cat`, `docs`, `echo`, `grep`, `head`, `ls`,
@@ -2016,7 +2047,8 @@ A walk through "what files changed this week?" typed into `assistd chat`:
    `RequestBody::Query { text, attachments: [], plan }`, dials
    `$XDG_RUNTIME_DIR/assistd.sock`, writes the JSON line, and reads
    `Event` lines until `Done`, keeping the write side open to answer
-   confirmation prompts with `RequestBody::ConfirmResponse`.
+   confirmation prompts with `RequestBody::ConfirmResponse` and questions with
+   `RequestBody::AnswerQuestions`.
 
 2. **Socket server** ([`crates/assistd-core/src/socket.rs`](../crates/assistd-core/src/socket.rs)).
    Parses the request and hands it to `AppState::dispatch` with the

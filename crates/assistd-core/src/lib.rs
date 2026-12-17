@@ -13,6 +13,7 @@ mod orchestration;
 pub mod planner;
 pub mod presence;
 pub mod presence_policy;
+mod raise;
 pub mod recovery;
 mod relay;
 mod scratch;

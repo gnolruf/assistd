@@ -189,8 +189,8 @@ with tool output but needs what the conversation already holds.
 
 A fork is not sandboxed. Its commands run as the main agent's do and ask you
 as the main agent's do, and what it reads counts as read by the conversation.
-It cannot start sub-agents or move the turn into or out of plan mode, takes
-no `inputs`, and cannot be a step of a plan. For web pages and other content
+It cannot start sub-agents, raise questions with you or move the turn into or
+out of plan mode, takes no `inputs`, and cannot be a step of a plan. For web pages and other content
 you did not write, the model is told to pick a sandboxed sub-agent. No agent
 file may be named `fork`.
 

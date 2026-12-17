@@ -2,14 +2,13 @@
 
 use assistd_ipc::PermissionMode;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, BorderType, Paragraph};
+use ratatui::text::{Line, Span};
 
 use super::super::app::{PlanChoice, PlanReview};
 use super::super::theme::Theme;
-use super::{CONFIRM_BORDER_ROWS, choice_rows, saturating_u16, typed_label};
+use super::{choice_rows, render_prompt_dock, typed_label};
 
 const FEEDBACK_PLACEHOLDER: &str = "No, keep planning (type to say what to change)";
 
@@ -28,19 +27,8 @@ pub(super) fn render_plan_review_dock(
         "PgUp/PgDn scrolls the plan · Esc keeps planning",
         Style::default().add_modifier(Modifier::DIM),
     )));
-    let height = saturating_u16(body.len() + CONFIRM_BORDER_ROWS).min(area.height);
-    let [output_area, dock_area] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(area);
-    let accent = theme.accent_style();
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(accent)
-        .title(Span::styled(
-            " Plan ready ",
-            accent.add_modifier(Modifier::BOLD),
-        ));
-    frame.render_widget(Paragraph::new(Text::from(body)).block(block), dock_area);
-    output_area
+    let title = " Plan ready ".to_string();
+    render_prompt_dock(frame, area, title, theme.accent_style(), body)
 }
 
 /// The review's answers as numbered rows.

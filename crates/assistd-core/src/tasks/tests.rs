@@ -9,8 +9,9 @@ use tokio::sync::{Notify, mpsc, watch};
 
 use assistd_config::Config;
 use assistd_ipc::{
-    Event, EventBody, EventKind, HostName, LaneHolder, PermissionMode, PresenceTarget, Request,
-    RequestBody, SubscribeFilter, SuspendReason, TaskQueueOp, TaskRequest, TaskRunState,
+    Event, EventBody, EventKind, HostName, LaneHolder, PausedPrompt, PermissionMode,
+    PresenceTarget, QuestionAnswer, Request, RequestBody, SubscribeFilter, SuspendReason,
+    TaskQueueOp, TaskRequest, TaskRunState,
 };
 use assistd_llm::{EchoBackend, ScriptedBackend, Step, ToolCall, TurnBackend};
 use assistd_memory::{HistoryScope, SessionId};
@@ -23,10 +24,11 @@ use assistd_voice::VoiceManager;
 
 use crate::presence::SleepCause;
 use crate::presence::tests::{settle_stub_active, stub_presence};
+use crate::raise::RaiseTool;
 use crate::state::tests::{
     HangingTool, MockSpeechRecorder, await_task_queue, dispatch, done, listed_run_states,
-    main_backend, paused_prompt, queue_task_run, queued_runs, runs_end_unasked, scripted,
-    settle_task_runs, task_state, task_state_with,
+    main_backend, paused_confirmation, paused_prompt, queue_task_run, queued_runs,
+    runs_end_unasked, scripted, settle_task_runs, task_state, task_state_with,
 };
 use crate::state::{AppState, MemoryStack, Requester, Subsystems};
 use crate::transcript::SessionContext;
@@ -368,7 +370,7 @@ async fn a_run_fetches_unasked_only_from_its_allowed_hosts_and_pauses_on_others(
     state.memory.tasks.save(Some(task), spec).await.unwrap();
 
     let run = queue_task_run(&state, task).await;
-    let prompt = await_task_queue(&state, paused_prompt).await;
+    let prompt = await_task_queue(&state, paused_confirmation).await;
     assert_eq!(prompt.script, "web fetch https://other.example");
     assert_eq!(
         *outcomes.lock(),
@@ -411,6 +413,79 @@ async fn a_run_fetches_unasked_only_from_its_allowed_hosts_and_pauses_on_others(
 }
 
 #[tokio::test]
+async fn questions_pause_their_run_off_the_lane_until_answered_and_the_answers_reach_the_model() {
+    let raise = Step::tool_calls(vec![ToolCall {
+        id: "c".into(),
+        name: "raise".into(),
+        arguments: serde_json::json!({"questions": [
+            {"question": "Which inbox?", "options": ["work", "home"]},
+            {"question": "Since when?", "options": ["today", "Monday"]},
+        ]}),
+    }]);
+    let task_backend = scripted([raise], "done.");
+    let mut tools = ToolRegistry::new();
+    tools.register(RaiseTool);
+    let backend = main_backend(task_backend.clone());
+    let (state, conv, _branch, task) =
+        task_state_with(Config::default(), backend, Arc::new(tools)).await;
+
+    let run = queue_task_run(&state, task).await;
+    let prompt = await_task_queue(&state, paused_prompt).await;
+    let PausedPrompt::Questions {
+        raise_id,
+        questions,
+    } = prompt
+    else {
+        panic!("expected questions, got {prompt:?}");
+    };
+    assert_eq!(questions[0].options, ["work", "home"]);
+    assert_eq!(queued_runs(&state), [(run, TaskRunState::NeedsInput)]);
+    assert_eq!(
+        state.tasks.deps.admission.queue_snapshot().lanes,
+        [LaneHolder::Main],
+        "a paused run holds no lane"
+    );
+
+    let answer_with = |request: TaskRequest| Request::new("a", RequestBody::Task(request));
+    let (refused, _) = dispatch(
+        &state,
+        answer_with(TaskRequest::Confirm {
+            run,
+            confirm_id: raise_id.clone(),
+            allow: true,
+            always: false,
+            message: None,
+        }),
+    )
+    .await;
+    refused.expect_err("a question is not a command to allow");
+    let (res, events) = dispatch(
+        &state,
+        answer_with(TaskRequest::Answer {
+            run,
+            raise_id: raise_id.clone(),
+            answers: vec![
+                QuestionAnswer::Answered {
+                    text: "both".into(),
+                },
+                QuestionAnswer::Skipped,
+            ],
+        }),
+    )
+    .await;
+    res.unwrap();
+    assert_eq!(events, [done("a")]);
+    runs_end_unasked(&state, Some(&raise_id)).await;
+    settle_task_runs(&state).await;
+
+    let results = task_backend.seen().tool_results;
+    let told = &results[0][0].content;
+    assert!(told.contains("Which inbox? both"), "{told}");
+    assert!(told.contains("Since when? (not answered)"), "{told}");
+    assert_eq!(listed_run_states(&conv).await, [TaskRunState::Succeeded]);
+}
+
+#[tokio::test]
 async fn always_allowing_a_paused_fetch_adds_its_host_to_the_task_and_stops_asking() {
     let fetch = || {
         Step::tool_calls(vec![ToolCall {
@@ -429,7 +504,7 @@ async fn always_allowing_a_paused_fetch_adds_its_host_to_the_task_and_stops_aski
         task_state_with(Config::default(), backend, Arc::new(tools)).await;
 
     let run = queue_task_run(&state, task).await;
-    let prompt = await_task_queue(&state, paused_prompt).await;
+    let prompt = await_task_queue(&state, paused_confirmation).await;
     assert_eq!(
         prompt.host.as_ref().map(HostName::as_str),
         Some("new.example")
@@ -483,7 +558,7 @@ async fn a_lagged_subscriber_is_resent_the_queue_with_the_prompt_of_a_paused_run
     let (state, _conv, _branch, task) =
         task_state_with(Config::default(), backend, Arc::new(tools)).await;
     let run = queue_task_run(&state, task).await;
-    let paused_on = await_task_queue(&state, paused_prompt).await;
+    let paused_on = await_task_queue(&state, paused_confirmation).await;
 
     let (tx, mut rx) = mpsc::channel(1);
     let daemon = Arc::clone(&state);
@@ -519,7 +594,7 @@ async fn a_lagged_subscriber_is_resent_the_queue_with_the_prompt_of_a_paused_run
         panic!("no queue snapshot after the lag");
     };
     assert_eq!(id, "sub");
-    let prompt = paused_prompt(snapshot).expect("the snapshot carries the paused prompt");
+    let prompt = paused_confirmation(snapshot).expect("the snapshot carries the paused prompt");
     assert_eq!(prompt, paused_on);
 
     drop(rx);

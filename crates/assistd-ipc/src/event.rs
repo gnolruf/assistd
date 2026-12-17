@@ -10,9 +10,9 @@ use crate::{
     AgentId, Component, ComponentReadiness, ConfirmSource, DocumentActivity, DocumentPass,
     DocumentPassCounts, DocumentRootStatus, ListenPhase, McpServerState, McpTransportKind,
     ModeRecommendation, OfferedAgent, PageTranscriptionStatus, PermissionMode, Plan, PresenceState,
-    RelayStepEnd, RelayStepPlan, SearchPlace, StartupComponent, StatusKind, StatusSeverity, TaskId,
-    TaskName, TaskPrompt, TaskQueueSnapshot, TaskRunId, TaskRunRecord, TaskRunState,
-    TaskRunSummary, TaskSpec, TokenRevocation, ToolReport, VoiceCaptureState,
+    Question, RelayStepEnd, RelayStepPlan, SearchPlace, StartupComponent, StatusKind,
+    StatusSeverity, TaskId, TaskName, TaskPrompt, TaskQueueSnapshot, TaskRunId, TaskRunRecord,
+    TaskRunState, TaskRunSummary, TaskSpec, TokenRevocation, ToolReport, VoiceCaptureState,
 };
 
 /// Kinds of [`Event`] carried on the daemon-wide broadcast bus, selectable by a
@@ -159,6 +159,7 @@ impl Event {
             | EventBody::SearchHit { .. }
             | EventBody::ConfirmRequest { .. }
             | EventBody::PlanReview { .. }
+            | EventBody::Questions { .. }
             | EventBody::PlanModeEntered
             | EventBody::Capabilities { .. }
             | EventBody::Status { .. }
@@ -305,6 +306,12 @@ pub enum EventBody {
     /// Asks the user to review `plan`; the turn waits for a matching `PlanVerdict`, and a
     /// disconnect leaves it unreviewed.
     PlanReview { review_id: String, plan: String },
+    /// Asks the user `questions`, never empty; the turn waits for a matching
+    /// `AnswerQuestions`, and a disconnect leaves them unanswered.
+    Questions {
+        raise_id: String,
+        questions: Vec<Question>,
+    },
     /// The user agreed to the model's ask to plan first; the turn now plans.
     PlanModeEntered,
     /// Runtime capabilities; `model_name` is the basename of the configured `model.name`,

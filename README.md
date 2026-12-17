@@ -168,7 +168,9 @@ drives the daemon's single conversation.
 
 Type a prompt such as `what time is it?` and press Enter. The reply
 streams in, each tool call is shown as it runs, and a command that
-needs confirmation asks first.
+needs confirmation asks first. When the assistant needs decisions from
+you, it shows up to four questions, each with options and a last row for
+an answer of your own, and sends your answers once you submit them.
 
 `/settings` in the chat, or `assistd settings` on its own, opens the
 config in an editable panel, one section at a time, with

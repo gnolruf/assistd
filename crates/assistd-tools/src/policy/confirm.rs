@@ -1,5 +1,5 @@
 //! Confirmation gates and the per-connection router that carries their
-//! prompts to an IPC client.
+//! prompts, plan reviews and the agent's questions to whoever answers them.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -16,7 +16,8 @@ use tracing::{info, warn};
 
 use assistd_config::defaults::CONFIRMATION_PROMPT_SECS;
 use assistd_ipc::{
-    ConfirmSource, Event, EventBody, HostName, PermissionMode, PlanVerdict, PlannedAction, TaskId,
+    ConfirmSource, Event, EventBody, HostName, PermissionMode, PlanVerdict, PlannedAction,
+    Question, QuestionAnswer, TaskId,
 };
 
 use super::grant::{TurnGrant, spoken_needs};
@@ -24,7 +25,7 @@ use super::judge::{JudgedCommand, SafetyJudge, Verdict};
 use super::on_blocking_pool;
 use crate::TurnContext;
 
-/// Cap on confirmation prompts and plan reviews in flight on one connection.
+/// Cap on confirmation prompts, plan reviews and questions in flight on one connection.
 pub const MAX_PENDING_CONFIRMS: usize = 32;
 
 /// How many names a spoken prompt lists before it counts the rest.
@@ -202,6 +203,10 @@ pub trait PromptParking: fmt::Debug + Send + Sync + 'static {
     /// Pause the run on `req` and resume it once answered; [`Approval::Always`] on a web
     /// fetch also allows its host for the rest of the run. Every failure is [`Approval::Deny`].
     async fn park(&self, req: ConfirmationRequest) -> Answer;
+
+    /// Pause the run on `questions` and resume it once the user has answered them; `None`
+    /// when the run is cancelled first.
+    async fn park_questions(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>>;
 }
 
 /// The user's answer to a prompt asked out loud.
@@ -225,6 +230,10 @@ pub trait VoiceGate: fmt::Debug + Send + Sync + 'static {
     /// Say `proposal`, a plan and the approvals it asks for, and read the user's spoken
     /// answer to it, failing as [`ask_aloud`](Self::ask_aloud) does.
     async fn propose_aloud(&self, proposal: &str) -> SpokenAnswer;
+
+    /// Say `question` with its options and return what the user says to it, word for word;
+    /// `None` when it could not be asked or nothing was said.
+    async fn question_aloud(&self, question: &Question) -> Option<String>;
 }
 
 /// Who answers a [`ConfirmRouter`]'s prompts.
@@ -343,6 +352,30 @@ impl VoiceAsks {
             SpokenAnswer::Message(said) => Answer::Message(said),
         }
     }
+
+    /// Ask `questions` one at a time until one gets silence, and return what the user says to
+    /// those before it; `None` when an earlier prompt of the turn went unanswered.
+    async fn raise(&self, questions: &[Question]) -> Option<Vec<QuestionAnswer>> {
+        let mut unanswered = self.unanswered.lock().await;
+        if *unanswered {
+            warn!(
+                target: "assistd::policy",
+                "questions not asked: an earlier spoken prompt of this turn went unanswered"
+            );
+            return None;
+        }
+        let mut answers = Vec::with_capacity(questions.len());
+        for question in questions {
+            let said = self.gate.question_aloud(question).await;
+            info!(target: "assistd::policy", answered = said.is_some(), "spoken question ended");
+            let Some(text) = said else {
+                *unanswered = true;
+                break;
+            };
+            answers.push(QuestionAnswer::Answered { text });
+        }
+        Some(answers)
+    }
 }
 
 /// The hosts a task run fetches from unasked, and where its other prompts wait.
@@ -358,11 +391,12 @@ struct PendingPrompts {
     closed: bool,
     prompts: HashMap<String, oneshot::Sender<Answer>>,
     reviews: HashMap<String, oneshot::Sender<PlanVerdict>>,
+    questions: HashMap<String, oneshot::Sender<Vec<QuestionAnswer>>>,
 }
 
 impl PendingPrompts {
     fn in_flight(&self) -> usize {
-        self.prompts.len() + self.reviews.len()
+        self.prompts.len() + self.reviews.len() + self.questions.len()
     }
 }
 
@@ -375,6 +409,11 @@ pub struct NoPendingConfirm;
 #[derive(Debug, thiserror::Error)]
 #[error("no pending plan review for this review_id")]
 pub struct NoPendingReview;
+
+/// Answers named a `raise_id` with no questions in flight.
+#[derive(Debug, thiserror::Error)]
+#[error("no pending questions for this raise_id")]
+pub struct NoPendingQuestion;
 
 /// Per-connection routing table for in-flight confirmation prompts,
 /// handed to tool calls in their [`TurnContext`]. Asks beyond
@@ -570,7 +609,7 @@ impl ConfirmRouter {
     /// Show `plan` to the client and await its verdict, with no timeout; `None` when no
     /// client can answer, or it leaves first.
     pub async fn review_plan(&self, plan: String) -> Option<PlanVerdict> {
-        let (review, verdict) = self.register_review()?;
+        let (review, verdict) = self.register_unhurried(|pending| &mut pending.reviews)?;
         let event = Event::new(
             self.request_id.clone(),
             EventBody::PlanReview {
@@ -582,23 +621,64 @@ impl ConfirmRouter {
         verdict.await.ok()
     }
 
-    fn register_review(&self) -> Option<(PendingPrompt<'_>, oneshot::Receiver<PlanVerdict>)> {
+    /// Put `questions` to the user and await the answers, in order and with no timeout: shown
+    /// to the client, asked out loud in a headless turn, or parked in a task run. Questions
+    /// past the last answer went unanswered; `None` when nobody can answer, or they leave first.
+    pub async fn raise(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
+        match &self.answerer {
+            Answerer::Client => self.raise_to_client(questions).await,
+            Answerer::TaskRun(run) => run.parking.park_questions(questions).await,
+            Answerer::Voice(asks) => asks.raise(&questions).await,
+        }
+    }
+
+    async fn raise_to_client(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
+        let (prompt, answers) = self.register_unhurried(|pending| &mut pending.questions)?;
+        let event = Event::new(
+            self.request_id.clone(),
+            EventBody::Questions {
+                raise_id: prompt.id.clone(),
+                questions,
+            },
+        );
+        self.wire.send(event).await.ok()?;
+        answers.await.ok()
+    }
+
+    /// Record a plan review or question, which wait without a timeout, under a fresh id in
+    /// the table `waiting` picks; `None` when the router is closed or full.
+    fn register_unhurried<T>(
+        &self,
+        waiting: impl FnOnce(&mut PendingPrompts) -> &mut HashMap<String, oneshot::Sender<T>>,
+    ) -> Option<(PendingPrompt<'_>, oneshot::Receiver<T>)> {
         let mut pending = self.pending.lock();
         if pending.closed || pending.in_flight() >= MAX_PENDING_CONFIRMS {
             warn!(
                 target: "assistd::policy",
-                "plan not reviewed: the client cannot answer"
+                "plan or question not shown: the client cannot answer"
             );
             return None;
         }
-        let review_id = next_prompt_id();
+        let id = next_prompt_id();
         let (tx, rx) = oneshot::channel();
-        pending.reviews.insert(review_id.clone(), tx);
-        let review = PendingPrompt {
-            router: self,
-            id: review_id,
-        };
-        Some((review, rx))
+        waiting(&mut pending).insert(id.clone(), tx);
+        Some((PendingPrompt { router: self, id }, rx))
+    }
+
+    /// Deliver a client's answers to the matching questions.
+    pub fn route_answers(
+        &self,
+        raise_id: &str,
+        answers: Vec<QuestionAnswer>,
+    ) -> Result<(), NoPendingQuestion> {
+        let tx = self
+            .pending
+            .lock()
+            .questions
+            .remove(raise_id)
+            .ok_or(NoPendingQuestion)?;
+        let _ = tx.send(answers);
+        Ok(())
     }
 
     /// Deliver a client's verdict to the matching plan review.
@@ -859,12 +939,14 @@ impl ConfirmRouter {
         Ok(())
     }
 
-    /// Deny every prompt in flight and every later ask, and drop every plan review.
+    /// Deny every prompt in flight and every later ask, and drop every plan review and
+    /// question.
     pub fn close(&self) {
         let drained = {
             let mut pending = self.pending.lock();
             pending.closed = true;
             pending.reviews.clear();
+            pending.questions.clear();
             std::mem::take(&mut pending.prompts)
         };
         for (_, tx) in drained {
@@ -889,7 +971,7 @@ impl Drop for ParkedFlag<'_> {
     }
 }
 
-/// A prompt or plan review registered with a [`ConfirmRouter`], removed from its routing
+/// A prompt, plan review or question registered with a [`ConfirmRouter`], removed from its routing
 /// table when dropped.
 struct PendingPrompt<'router> {
     router: &'router ConfirmRouter,
@@ -901,6 +983,7 @@ impl Drop for PendingPrompt<'_> {
         let mut pending = self.router.pending.lock();
         pending.prompts.remove(&self.id);
         pending.reviews.remove(&self.id);
+        pending.questions.remove(&self.id);
     }
 }
 
@@ -935,7 +1018,7 @@ pub(crate) fn spoken_list(items: impl IntoIterator<Item = impl Into<String>>) ->
 }
 
 /// Count and log `req`'s refusal by a planning turn.
-/// An id no other prompt or plan review of this process has had, so a late answer to a
+/// An id no other prompt, plan review or question of this process has had, so a late answer to a
 /// finished prompt never matches a newer one.
 fn next_prompt_id() -> String {
     static NEXT_PROMPT_ID: AtomicU64 = AtomicU64::new(1);

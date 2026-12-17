@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use assistd_config::ConfigIssue;
 use assistd_ipc::{
     Attachment, ComponentReadiness, ConfirmSource, DocumentActivity, Event, Handoff, ImageMime,
-    IpcClient, OfferedAgent, PausedPrompt, PermissionMode, PresenceState, Request,
+    IpcClient, OfferedAgent, PausedConfirmation, PermissionMode, PresenceState, Request,
     TaskQueueSnapshot, TaskRunId, TaskRunSummary, VoiceCaptureState,
 };
 use assistd_utils::token_counter::TokenCounter;
@@ -38,6 +38,7 @@ mod connection;
 mod keys;
 mod modal;
 mod plan_mode;
+mod question;
 mod resume;
 mod tasks;
 mod wakeword;
@@ -48,6 +49,7 @@ use completion::{CompletionPopup, WorkingDirPaths};
 pub(super) use connection::request_capabilities;
 pub(super) use modal::TypeAheadGuard;
 pub(super) use plan_mode::{ChatMode, PlanChoice, PlanReview};
+pub(super) use question::{QuestionChoice, QuestionPage, QuestionPrompt};
 use wakeword::WakeWordStream;
 pub(super) use wakeword::{
     ComputerScene, LANE_COLUMNS, Mood, RECENT_RESULTS, StatusState, TestProgress, WakeWordPanel,
@@ -207,12 +209,12 @@ pub(super) struct ConfirmationRequest {
     pub source: ConfirmSource,
 }
 
-/// Where a confirmation prompt's answer goes.
+/// Where the answer to a confirmation prompt or a question goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AnswerTo {
-    /// The active reply's query connection, as a `ConfirmResponse`.
+    /// The active reply's query connection.
     Reply,
-    /// A `TaskConfirm` for this paused task run, whose "always" allows the host for its task.
+    /// This paused task run, where a confirmation's "always" allows the host for its task.
     TaskRun(TaskRunId),
 }
 
@@ -239,7 +241,7 @@ impl ConfirmationPrompt {
     }
 
     /// The prompt paused task run `run` waits on, offering "always" when it names a host.
-    pub(super) fn for_task_run(run: TaskRunId, prompt: PausedPrompt) -> Self {
+    pub(super) fn for_task_run(run: TaskRunId, prompt: PausedConfirmation) -> Self {
         let request = ConfirmationRequest {
             tool: prompt.tool,
             script: prompt.script,
@@ -320,6 +322,8 @@ pub(super) struct App {
     pub confirmation: Option<ConfirmationPrompt>,
     /// The plan the active reply waits on the user to accept or send back.
     pub plan_review: Option<PlanReview>,
+    /// The questions the active reply or a paused task run waits on the user to answer.
+    pub question: Option<QuestionPrompt>,
     /// Keeps keys typed for the input line from answering a prompt that just opened.
     pub type_ahead: TypeAheadGuard,
     pub listening: VoiceCaptureState,
@@ -568,6 +572,7 @@ impl App {
             agents: Vec::new(),
             confirmation: None,
             plan_review: None,
+            question: None,
             type_ahead: TypeAheadGuard::default(),
             listening: VoiceCaptureState::Idle,
             voice_output_enabled: false,
@@ -669,9 +674,11 @@ impl App {
         SPINNER_CHARS[self.spinner % SPINNER_CHARS.len()]
     }
 
-    /// The panel on screen; an open confirmation prompt hides it.
+    /// The panel on screen; an open confirmation prompt or question hides it.
     pub(super) fn shown_panel(&self) -> Option<&Panel> {
-        self.panel.as_ref().filter(|_| self.confirmation.is_none())
+        self.panel
+            .as_ref()
+            .filter(|_| self.confirmation.is_none() && self.question.is_none())
     }
 
     pub(super) fn notice(&self) -> Option<&str> {

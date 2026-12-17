@@ -1,6 +1,7 @@
 //! Wire types for saved tasks: a prompt run unattended when one of its
 //! triggers fires, and the state of each of its runs.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -10,7 +11,7 @@ use thiserror::Error;
 
 use assistd_utils::net::normalized_host_name;
 
-use crate::{ConfirmSource, Handoff, PermissionMode};
+use crate::{ConfirmSource, Handoff, PermissionMode, Question, QuestionAnswer};
 
 /// Longest task name accepted, in characters.
 pub const MAX_TASK_NAME_CHARS: usize = 80;
@@ -410,7 +411,7 @@ pub enum TaskRunState {
     Suspended {
         reason: SuspendReason,
     },
-    /// Paused on a confirmation nobody was there to answer.
+    /// Paused on a confirmation or question nobody was there to answer.
     NeedsInput,
     Succeeded,
     Failed {
@@ -439,10 +440,45 @@ pub struct TaskRunRecord {
     pub session_id: Option<String>,
 }
 
-/// The confirmation a run that needs input waits on, answered with
-/// [`crate::TaskRequest::Confirm`].
+/// What a run that needs input waits on the user for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PausedPrompt {
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PausedPrompt {
+    /// Answered with [`crate::TaskRequest::Confirm`].
+    Confirmation(PausedConfirmation),
+    /// Answered with [`crate::TaskRequest::Answer`].
+    Questions {
+        raise_id: String,
+        questions: Vec<Question>,
+    },
+}
+
+impl PausedPrompt {
+    /// The id its answer names, which no other prompt has.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Confirmation(confirmation) => &confirmation.confirm_id,
+            Self::Questions { raise_id, .. } => raise_id,
+        }
+    }
+
+    /// Why confirmation is needed, or the first question asked and how many follow it, for
+    /// display.
+    pub fn reason(&self) -> Cow<'_, str> {
+        match self {
+            Self::Confirmation(confirmation) => confirmation.matched_pattern.as_str().into(),
+            Self::Questions { questions, .. } => match questions.as_slice() {
+                [] => "".into(),
+                [only] => only.text.as_str().into(),
+                [first, rest @ ..] => format!("{} (+{} more)", first.text, rest.len()).into(),
+            },
+        }
+    }
+}
+
+/// A command a paused run may not run until the user allows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PausedConfirmation {
     pub confirm_id: String,
     pub tool: String,
     pub script: String,
@@ -517,7 +553,7 @@ pub enum QueueItem {
         task: TaskId,
         task_name: TaskName,
         state: TaskRunState,
-        /// The confirmation it waits on; set exactly while `state` is
+        /// What it waits on the user for; set exactly while `state` is
         /// [`TaskRunState::NeedsInput`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<PausedPrompt>,
@@ -588,7 +624,7 @@ pub enum TaskRequest {
         run: TaskRunId,
         confirm_id: String,
         allow: bool,
-        /// With `allow`, also add the prompt's [`PausedPrompt::host`] to the task's allowed
+        /// With `allow`, also add the prompt's [`PausedConfirmation::host`] to the task's allowed
         /// hosts, emitting the updated `Task` before `Done`; errors when it has none.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         always: bool,
@@ -596,6 +632,13 @@ pub enum TaskRequest {
         /// message that is not blank denies the command whatever `allow` says.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+    },
+    /// Answer the questions `raise_id` paused task run `run` waits on, with one answer per
+    /// question in their order. Errors when the run is not waiting on them. Emits `Done`.
+    Answer {
+        run: TaskRunId,
+        raise_id: String,
+        answers: Vec<QuestionAnswer>,
     },
     /// Explore task prompt `prompt` on a backend of its own and rewrite it as a brief for
     /// an unattended run under `mode` and `allowed_hosts`, or with `feedback` revise the last

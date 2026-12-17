@@ -173,8 +173,7 @@ pub(crate) fn paused_prompts(
     })
 }
 
-/// Whether paused run `run` waits on confirmation `confirm_id` in `snapshot`.
-pub(crate) fn waits_on(snapshot: &TaskQueueSnapshot, run: TaskRunId, confirm_id: &str) -> bool {
-    paused_prompts(snapshot)
-        .any(|(paused, prompt)| paused == run && prompt.confirm_id == confirm_id)
+/// Whether paused run `run` waits on prompt `prompt_id` in `snapshot`.
+pub(crate) fn waits_on(snapshot: &TaskQueueSnapshot, run: TaskRunId, prompt_id: &str) -> bool {
+    paused_prompts(snapshot).any(|(paused, prompt)| paused == run && prompt.id() == prompt_id)
 }

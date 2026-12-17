@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use assistd_ipc::{
-    Event, EventBody, PausedPrompt, Request, RequestBody, TaskId, TaskQueueOp, TaskQueueSnapshot,
-    TaskRequest, TaskRunId, TaskRunState, TaskSpec,
+    Event, EventBody, PausedPrompt, QuestionAnswer, Request, RequestBody, TaskId, TaskQueueOp,
+    TaskQueueSnapshot, TaskRequest, TaskRunId, TaskRunState, TaskSpec,
 };
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -61,8 +61,10 @@ enum PendingOp {
     RunNow,
     QueueChange,
     Runs,
-    /// An answer to a paused run's prompt.
+    /// An answer to a paused run's confirmation.
     Confirm,
+    /// The answers to a paused run's questions.
+    Answer,
 }
 
 /// Requests waiting to be sent, and the op each request id still in flight is for.
@@ -88,7 +90,7 @@ pub(super) enum PanelAction {
     Close,
     /// Close the panel and switch to this session-qualified branch.
     Resume(String),
-    /// Show the prompt paused run `run` waits on in the chat's confirmation dialog.
+    /// Show the prompt paused run `run` waits on in place of the panel.
     Answer(TaskRunId, PausedPrompt),
 }
 
@@ -220,6 +222,18 @@ impl TasksPanel {
     ) {
         self.outbox.send(PendingOp::Confirm, |id| {
             task_confirm(id, run, confirm_id, answer)
+        });
+    }
+
+    /// Answer questions `raise_id` of paused run `run` with `answers`.
+    pub(super) fn answer_questions(
+        &mut self,
+        run: TaskRunId,
+        raise_id: String,
+        answers: Vec<QuestionAnswer>,
+    ) {
+        self.outbox.send(PendingOp::Answer, |id| {
+            task_answer(id, run, raise_id, answers)
         });
     }
 
@@ -610,7 +624,8 @@ impl TasksPanel {
             | PendingOp::Interrupt
             | PendingOp::RunNow
             | PendingOp::QueueChange
-            | PendingOp::Confirm => {}
+            | PendingOp::Confirm
+            | PendingOp::Answer => {}
         }
     }
 
@@ -641,7 +656,8 @@ impl TasksPanel {
             | PendingOp::Interrupt
             | PendingOp::RunNow
             | PendingOp::QueueChange
-            | PendingOp::Confirm => {
+            | PendingOp::Confirm
+            | PendingOp::Answer => {
                 self.message = Some(Message::Error(message));
             }
         }
@@ -664,6 +680,23 @@ pub(super) fn task_confirm(
             allow,
             always,
             message,
+        }),
+    )
+}
+
+/// The `TaskAnswer` giving questions `raise_id` of paused run `run` their `answers`.
+pub(super) fn task_answer(
+    id: String,
+    run: TaskRunId,
+    raise_id: String,
+    answers: Vec<QuestionAnswer>,
+) -> Request {
+    Request::new(
+        id,
+        RequestBody::Task(TaskRequest::Answer {
+            run,
+            raise_id,
+            answers,
         }),
     )
 }

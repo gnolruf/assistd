@@ -300,7 +300,8 @@ async fn interrupt_turn(ipc: IpcClient) {
 #[cfg(test)]
 mod tests {
     use assistd_ipc::{
-        EventBody, PausedPrompt, QueueItem, TaskId, TaskQueueSnapshot, TaskRunId, TaskRunState,
+        EventBody, PausedConfirmation, PausedPrompt, QueueItem, TaskId, TaskQueueSnapshot,
+        TaskRunId, TaskRunState,
     };
     use serde_json::json;
     use tokio::sync::mpsc;
@@ -385,14 +386,14 @@ mod tests {
                         task: TaskId(1),
                         task_name: "digest".to_string().try_into().unwrap(),
                         state: TaskRunState::NeedsInput,
-                        prompt: Some(PausedPrompt {
+                        prompt: Some(PausedPrompt::Confirmation(PausedConfirmation {
                             confirm_id: confirm_id.into(),
                             tool: "bash".into(),
                             script: "rm x".into(),
                             matched_pattern: "rm".into(),
                             host: None,
                             source: assistd_ipc::ConfirmSource::Main,
-                        }),
+                        })),
                         started_at: None,
                     }],
                     lanes: Vec::new(),

@@ -2,6 +2,7 @@
 //! spoken answer.
 
 use std::future;
+use std::iter;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{debug, info, warn};
 
+use assistd_ipc::Question;
 use assistd_llm::{LlmBackend, OneShotReply};
 use assistd_tools::{CONFIRM_TIMEOUT, ConfirmationRequest, SpokenAnswer, Summary, VoiceGate};
 use assistd_voice::{VoiceManager, VoiceOutput};
@@ -27,6 +29,9 @@ const READING_TIMEOUT: Duration = Duration::from_secs(5);
 /// Names a plan's question in the log, where a prompt's is named by its tool.
 const PLAN_ASKER: &str = "plan";
 
+/// Names a question of the agent's own in the log.
+const AGENT_ASKER: &str = "agent";
+
 const CONFIRM: &str = "Confirm";
 const DENY: &str = "Deny";
 const INSTRUCT: &str = "Instruct";
@@ -41,8 +46,8 @@ enum Reply {
 }
 
 /// Speaks each prompt of a headless turn as one short question and has the chat model read
-/// the next thing the user says as a yes, a no or words for the agent. Silence, muted or unavailable speech and a
-/// failed reading all refuse.
+/// the spoken reply as a yes, a no or words for the agent; a reply to a question of the agent's
+/// own goes back unread. Silence, muted or unavailable speech and a failed reading all refuse.
 #[derive(Debug)]
 pub(crate) struct VoiceConfirmationGate {
     voice: Arc<VoiceManager>,
@@ -145,27 +150,32 @@ impl VoiceConfirmationGate {
 
     /// Speak `question`, asked for `asker`, and read what the user says to it.
     async fn asked(&self, asker: &str, question: String) -> SpokenAnswer {
+        match self.heard(asker, question).await {
+            Some(said) => self.read_intent(said).await,
+            None => SpokenAnswer::Unanswered,
+        }
+    }
+
+    /// Speak `question`, asked for `asker`, and return what the user says to it; `None` when
+    /// it could not be asked or nothing was said.
+    async fn heard(&self, asker: &str, question: String) -> Option<String> {
         let speech = self.voice.speech();
         let output = match speech.output() {
             Ok(output) if speech.enabled() => output,
             Ok(_) => {
                 warn!(target: "assistd::policy", %asker, "not asked: speech is muted");
-                return SpokenAnswer::Unanswered;
+                return None;
             }
             Err(why) => {
                 warn!(target: "assistd::policy", %asker, %why, "not asked: no speech");
-                return SpokenAnswer::Unanswered;
+                return None;
             }
         };
         info!(target: "assistd::policy", %asker, %question, "asking out loud");
         let heard = self.heard_answer(output.as_ref(), question);
-        match timeout(CONFIRM_TIMEOUT, heard).await {
-            Ok(Some(said)) => {
-                debug!(target: "assistd::policy", %said, "spoken answer heard");
-                self.read_intent(said).await
-            }
-            Ok(None) | Err(_) => SpokenAnswer::Unanswered,
-        }
+        let said = timeout(CONFIRM_TIMEOUT, heard).await.ok().flatten()?;
+        debug!(target: "assistd::policy", %said, "spoken answer heard");
+        Some(said)
     }
 }
 
@@ -177,6 +187,10 @@ impl VoiceGate for VoiceConfirmationGate {
 
     async fn propose_aloud(&self, proposal: &str) -> SpokenAnswer {
         self.asked(PLAN_ASKER, speakable(proposal)).await
+    }
+
+    async fn question_aloud(&self, question: &Question) -> Option<String> {
+        self.heard(AGENT_ASKER, spoken_options(question)).await
     }
 }
 
@@ -224,6 +238,28 @@ fn spoken_question(summary: &Summary) -> String {
         Some(why) => format!("Allow {}? {why}", summary.what),
         None => format!("Allow {}?", summary.what),
     })
+}
+
+/// `question` and its numbered options, each a sentence of its own.
+fn spoken_options(question: &Question) -> String {
+    let options = question
+        .options
+        .iter()
+        .zip(1..)
+        .map(|(option, number)| format!("Option {number}: {}", as_sentence(option)));
+    let sentences: Vec<String> = iter::once(as_sentence(&question.text))
+        .chain(options)
+        .collect();
+    speakable(&format!("{} Or say something else.", sentences.join(" ")))
+}
+
+fn as_sentence(text: &str) -> String {
+    let text = text.trim();
+    if text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
+    }
 }
 
 /// `text` as speech can say it: no backticks, and nothing in brackets.

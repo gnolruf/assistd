@@ -13,6 +13,7 @@ mod event;
 pub mod mcp;
 mod permission;
 mod presence;
+mod question;
 mod readiness;
 mod relay;
 mod request;
@@ -37,6 +38,7 @@ pub use event::{Event, EventBody, EventKind, Role, TurnStats};
 pub use mcp::{McpServerState, McpTransportKind, TokenRevocation};
 pub use permission::{ConfirmSource, PermissionMode, PlanMode, PlanVerdict};
 pub use presence::{DownloadProgress, PresenceState, PresenceTarget};
+pub use question::{Question, QuestionAnswer, RAISE_TOOL};
 pub use readiness::{ComponentReadiness, StartupComponent, StartupReadiness};
 pub use relay::{Handoff, OfferedAgent, RelayStepEnd, RelayStepPlan};
 pub use request::{Request, RequestBody, SubscribeFilter};
@@ -46,10 +48,10 @@ pub use status::{Component, StatusKind, StatusSeverity};
 pub use task::{
     ActionOutlook, AnticipatedAction, DEFAULT_EVENT_COOLDOWN_SECS, DEFAULT_PATH_DEBOUNCE_SECS,
     DefinitionHash, FinishOutcome, HostName, InteractionHold, KeptRuns, LaneHolder, MAX_KEPT_RUNS,
-    MAX_LISTED_RUNS, MissedFire, ModeRecommendation, PausedPrompt, Plan, PlanId, PlanStep,
-    PlannedAction, QueueItem, SuspendReason, TaskEvent, TaskId, TaskName, TaskPrompt, TaskQueueOp,
-    TaskQueueSnapshot, TaskRequest, TaskRunId, TaskRunRecord, TaskRunState, TaskRunSummary,
-    TaskSpec, TaskSpecError, TaskTrigger,
+    MAX_LISTED_RUNS, MissedFire, ModeRecommendation, PausedConfirmation, PausedPrompt, Plan,
+    PlanId, PlanStep, PlannedAction, QueueItem, SuspendReason, TaskEvent, TaskId, TaskName,
+    TaskPrompt, TaskQueueOp, TaskQueueSnapshot, TaskRequest, TaskRunId, TaskRunRecord,
+    TaskRunState, TaskRunSummary, TaskSpec, TaskSpecError, TaskTrigger,
 };
 pub use tool_report::{ToolAttachment, ToolReport, ToolStreams};
 pub use voice::{ListenPhase, VoiceCaptureState};

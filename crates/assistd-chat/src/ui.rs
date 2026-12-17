@@ -34,6 +34,7 @@ use super::theme::Theme;
 
 mod agents;
 mod plan_mode;
+mod question;
 mod queue_status;
 mod tasks;
 mod wakeword;
@@ -62,8 +63,8 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
     let [main_area, status_area] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
     let theme = app.theme();
-    let confirming = app.confirmation.is_some();
-    match app.panel.as_mut().filter(|_| !confirming) {
+    let prompted = app.confirmation.is_some() || app.question.is_some();
+    match app.panel.as_mut().filter(|_| !prompted) {
         Some(Panel::Resume(picker)) => render_resume_picker(
             frame,
             main_area,
@@ -83,7 +84,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
     render_status_line(frame, status_area, app, &theme);
 }
 
-/// The transcript above the input line or the confirmation prompt, the
+/// The transcript above the input line or the prompt the user must answer, the
 /// completion popup over the transcript's bottom rows, then the permission-mode
 /// line.
 fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
@@ -91,6 +92,8 @@ fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) 
         Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
     let output_area = if let Some(prompt) = app.confirmation.as_mut() {
         render_confirmation_dock(frame, chat_area, prompt, theme)
+    } else if let Some(prompt) = &app.question {
+        question::render_question_dock(frame, chat_area, prompt, theme)
     } else if let Some(review) = &app.plan_review {
         plan_mode::render_plan_review_dock(frame, chat_area, review, theme)
     } else {
@@ -101,7 +104,7 @@ fn render_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) 
     };
     app.set_output_height(output_area.height);
     render_output(frame, output_area, app, theme);
-    if app.confirmation.is_none() && app.plan_review.is_none() {
+    if app.confirmation.is_none() && app.question.is_none() && app.plan_review.is_none() {
         render_completion_popup(
             frame,
             output_area,
@@ -370,9 +373,6 @@ fn render_confirmation_dock(
     let max_body_rows =
         usize::from(area.height).saturating_sub(TRANSCRIPT_MIN_ROWS + CONFIRM_BORDER_ROWS);
     let body = confirmation_body(prompt, width, max_body_rows, theme);
-    let height = saturating_u16(body.len() + CONFIRM_BORDER_ROWS).min(area.height);
-    let [output_area, prompt_area] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(area);
     let tool = escape_controls_single_line(&prompt.request.tool);
     let accent = theme.warning_style();
     let title = match prompt.request.source {
@@ -383,11 +383,26 @@ fn render_confirmation_dock(
         }
         ConfirmSource::Task { run, .. } => format!(" Confirm {tool} for task run {run} "),
     };
+    render_prompt_dock(frame, area, title, accent, body)
+}
+
+/// Draw `body` boxed under `title` at the bottom of `area`, returning the rows above it for
+/// the transcript.
+fn render_prompt_dock(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: String,
+    accent: Style,
+    body: Vec<Line<'static>>,
+) -> Rect {
+    let height = saturating_u16(body.len() + CONFIRM_BORDER_ROWS).min(area.height);
+    let [output_area, dock_area] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(area);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(accent)
         .title(Span::styled(title, accent.add_modifier(Modifier::BOLD)));
-    frame.render_widget(Paragraph::new(Text::from(body)).block(block), prompt_area);
+    frame.render_widget(Paragraph::new(Text::from(body)).block(block), dock_area);
     output_area
 }
 
@@ -539,15 +554,20 @@ fn choice_rows<C: Copy>(
     list.rows()
         .enumerate()
         .flat_map(|(index, (choice, selected))| {
-            let (pointer, style) = if selected {
-                ("❯", theme.title_style())
-            } else {
-                (" ", Style::default())
-            };
-            let lead = format!("{pointer} {}. ", index + 1);
+            let (lead, style) = choice_lead(index, selected, theme);
             indented_rows(&lead, &label(choice), style, width)
         })
         .collect()
+}
+
+/// The marker and number before the choice at `index`, and the style of its row.
+fn choice_lead(index: usize, selected: bool, theme: &Theme) -> (String, Style) {
+    let (pointer, style) = if selected {
+        ("❯", theme.title_style())
+    } else {
+        (" ", Style::default())
+    };
+    (format!("{pointer} {}. ", index + 1), style)
 }
 
 /// The row text is typed on: `typed` after `lead` with a cursor, or `placeholder` before
@@ -798,6 +818,9 @@ fn status_segments(app: &App) -> Vec<String> {
 fn status_hint(app: &App) -> Option<String> {
     if app.confirmation.is_some() {
         return Some("↑/↓ select · Enter confirm · Esc deny".to_string());
+    }
+    if let Some(prompt) = &app.question {
+        return Some(question::question_hint(prompt).to_string());
     }
     if let Some(notice) = app.notice() {
         return Some(notice.to_string());
