@@ -53,6 +53,81 @@ enum ReplayPart {
     Kept,
 }
 
+/// The events the sub-agent runs stored with a `relay` row are replayed as, in the order
+/// the relay streamed them.
+struct RelayReplay<'a> {
+    id: &'a str,
+    events: Vec<Event>,
+}
+
+impl RelayReplay<'_> {
+    /// Add `runs`, stored with the `relay` row last added for the agent `caller` leads
+    /// to: their plan, then each run that started.
+    fn push_runs(&mut self, caller: &[AgentId], runs: Vec<PersistedAgentRun>) {
+        let steps = runs
+            .iter()
+            .map(|run| RelayStepPlan {
+                description: run.description.clone(),
+                task: run.task.clone(),
+                agent: run.agent.clone(),
+                after: run.after.clone(),
+            })
+            .collect();
+        self.push(caller, EventBody::RelayPlanned { steps });
+        for (step, run) in (1u32..).zip(runs) {
+            if let Some(record) = run.record {
+                self.push_run(caller, step, record);
+            }
+        }
+    }
+
+    /// Add run `step` of a relay of `caller`'s as its sub-agent `step`'s: the history
+    /// after the task as that sub-agent's events, each `relay` row followed by its runs.
+    fn push_run(&mut self, caller: &[AgentId], step: u32, record: AgentRunRecord) {
+        let sub_agent = AgentId(step);
+        let runner = [caller, &[sub_agent]].concat();
+        self.push(caller, EventBody::RelayStepStarted { step, sub_agent });
+        let seqs = (0i64..).map(Seq);
+        let compaction = record
+            .summary
+            .as_ref()
+            .and_then(|s| compaction_line(seqs.clone().take(record.messages.len()), s));
+        let mut call_arguments = tool_call_arguments(record.messages.iter().map(|m| &m.message));
+        for (seq, stored) in seqs.zip(record.messages) {
+            if stored.message.role() == PersistedRole::User {
+                continue;
+            }
+            let ends = ReplayedEnds {
+                compaction: compaction.filter(|line| line.after == seq),
+                turn_stats: None,
+            };
+            let body = replayed_message(seq, stored.message, &mut call_arguments, ends);
+            self.push(&runner, body);
+            if !stored.trace.agent_runs.is_empty() {
+                self.push_runs(&runner, stored.trace.agent_runs);
+            }
+        }
+        if let Some(tokens) = record.tokens {
+            let total = EventBody::ContextSize {
+                tokens,
+                total: tokens,
+            };
+            self.push(&runner, total);
+        }
+        let ended = EventBody::RelayStepEnded {
+            step,
+            end: record.end,
+            duration_ms: record.duration_ms,
+        };
+        self.push(caller, ended);
+    }
+
+    fn push(&mut self, agent: &[AgentId], body: EventBody) {
+        self.events
+            .push(Event::from_agent(self.id, agent.to_vec(), body));
+    }
+}
+
 /// Handles the fork, switch, undo and session requests on the main backend, and
 /// titles its sessions.
 #[derive(Debug)]
@@ -618,67 +693,17 @@ fn replayed_message(
     }
 }
 
-/// Replay the stored `runs` of the `relay` row just sent to `tx` as the events the relay
-/// streamed: its plan, then each run that started, with its history after the task as
-/// sub-agent events.
+/// Replay the stored `runs` of the branch's `relay` row just sent to `tx` as the events
+/// the relay streamed, those of the runs its sub-agents started among them.
 async fn replay_agent_runs(id: &str, runs: Vec<PersistedAgentRun>, tx: &EventSink) {
-    let steps = runs
-        .iter()
-        .map(|run| RelayStepPlan {
-            description: run.description.clone(),
-            task: run.task.clone(),
-            agent: run.agent.clone(),
-            after: run.after.clone(),
-        })
-        .collect();
-    tx.reply(id.to_owned(), EventBody::RelayPlanned { steps })
-        .await;
-    for (step, run) in (1u32..).zip(runs) {
-        if let Some(record) = run.record {
-            replay_agent_run(id, step, record, tx).await;
-        }
-    }
-}
-
-/// Replay run `step` of a stored relay as sub-agent `step`'s.
-async fn replay_agent_run(id: &str, step: u32, record: AgentRunRecord, tx: &EventSink) {
-    let sub_agent = AgentId(step);
-    let from_agent = |body| Event::from_agent(id, sub_agent, body);
-    tx.reply(
-        id.to_owned(),
-        EventBody::RelayStepStarted { step, sub_agent },
-    )
-    .await;
-    let seqs = (0i64..).map(Seq);
-    let compaction = record
-        .summary
-        .as_ref()
-        .and_then(|s| compaction_line(seqs.clone().take(record.messages.len()), s));
-    let mut call_arguments = tool_call_arguments(record.messages.iter().map(|m| &m.message));
-    for (seq, stored) in seqs.zip(record.messages) {
-        if stored.message.role() == PersistedRole::User {
-            continue;
-        }
-        let ends = ReplayedEnds {
-            compaction: compaction.filter(|line| line.after == seq),
-            turn_stats: None,
-        };
-        let body = replayed_message(seq, stored.message, &mut call_arguments, ends);
-        let _ = tx.send(from_agent(body)).await;
-    }
-    if let Some(tokens) = record.tokens {
-        let total = EventBody::ContextSize {
-            tokens,
-            total: tokens,
-        };
-        let _ = tx.send(from_agent(total)).await;
-    }
-    let ended = EventBody::RelayStepEnded {
-        step,
-        end: record.end,
-        duration_ms: record.duration_ms,
+    let mut replay = RelayReplay {
+        id,
+        events: Vec::new(),
     };
-    tx.reply(id.to_owned(), ended).await;
+    replay.push_runs(&[], runs);
+    for event in replay.events {
+        let _ = tx.send(event).await;
+    }
 }
 
 fn wire_turn_stats(stats: TurnStats) -> assistd_ipc::TurnStats {

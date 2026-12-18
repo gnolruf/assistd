@@ -1,9 +1,9 @@
 //! A sub-agent's run as stored: how it went, and its history as messages of its own,
 //! which belong to the tool result of the call that started it and to no branch.
 
-use assistd_ipc::{Access, RelayStepEnd};
+use assistd_ipc::RelayStepEnd;
 
-use crate::{BranchSummary, PersistedMessage};
+use crate::{BranchSummary, PersistedMessage, ToolTrace};
 
 /// One sub-agent run a tool call planned, in plan order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +36,7 @@ pub struct AgentRunRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunMessage {
     pub message: PersistedMessage,
-    /// What the call behind a tool result touched, as the run's tools saw it.
-    pub accesses: Vec<Access>,
+    /// What the call behind a tool result left: what it touched, as the run's tools saw
+    /// it, and the runs of the sub-agents it started.
+    pub trace: ToolTrace,
 }

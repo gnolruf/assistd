@@ -1090,7 +1090,7 @@ mod tests {
                 tokens: None,
                 messages: vec![RunMessage {
                     message: PersistedMessage::user("look"),
-                    accesses: Vec::new(),
+                    trace: ToolTrace::default(),
                 }],
                 summary: None,
             }),

@@ -156,8 +156,8 @@ impl App {
         if matches!(stream, WireStream::Reply) && !self.accept_reply_event(&ev) {
             return;
         }
-        if let Some(agent) = ev.agent {
-            self.output.apply_sub_agent_event(agent, ev.body);
+        if !ev.agent.is_empty() {
+            self.output.apply_sub_agent_event(&ev.agent, ev.body);
             return;
         }
         let now = Instant::now();
@@ -542,9 +542,7 @@ impl App {
 /// events any stream may carry.
 fn turn_scoped_id(ev: &Event) -> Option<&str> {
     match ev {
-        Event {
-            id, agent: Some(_), ..
-        } => Some(id),
+        Event { id, agent, .. } if !agent.is_empty() => Some(id),
         Event {
             id,
             body:

@@ -1,5 +1,6 @@
 //! A relay's sub-agents, drawn in place of the `relay` tool block: one line each behind a
-//! marker, the latest turns of a running one beneath it, and how each ended.
+//! marker, the latest turns of a running one beneath it, and how each ended. A turn that
+//! is itself a relay is drawn as its own sub-agents, indented.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -63,11 +64,15 @@ impl RelayRun {
         }
     }
 
-    /// Record `body` as a turn of the step sub-agent `agent` is running; with none, it is
-    /// dropped.
-    pub(super) fn apply(&mut self, agent: AgentId, body: EventBody) {
-        if let Some(step) = self.steps.iter_mut().find(|step| step.is_run_by(agent)) {
-            step.apply(body);
+    /// Record `body` as the sub-agent streamed it that `path` leads to: the one running a
+    /// step here, then the sub-agents of each one's latest relay in turn. With no such
+    /// sub-agent, it is dropped.
+    pub(super) fn apply(&mut self, path: &[AgentId], body: EventBody) {
+        let Some((agent, below)) = path.split_first() else {
+            return;
+        };
+        if let Some(step) = self.steps.iter_mut().find(|step| step.is_run_by(*agent)) {
+            step.apply(below, body);
         }
     }
 
@@ -127,8 +132,13 @@ impl RelayStepTrace {
         };
     }
 
-    /// Record `body`, one event of the sub-agent's turn or one stored message of its history.
-    fn apply(&mut self, body: EventBody) {
+    /// Record `body`, one event of the sub-agent's turn or one stored message of its
+    /// history; with a path `below`, as the sub-agent's it leads to from its latest relay.
+    fn apply(&mut self, below: &[AgentId], body: EventBody) {
+        if !below.is_empty() {
+            self.transcript.apply_sub_agent_event(below, body);
+            return;
+        }
         match body {
             EventBody::ContextSize { total, .. } => self.tokens = Some(total),
             entry @ EventBody::HistoryEntry { .. } => self.transcript.push_history_entry(entry),
@@ -227,57 +237,75 @@ impl RelayStepTrace {
         }
     }
 
-    /// One row per tool call, message and compaction of its turn, oldest first.
-    fn turn_rows(&self, theme: &Theme) -> Vec<DetailRow> {
+    /// One detail per tool call, message and compaction of its turn, oldest first; a
+    /// relay it called is its sub-agents.
+    fn turns(&self, theme: &Theme) -> Vec<StepDetail<'_>> {
         self.transcript
             .items
             .iter()
             .filter_map(|item| match item {
-                OutputItem::Tool(block) => Some(call_row(block, theme)),
-                OutputItem::Assistant(text) => message_row(text, theme),
-                OutputItem::Compaction(block) => Some(compaction_row(block, theme)),
+                OutputItem::Tool(ToolBlock {
+                    relay: Some(run),
+                    state,
+                    ..
+                }) => Some(StepDetail::SubAgents {
+                    run,
+                    ended: !matches!(state, ToolState::Running { .. }),
+                }),
+                OutputItem::Tool(block) => Some(StepDetail::Row(call_row(block, theme))),
+                OutputItem::Assistant(text) => message_row(text, theme).map(StepDetail::Row),
+                OutputItem::Compaction(block) => {
+                    Some(StepDetail::Row(compaction_row(block, theme)))
+                }
                 _ => None,
             })
             .collect()
     }
 
-    /// The rows beneath its line: the latest turns while it runs, then how it ended. `all`
-    /// keeps every turn and names the file a report was saved to.
-    fn detail_rows(&self, all: bool, theme: &Theme) -> Vec<DetailRow> {
-        let mut rows = self.turn_rows(theme);
+    /// What is drawn beneath its line: the latest turns while it runs, then how it ended.
+    /// `all` keeps every turn and names the file a report was saved to.
+    fn details(&self, all: bool, theme: &Theme) -> Vec<StepDetail<'_>> {
+        let mut details = self.turns(theme);
         let shown = match (&self.state, all) {
-            (_, true) => rows.len(),
-            (StepState::Running { .. }, false) => TAIL_TURNS.min(rows.len()),
+            (_, true) => details.len(),
+            (StepState::Running { .. }, false) => TAIL_TURNS.min(details.len()),
             _ => 0,
         };
-        rows.drain(..rows.len() - shown);
+        details.drain(..details.len() - shown);
+        details.extend(self.end_rows(all, theme).into_iter().map(StepDetail::Row));
+        details
+    }
+
+    /// How it ended, once it has; `all` names the file a report was saved to.
+    fn end_rows(&self, all: bool, theme: &Theme) -> Vec<DetailRow> {
         match &self.state {
-            StepState::Pending | StepState::Running { .. } => {}
+            StepState::Pending | StepState::Running { .. } => Vec::new(),
             StepState::Finished {
                 elapsed,
                 outcome: RelayStepEnd::Answered { answer_file },
             } => {
-                rows.push(DetailRow::cut(
+                let done = DetailRow::cut(
                     format!("Done ({})", self.stats(*elapsed)),
                     theme.meta_style(),
-                ));
+                );
                 if all {
-                    rows.push(report_row(answer_file, theme));
+                    vec![done, report_row(answer_file, theme)]
+                } else {
+                    vec![done]
                 }
             }
             StepState::Finished {
                 elapsed,
                 outcome: RelayStepEnd::Failed { message },
-            } => rows.push(DetailRow::wrapped(
+            } => vec![DetailRow::wrapped(
                 format!(
                     "Failed: {} ({})",
                     escape_controls_single_line(message),
                     self.stats(*elapsed)
                 ),
                 theme.error_style(),
-            )),
+            )],
         }
-        rows
     }
 }
 
@@ -291,6 +319,16 @@ enum StepState {
     Finished {
         elapsed: Duration,
         outcome: RelayStepEnd,
+    },
+}
+
+/// One thing drawn beneath a sub-agent's line.
+enum StepDetail<'a> {
+    Row(DetailRow),
+    /// The sub-agents of a relay it called, whose tool call has `ended` or not.
+    SubAgents {
+        run: &'a RelayRun,
+        ended: bool,
     },
 }
 
@@ -320,8 +358,17 @@ impl DetailRow {
     }
 }
 
-/// Draw `run` as one line per sub-agent, each behind its marker with its rows beneath.
-/// `collapsed` leaves a running step its latest turns and a finished one only how it ended;
+/// How a relay's sub-agents are drawn, at every depth.
+#[derive(Clone, Copy)]
+struct TreeLayout<'a> {
+    /// Leaves a running step its latest turns and a finished one only how it ended.
+    collapsed: bool,
+    width: usize,
+    theme: &'a Theme,
+}
+
+/// Draw `run` as one line per sub-agent behind its marker, its rows beneath, a relay it
+/// called among them as that relay's sub-agents. `collapsed` is as [`TreeLayout`] says;
 /// `ended` says the relay's tool call is over.
 pub(super) fn render_relay_block(
     out: &mut Vec<Line<'static>>,
@@ -331,6 +378,23 @@ pub(super) fn render_relay_block(
     width: u16,
     theme: &Theme,
 ) {
+    let layout = TreeLayout {
+        collapsed,
+        width: usize::from(width),
+        theme,
+    };
+    push_sub_agents(out, run, ended, 0, layout);
+    out.push(Line::from(""));
+}
+
+/// Draw the sub-agents of `run`, whose tool call has `ended` or not, `indent` columns in.
+fn push_sub_agents(
+    out: &mut Vec<Line<'static>>,
+    run: &RelayRun,
+    ended: bool,
+    indent: usize,
+    layout: TreeLayout<'_>,
+) {
     let markers: Vec<String> = run.steps.iter().map(RelayStepTrace::marker).collect();
     let marker_cols = markers
         .iter()
@@ -338,19 +402,24 @@ pub(super) fn render_relay_block(
         .max()
         .unwrap_or(0)
         + 1;
-    let cols = usize::from(width).saturating_sub(marker_cols).max(1);
+    let beneath = indent + marker_cols;
+    let cols = layout.width.saturating_sub(beneath).max(1);
     for (step, marker) in run.steps.iter().zip(markers) {
         let mut spans = vec![Span::styled(
-            format!("{marker:marker_cols$}"),
-            step.marker_style(theme),
+            format!("{:indent$}{marker:marker_cols$}", ""),
+            step.marker_style(layout.theme),
         )];
-        spans.extend(step_spans(step, ended, cols, theme));
+        spans.extend(step_spans(step, ended, cols, layout.theme));
         out.push(Line::from(spans));
-        for row in step.detail_rows(!collapsed, theme) {
-            push_detail_row(out, &row, marker_cols, cols);
+        for detail in step.details(!layout.collapsed, layout.theme) {
+            match detail {
+                StepDetail::Row(row) => push_detail_row(out, &row, beneath, cols),
+                StepDetail::SubAgents { run, ended } => {
+                    push_sub_agents(out, run, ended, beneath, layout);
+                }
+            }
         }
     }
-    out.push(Line::from(""));
 }
 
 /// `{agent} · {description}{handed}{tail}` in `cols` columns, the description cut to fit

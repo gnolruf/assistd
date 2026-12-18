@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use assistd_ipc::{RelayStepEnd, RelayStepPlan};
+use assistd_memory::{AgentRunRecord, PersistedAgentRun, RunMessage, ToolOutcome, ToolTrace};
 
 use super::*;
 use crate::relay::tests::{leave_in_out, relay_tool};
@@ -398,33 +399,33 @@ fn relay_shown(events: &[Event]) -> Vec<RelayShown> {
     let mut shown = Vec::new();
     let mut call_args = None;
     for event in events {
-        match (event.agent, &event.body) {
-            (None, EventBody::RelayPlanned { steps }) => {
+        match (event.agent.as_slice(), &event.body) {
+            ([], EventBody::RelayPlanned { steps }) => {
                 shown.push(RelayShown::Planned(steps.clone()));
             }
-            (None, EventBody::RelayStepStarted { step, .. }) => {
+            ([], EventBody::RelayStepStarted { step, .. }) => {
                 shown.push(RelayShown::Started(*step));
             }
-            (None, EventBody::RelayStepEnded { step, end, .. }) => {
+            ([], EventBody::RelayStepEnded { step, end, .. }) => {
                 shown.push(RelayShown::Ended(*step, end.clone()));
             }
-            (Some(_), EventBody::Delta { text }) => match shown.last_mut() {
+            ([_], EventBody::Delta { text }) => match shown.last_mut() {
                 Some(RelayShown::Said(said)) => said.push_str(text),
                 _ => shown.push(RelayShown::Said(text.clone())),
             },
-            (Some(_), EventBody::ToolCall { args, .. }) => call_args = Some(args.clone()),
-            (Some(_), EventBody::ToolResult { result, .. }) => shown.push(RelayShown::Ran {
+            ([_], EventBody::ToolCall { args, .. }) => call_args = Some(args.clone()),
+            ([_], EventBody::ToolResult { result, .. }) => shown.push(RelayShown::Ran {
                 args: call_args.take(),
                 output: result.output.clone(),
                 exit_code: result.exit_code.into(),
             }),
-            (Some(_), EventBody::HistoryEntry { role, content, .. })
+            ([_], EventBody::HistoryEntry { role, content, .. })
                 if *role == Role::Assistant && !content.is_empty() =>
             {
                 shown.push(RelayShown::Said(content.clone()));
             }
             (
-                Some(_),
+                [_],
                 EventBody::HistoryEntry {
                     role: Role::Tool,
                     content,
@@ -512,6 +513,111 @@ async fn a_relay_turn_replays_its_sub_agent_as_streamed_and_undo_leaves_nothing_
     assert!(conv.load_agent_runs(branch).await.unwrap().is_empty());
     assert!(!answer_file.exists());
     assert!(!kept_copy.exists());
+}
+
+/// A run that answered with `reply` after a `relay` call of its own that started `own`.
+fn answered_run(reply: &str, own: Vec<PersistedAgentRun>) -> PersistedAgentRun {
+    let outcome = ToolOutcome {
+        exit_code: 0,
+        duration_ms: 5,
+    };
+    let message = |message, agent_runs| RunMessage {
+        message,
+        trace: ToolTrace {
+            agent_runs,
+            ..ToolTrace::default()
+        },
+    };
+    let mut messages = vec![message(PersistedMessage::user("the task"), Vec::new())];
+    if !own.is_empty() {
+        let relayed = PersistedMessage::tool_result("its report", "c-own", "relay", outcome, false);
+        messages.push(message(relayed, own));
+    }
+    messages.push(message(
+        PersistedMessage::assistant_text(reply, None),
+        Vec::new(),
+    ));
+    PersistedAgentRun {
+        description: reply.into(),
+        task: "the task".into(),
+        agent: "file_review".into(),
+        after: Vec::new(),
+        record: Some(AgentRunRecord {
+            end: RelayStepEnd::Answered {
+                answer_file: "/data/relay.txt".into(),
+            },
+            duration_ms: 9,
+            tokens: None,
+            messages,
+            summary: None,
+        }),
+    }
+}
+
+#[tokio::test]
+async fn a_stored_relay_replays_the_runs_its_sub_agents_started_under_the_path_to_each() {
+    let (state, conv, _session, branch) = fresh_branch_state().await;
+    let turn = conv
+        .begin_turn(branch, PersistedMessage::user("review it"))
+        .await
+        .unwrap()
+        .turn;
+    let outcome = ToolOutcome {
+        exit_code: 0,
+        duration_ms: 40,
+    };
+    let relayed = PersistedMessage::tool_result("the report", "c-1", "relay", outcome, false);
+    let runs = vec![
+        answered_run("Skipped.", Vec::new()),
+        answered_run("Outer.", vec![answered_run("Inner.", Vec::new())]),
+    ];
+    let trace = ToolTrace {
+        agent_runs: runs,
+        ..ToolTrace::default()
+    };
+    conv.append_tool_result(branch, turn, relayed, trace)
+        .await
+        .unwrap();
+
+    let switch = RequestBody::Switch {
+        target: "main".into(),
+    };
+    let (res, replayed) = dispatch(&state, Request::new("rs", switch)).await;
+    res.unwrap();
+
+    let relayed: Vec<(Vec<u32>, String)> = replayed
+        .iter()
+        .filter_map(|event| {
+            let shown = match &event.body {
+                EventBody::RelayPlanned { steps } => format!("planned {}", steps.len()),
+                EventBody::RelayStepStarted { step, sub_agent } => {
+                    format!("started {step} as {sub_agent}")
+                }
+                EventBody::RelayStepEnded { step, .. } => format!("ended {step}"),
+                EventBody::HistoryEntry { content, .. } => content.clone(),
+                _ => return None,
+            };
+            let path = event.agent.iter().map(|agent| agent.0).collect();
+            Some((path, shown))
+        })
+        .skip(2)
+        .collect();
+    let expected = [
+        (vec![], "planned 2"),
+        (vec![], "started 1 as 1"),
+        (vec![1], "Skipped."),
+        (vec![], "ended 1"),
+        (vec![], "started 2 as 2"),
+        (vec![2], "its report"),
+        (vec![2], "planned 1"),
+        (vec![2], "started 1 as 1"),
+        (vec![2, 1], "Inner."),
+        (vec![2], "ended 1"),
+        (vec![2], "Outer."),
+        (vec![], "ended 2"),
+    ]
+    .map(|(path, shown)| (path, shown.to_string()));
+    assert_eq!(relayed, expected);
 }
 
 #[tokio::test]

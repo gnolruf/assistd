@@ -406,7 +406,7 @@ pub(crate) mod tests {
     use tokio_util::sync::CancellationToken;
 
     use assistd_config::{AgentCatalog, Config, ToolsOutputConfig};
-    use assistd_ipc::{Access, Event, EventBody, Handoff, RAISE_TOOL, RelayStepEnd};
+    use assistd_ipc::{Access, AgentId, Event, EventBody, Handoff, RAISE_TOOL, RelayStepEnd};
     use assistd_llm::{
         Gate, LlmBackend, LlmError, ScriptedBackend, SlotAssignment, SlotDir, SlotHolder,
         SlotStash, Step, ToolCall,
@@ -1268,8 +1268,14 @@ pub(crate) mod tests {
         assert!(after.starts_with(dir.path().join("answers")), "{after:?}");
     }
 
-    /// What a client of the turn that makes `relay` run `step` as tool call `c-relay` is sent.
-    async fn events_sent_to_the_client(relay: &RelayTool, step: Value, dir: &Path) -> Vec<Event> {
+    /// What a client of the turn is sent when `relay` runs `step` as tool call `c-relay`
+    /// of the turn's own agent, or of its sub-agent `caller` when one is named.
+    async fn events_sent_to_the_client(
+        relay: &RelayTool,
+        step: Value,
+        caller: Option<AgentId>,
+        dir: &Path,
+    ) -> Vec<Event> {
         let handle = SqliteHandle::open(&dir.join("memory.db")).await.unwrap();
         let transcript = Arc::new(TranscriptLog::new(
             Arc::new(SqliteTranscriptStore::new(handle)),
@@ -1285,7 +1291,10 @@ pub(crate) mod tests {
         let (turn_tx, turn_rx) = mpsc::channel(8);
         let relayed = async {
             let turn = TurnContext::default().in_call(turn_tx, "c-relay", Arc::default());
-            relay.invoke(&turn, step).await.unwrap()
+            match caller {
+                Some(caller) => invoke_as_sub_agent(relay, step, &turn, caller).await,
+                None => relay.invoke(&turn, step).await.unwrap(),
+            }
         };
         let cancel = CancellationToken::new();
         let (output, _reply) = tokio::join!(relayed, driver.drive(turn_rx, &cancel));
@@ -1295,6 +1304,66 @@ pub(crate) mod tests {
             sent.push(event);
         }
         sent
+    }
+
+    /// Run `step` as a tool call of `turn`'s sub-agent `caller`, whose stream reaches
+    /// `turn`'s as a sub-agent's does.
+    async fn invoke_as_sub_agent(
+        relay: &RelayTool,
+        step: Value,
+        turn: &TurnContext,
+        caller: AgentId,
+    ) -> ToolOutput {
+        let (caller_tx, mut caller_rx) = mpsc::channel(8);
+        let relayed = async move {
+            let in_call = turn
+                .clone()
+                .for_agent()
+                .in_call(caller_tx, "c-own", Arc::default());
+            relay.invoke(&in_call, step).await.unwrap()
+        };
+        let streamed = async {
+            while let Some(event) = caller_rx.recv().await {
+                turn.emit_from(caller, event).await;
+            }
+        };
+        tokio::join!(relayed, streamed).0
+    }
+
+    #[tokio::test]
+    async fn a_relay_called_by_a_sub_agent_reaches_the_client_under_the_path_through_its_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub_agent = ScriptedBackend::default().then_replying("A missing lock.");
+        let handed_out = Arc::new(sub_agent) as Arc<dyn LlmBackend>;
+        let parent = Arc::new(ScriptedBackend::default().handing_out([handed_out]));
+        let relay = relay_tool(&parent, dir.path());
+        let step =
+            json!({"description": "test", "task": "find the cause", "agent": "file_review" });
+        let caller = AgentId(7);
+
+        let sent = events_sent_to_the_client(&relay, step, Some(caller), dir.path()).await;
+
+        let started = sent.iter().find_map(|event| match event.body {
+            EventBody::RelayStepStarted { step: 1, sub_agent } if event.agent == [caller] => {
+                Some(sub_agent)
+            }
+            _ => None,
+        });
+        let sub_agent = started.expect("the step started under its caller");
+        let said: String = sent
+            .iter()
+            .filter(|event| event.agent == [caller, sub_agent])
+            .filter_map(|event| match &event.body {
+                EventBody::Delta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, "A missing lock.");
+        assert!(
+            sent.iter()
+                .all(|event| event.agent.first() == Some(&caller)),
+            "{sent:?}"
+        );
     }
 
     #[tokio::test]
@@ -1311,7 +1380,7 @@ pub(crate) mod tests {
         let step =
             json!({"description": "test", "task": "find the cause", "agent": "file_review" });
 
-        let sent = events_sent_to_the_client(&relay, step, dir.path()).await;
+        let sent = events_sent_to_the_client(&relay, step, None, dir.path()).await;
 
         let started = sent.iter().find_map(|event| match event.body {
             EventBody::RelayStepStarted { step: 1, sub_agent } => Some(sub_agent),
@@ -1320,8 +1389,8 @@ pub(crate) mod tests {
         let sub_agent = started.expect("the step started");
         let streamed: Vec<&EventBody> = sent
             .iter()
-            .filter(|event| event.agent.is_some())
-            .inspect(|event| assert_eq!(event.agent, Some(sub_agent), "{event:?}"))
+            .filter(|event| !event.agent.is_empty())
+            .inspect(|event| assert_eq!(event.agent, [sub_agent], "{event:?}"))
             .map(|event| &event.body)
             .filter(|body| matches!(body, EventBody::Delta { .. } | EventBody::StepDiscarded))
             .collect();
@@ -1339,9 +1408,10 @@ pub(crate) mod tests {
         );
         assert!(
             matches!(
-                sent.last().map(|event| (&event.agent, &event.body)),
+                sent.last()
+                    .map(|event| (event.agent.as_slice(), &event.body)),
                 Some((
-                    None,
+                    [],
                     EventBody::RelayStepEnded {
                         step: 1,
                         end: RelayStepEnd::Answered { .. },

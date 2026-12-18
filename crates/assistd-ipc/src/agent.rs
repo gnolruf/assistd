@@ -12,7 +12,7 @@ use crate::{
     Access, Component, RelayStepEnd, RelayStepPlan, StatusKind, StatusSeverity, ToolReport,
 };
 
-/// A sub-agent of one turn, numbered from 1 in the order the turn started them.
+/// A sub-agent of one agent's turn, numbered from 1 in the order that agent started them.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 pub struct AgentId(pub u32);
@@ -88,7 +88,7 @@ pub enum LlmEvent {
     /// The task a sub-agent's run was handed, streamed before its first step.
     Task { text: String },
     /// `event` as sub-agent `agent` streamed it, inside tool call `call_id` of the agent
-    /// whose stream this is.
+    /// whose stream this is; itself a `FromAgent` when a sub-agent of `agent` streamed it.
     FromAgent {
         agent: AgentId,
         call_id: String,

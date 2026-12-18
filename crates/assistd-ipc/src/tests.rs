@@ -289,7 +289,7 @@ fn relay_history_event_cases() -> Vec<(Event, &'static str)> {
     vec![(
         Event::from_agent(
             "r",
-            AgentId(2),
+            vec![AgentId(2)],
             EventBody::HistoryEntry {
                 seq: 2,
                 role: Role::Tool,
@@ -304,7 +304,7 @@ fn relay_history_event_cases() -> Vec<(Event, &'static str)> {
                 turn_stats: None,
             },
         ),
-        r#"{"id":"r","agent":2,"type":"history_entry","seq":2,"role":"tool","content":"hit","tool_name":"run","tool_args":{"command":"web search it"},"exit_code":0,"duration_ms":40,"compaction_ms":900}"#,
+        r#"{"id":"r","agent":[2],"type":"history_entry","seq":2,"role":"tool","content":"hit","tool_name":"run","tool_args":{"command":"web search it"},"exit_code":0,"duration_ms":40,"compaction_ms":900}"#,
     )]
 }
 
@@ -533,12 +533,16 @@ fn relay_and_sub_agent_event_cases() -> Vec<(Event, &'static str)> {
             r#"{"id":"r","type":"relay_step_ended","step":1,"end":{"kind":"failed","message":"down"},"duration_ms":8000}"#,
         ),
         (
-            Event::from_agent("r", AgentId(3), EventBody::Delta { text: "hi".into() }),
-            r#"{"id":"r","agent":3,"type":"delta","text":"hi"}"#,
+            Event::from_agent(
+                "r",
+                vec![AgentId(3)],
+                EventBody::Delta { text: "hi".into() },
+            ),
+            r#"{"id":"r","agent":[3],"type":"delta","text":"hi"}"#,
         ),
         (
-            Event::from_agent("r", AgentId(3), EventBody::StepDiscarded),
-            r#"{"id":"r","agent":3,"type":"step_discarded"}"#,
+            Event::from_agent("r", vec![AgentId(3), AgentId(1)], EventBody::StepDiscarded),
+            r#"{"id":"r","agent":[3,1],"type":"step_discarded"}"#,
         ),
         (
             event(EventBody::StepDiscarded),
