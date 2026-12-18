@@ -446,7 +446,7 @@ fn entry_name(server: &ServerEntry) -> Option<&str> {
 mod tests {
     use std::slice;
 
-    use assistd_config::Config;
+    use assistd_config::{AgentTool, AgentTools, Config};
 
     use super::*;
 
@@ -458,6 +458,14 @@ mod tests {
         for c in text.chars() {
             press(panel, KeyCode::Char(c));
         }
+    }
+
+    /// The form's tool rows from its first down to `web`.
+    fn tools_through_web() -> impl Iterator<Item = &'static str> {
+        AgentTool::ALL
+            .into_iter()
+            .take_while(|tool| *tool <= AgentTool::Web)
+            .map(AgentTool::as_str)
     }
 
     fn file_agents(panel: &AgentsPanel) -> Vec<&AgentSpec> {
@@ -489,7 +497,7 @@ mod tests {
         press(&mut panel, KeyCode::Enter);
         typed(&mut panel, "Read the notes.");
         press(&mut panel, KeyCode::Enter);
-        for _ in ["read", "web access"] {
+        for _ in tools_through_web() {
             press(&mut panel, KeyCode::Down);
         }
         press(&mut panel, KeyCode::Right);
@@ -504,14 +512,11 @@ mod tests {
         assert!(matches!(panel.feedback(), Some(Feedback::Error(_))));
         assert!(file_agents(&panel).is_empty());
 
-        for _ in [
-            "sites",
-            "web access",
-            "read",
+        for _ in ["sites"].into_iter().chain(tools_through_web()).chain([
             "prompt",
             "description",
             "name",
-        ] {
+        ]) {
             press(&mut panel, KeyCode::Up);
         }
         for _ in "Web Research".chars() {
@@ -525,7 +530,7 @@ mod tests {
         assert_eq!(notes.name.as_str(), "release_notes");
         assert_eq!(notes.display_name, "Release Notes");
         assert_eq!(notes.prompt, "Read the notes.");
-        assert!(notes.capabilities.web_access && !notes.capabilities.read);
+        assert_eq!(notes.tools, AgentTools::local().with(AgentTool::Web));
         assert_eq!(notes.sites, ["docs.rs"]);
         assert!(matches!(panel.selected_row(), AgentRow::Agent(agent) if agent.name == notes.name));
 
@@ -567,13 +572,11 @@ mod tests {
         typed(&mut panel, "notes");
         press(&mut panel, KeyCode::Down);
         typed(&mut panel, "For reading my notes.");
-        for _ in [
-            "prompt",
-            "read",
-            "web access",
-            "index search",
-            "mcp servers",
-        ] {
+        for _ in ["prompt"]
+            .into_iter()
+            .chain(AgentTool::ALL.map(AgentTool::as_str))
+            .chain(["mcp servers"])
+        {
             press(&mut panel, KeyCode::Down);
         }
         press(&mut panel, KeyCode::Enter);
@@ -594,9 +597,6 @@ mod tests {
         let [notes] = file_agents(&panel)[..] else {
             panic!("one agent must be saved: {:?}", panel.catalog().agents);
         };
-        assert_eq!(
-            notes.capabilities.mcp_servers,
-            slice::from_ref(&server.name)
-        );
+        assert_eq!(notes.mcp_servers, slice::from_ref(&server.name));
     }
 }

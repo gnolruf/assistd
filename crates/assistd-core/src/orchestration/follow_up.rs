@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use tracing::info;
 
+use assistd_config::AgentTool;
 use assistd_ipc::LlmEvent;
 use assistd_tools::{HostReads, TurnContext};
 
@@ -31,7 +32,7 @@ impl Orchestrator {
                 return CallEnd::refused(format!("[error] relay: {error}"));
             }
         };
-        let on_web = sub_agent.spec.capabilities.web_access;
+        let on_web = sub_agent.spec.tools.holds(AgentTool::Web);
         if on_web && !self.web_tasks_confirmed(&[&brief.task], turn).await {
             kept::keep(Some(name), sub_agent);
             return CallEnd::refused(WEB_RELAY_DECLINED);

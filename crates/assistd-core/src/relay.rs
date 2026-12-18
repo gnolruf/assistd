@@ -348,7 +348,7 @@ fn step_schema(agents: &[&str]) -> Value {
 
 /// What a sub-agent started from `spec` can touch, as the model is told.
 fn reach_described(spec: &AgentSpec) -> String {
-    let permissions = Permissions::from(&spec.capabilities);
+    let permissions = Permissions::from(spec);
     let mut clauses = vec![
         if permissions.read {
             "sees the files and directories listed in `inputs`, read-only, and no other \
@@ -358,6 +358,9 @@ fn reach_described(spec: &AgentSpec) -> String {
         }
         .to_string(),
     ];
+    if !spec.tools.makes_files() {
+        clauses.push("leaves no files".into());
+    }
     if permissions.index_search {
         clauses.push("can search the indexed documents, saved memories and past sessions".into());
     }
@@ -1155,7 +1158,7 @@ pub(crate) mod tests {
         let agents_dir = tempfile::tempdir().unwrap();
         std::fs::write(
             agents_dir.path().join("searcher.toml"),
-            "description = \"For searching the web.\"\ncapabilities = [\"web_access\"]\n",
+            "description = \"For searching the web.\"\ntools = [\"web\"]\n",
         )
         .unwrap();
         let catalog = AgentCatalog::load(agents_dir.path(), &Config::default());
@@ -1384,8 +1387,8 @@ pub(crate) mod tests {
         std::fs::write(&log, "disk full at 03:12").unwrap();
         std::fs::write(
             agents_dir.path().join("log_reader.toml"),
-            "description = \"For reading my service logs.\"\ncapabilities = [\"read\"]\n\
-             commands = [\"cat\"]\nprompt = \"You read the logs of my services.\"\n",
+            "description = \"For reading my service logs.\"\ntools = [\"cat\"]\n\
+             prompt = \"You read the logs of my services.\"\n",
         )
         .unwrap();
         let catalog = AgentCatalog::load(agents_dir.path(), &Config::default());

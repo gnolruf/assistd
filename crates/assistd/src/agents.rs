@@ -52,17 +52,16 @@ fn origin(agent: &AgentSpec) -> String {
     }
 }
 
-/// The agent's capabilities and MCP servers, comma-separated; `-` when it has none.
+/// The agent's tools and MCP servers, comma-separated; `-` when it has none.
 fn reach(agent: &AgentSpec) -> String {
-    let capabilities = &agent.capabilities;
-    let servers = capabilities
+    let servers = agent
         .mcp_servers
         .iter()
         .map(|server| format!("mcp:{}", server.as_str()));
-    let reach: Vec<String> = capabilities
-        .names()
-        .into_iter()
-        .map(str::to_owned)
+    let reach: Vec<String> = agent
+        .tools
+        .iter()
+        .map(|tool| tool.as_str().to_owned())
         .chain(servers)
         .collect();
     if reach.is_empty() {

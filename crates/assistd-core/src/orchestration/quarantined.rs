@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use assistd_config::AgentSpec;
+use assistd_config::{AgentSpec, AgentTool, AgentTools};
 use assistd_ipc::{Access, HostName};
 use assistd_llm::SlotAssignment;
 use assistd_tools::{
@@ -50,6 +50,21 @@ const SPOKEN_SITES_NOTE: &str = " Searching is free, but the user is interrupted
      out loud before a page is fetched from any other site not yet approved, so fetch from \
      one only when the task cannot be answered well without it, and stop looking once you \
      can answer.";
+
+/// What a sub-agent that reads files and can make them is told of changing one it was
+/// handed.
+const CHANGED_COPIES_NOTE: &str = " A file handed to you cannot be changed where it is: when \
+     the task asks for a changed file, copy it into your home directory, change the copy \
+     and hand that over.";
+
+/// What a sub-agent with no command that makes a file is told of what it hands over.
+const NO_FILES_NOTE: &str = " You have no command that creates or changes a file, so your \
+     final message is all the caller gets.";
+
+/// What a sub-agent that can make files is told to do about compaction.
+const KEEP_NOTES: &str = " Keep notes of what you find in a file in your home directory as \
+     you go, and read them back before you answer, so that compaction and a run that is cut \
+     off lose less.";
 
 /// What one sub-agent works in: its quarantine, the inputs shown there, the sites it was
 /// handed, and where its reads of this machine are recorded.
@@ -129,15 +144,16 @@ impl Orchestrator {
         let tools = self.subagent_tools(world.quarantine, gate, spec, &permissions, turn);
         let reach = [
             world.files_note(&permissions),
-            self.index_note(&permissions),
+            self.index_note(&spec.tools),
             mcp_tools_note(&tools),
             world.network_note(&permissions, turn.granted_hosts().is_some()),
+            kept_files_note(&spec.tools, world.quarantine),
         ]
         .join("");
         let limits = AgentLimits::default();
-        let budgets = budgets_note(limits, report_tokens);
+        let budgets = budgets_note(limits, report_tokens, spec.tools.makes_files());
         AgentDefinition {
-            system_prompt: subagent_prompt(&spec.prompt, &budgets, &reach, world.quarantine),
+            system_prompt: subagent_prompt(&spec.prompt, &budgets, &reach),
             permissions,
             tools: Arc::new(tools),
             planning_tools: None,
@@ -154,9 +170,9 @@ impl Orchestrator {
         }
     }
 
-    /// `run` over the quarantine's commands, with `docs` and `search` when `permissions`
-    /// let it query the index, less the commands `spec` does not offer, and the MCP tools
-    /// `permissions` allow out of those `turn`'s agent is offered.
+    /// `run` over those of the quarantine's commands, and of `docs` and `search`, that
+    /// `spec` lists as its tools, and the MCP tools `permissions` allow out of those
+    /// `turn`'s agent is offered.
     fn subagent_tools(
         &self,
         quarantine: &Quarantine,
@@ -178,7 +194,7 @@ impl Orchestrator {
                 commands.register(stored_search.clone());
             }
         }
-        commands.retain(|command| offers_command(spec, command));
+        commands.retain(|command| spec.tools.iter().any(|tool| tool.as_str() == command));
         let run = RunTool::new(Arc::new(commands), Arc::clone(&output_cap))
             .with_scratch_dir(&quarantine.home_dir());
         let mut tools = ToolRegistry::with_output_cap(output_cap);
@@ -189,19 +205,18 @@ impl Orchestrator {
         tools
     }
 
-    /// What a sub-agent that may query the index is told of the commands it has for it.
-    fn index_note(&self, permissions: &Permissions) -> String {
-        if !permissions.index_search {
-            return String::new();
-        }
-        match (&self.policy.docs, &self.policy.stored_search) {
-            (Some(_), Some(_)) => {
+    /// What a sub-agent holding `tools` is told of the commands it has for the index.
+    fn index_note(&self, tools: &AgentTools) -> String {
+        let docs = self.policy.docs.is_some() && tools.holds(AgentTool::Docs);
+        let search = self.policy.stored_search.is_some() && tools.holds(AgentTool::Search);
+        match (docs, search) {
+            (true, true) => {
                 " `search` ranks what this machine has indexed and saved, and `docs` reads an \
                  indexed document."
             }
-            (None, Some(_)) => " `search` ranks what this machine has indexed and saved.",
-            (Some(_), None) => " `docs` reads a document this machine has indexed.",
-            (None, None) => "",
+            (false, true) => " `search` ranks what this machine has indexed and saved.",
+            (true, false) => " `docs` reads a document this machine has indexed.",
+            (false, false) => "",
         }
         .to_string()
     }
@@ -247,23 +262,10 @@ pub(super) fn mounted_at(input_dir: &Path, inputs: &[MountedInput], source: &Pat
         .map_or_else(|| source.to_path_buf(), |input| input_dir.join(&input.name))
 }
 
-/// The prompt of a sub-agent held to `budgets` that reaches what `reach` says and works in
-/// `quarantine`: what every sub-agent is told, then `own_instructions`, its definition's.
-fn subagent_prompt(
-    own_instructions: &str,
-    budgets: &str,
-    reach: &str,
-    quarantine: &Quarantine,
-) -> String {
-    let fixed = format!(
-        "{SUBAGENT_PROMPT}{reach} Your home directory {} is yours to write in. Put the files \
-         the caller should have in {}: when you finish, up to {MAX_KEPT_FILES} regular files \
-         and {} in all are handed over from there with their sizes, so say in your final \
-         message what each one is.\n{budgets}",
-        quarantine.home_dir().display(),
-        quarantine.out_dir().display(),
-        human_size(MAX_KEPT_BYTES),
-    );
+/// The prompt of a sub-agent held to `budgets` that reaches what `reach` says: what every
+/// sub-agent is told, then `own_instructions`, its definition's.
+fn subagent_prompt(own_instructions: &str, budgets: &str, reach: &str) -> String {
+    let fixed = format!("{SUBAGENT_PROMPT}{reach}\n{budgets}");
     if own_instructions.is_empty() {
         fixed
     } else {
@@ -271,12 +273,26 @@ fn subagent_prompt(
     }
 }
 
-/// Whether `run` offers a sub-agent started from `spec` the command named `command`, when
-/// its capabilities give it.
-fn offers_command(spec: &AgentSpec, command: &str) -> bool {
-    spec.commands
-        .as_ref()
-        .is_none_or(|allowed| allowed.iter().any(|allowed| allowed.as_str() == command))
+/// What a sub-agent holding `tools` is told of the files it can make in `quarantine` and
+/// leave for the caller.
+fn kept_files_note(tools: &AgentTools, quarantine: &Quarantine) -> String {
+    if !tools.makes_files() {
+        return NO_FILES_NOTE.to_string();
+    }
+    format!(
+        " Your home directory {} is yours to write in. Put the files the caller should have \
+         in {}: when you finish, up to {MAX_KEPT_FILES} regular files and {} in all are \
+         handed over from there with their sizes, so say in your final message what each \
+         one is.{}",
+        quarantine.home_dir().display(),
+        quarantine.out_dir().display(),
+        human_size(MAX_KEPT_BYTES),
+        if tools.reads_files() {
+            CHANGED_COPIES_NOTE
+        } else {
+            ""
+        }
+    )
 }
 
 /// What a sub-agent is told of the MCP tools among `tools`; nothing when there are none.
@@ -296,8 +312,8 @@ fn mcp_tools_note(tools: &ToolRegistry) -> String {
 
 /// What a sub-agent is told of the shape its answer takes and the limits it works within,
 /// when `report_tokens` of its final message are sure to be shown: about three words to
-/// four tokens, in tens.
-fn budgets_note(limits: AgentLimits, report_tokens: u32) -> String {
+/// four tokens, in tens. One that `keeps_notes` can write them to a file.
+fn budgets_note(limits: AgentLimits, report_tokens: u32, keeps_notes: bool) -> String {
     let tool_steps = limits.tool_steps;
     let report_words =
         (report_tokens.saturating_mul(3) / 4 / 10 * 10).clamp(REPORT_WORDS_MIN, REPORT_WORDS);
@@ -312,9 +328,8 @@ fn budgets_note(limits: AgentLimits, report_tokens: u32) -> String {
          - Tool steps: {tool_steps}. After the last your tools are withdrawn and you \
          must answer from what you have.\n\
          - Context: when your history grows long it is compacted and loses detail each \
-         time. Keep notes of what you find in a file in your home directory as you go, and \
-         read them back before you answer, so that compaction and a run that is cut off \
-         lose less."
+         time.{}",
+        if keeps_notes { KEEP_NOTES } else { "" }
     )
 }
 

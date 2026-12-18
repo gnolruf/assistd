@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use assistd_config::{AgentCapabilities, AgentSpec, FORK_AGENT_NAME};
+use assistd_config::{AgentSpec, AgentTool, FORK_AGENT_NAME};
 use assistd_ipc::{HostName, RelayStepPlan};
 use assistd_tools::{MountedInput, ToolError};
 
@@ -152,8 +152,9 @@ impl Step {
     /// Whether the sub-agent is shown anything of this machine's: inputs, the index, or
     /// the tools of an MCP server.
     fn reaches_host_data(&self) -> bool {
-        let capabilities = &self.spec.capabilities;
-        !self.inputs.is_empty() || capabilities.index_search || !capabilities.mcp_servers.is_empty()
+        !self.inputs.is_empty()
+            || self.spec.tools.searches_index()
+            || !self.spec.mcp_servers.is_empty()
     }
 
     /// The step `args` describes as step `number` of its plan, counted from 1. Refuses an
@@ -181,13 +182,12 @@ impl Step {
                     quoted_names(agents, |_| true)
                 )
             })?;
-        let capabilities = &spec.capabilities;
-        if !capabilities.read && !inputs.is_empty() {
+        if !spec.tools.reads_files() && !inputs.is_empty() {
             return Err(format!(
                 "a \"{}\" relay gets no `inputs`: it is handed no files. Relay the files \
                  with {} instead.",
                 spec.name.as_str(),
-                quoted_names(agents, |capabilities| capabilities.read)
+                quoted_names(agents, |spec| spec.tools.reads_files())
             ));
         }
         let search_only = args
@@ -195,7 +195,7 @@ impl Step {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let step_sites = parse_sites(args)?;
-        if !capabilities.web_access && !step_sites.is_empty() {
+        if !spec.tools.holds(AgentTool::Web) && !step_sites.is_empty() {
             return Err(format!(
                 "a \"{}\" relay gets no `sites`: it has no network",
                 spec.name.as_str()
@@ -372,12 +372,12 @@ fn parse_sites(args: &Value) -> Result<Vec<HostName>, String> {
         .collect()
 }
 
-/// The quoted names of those of `agents` whose capabilities `wanted` accepts, as a list
-/// for the model to read.
-fn quoted_names(agents: &[Arc<AgentSpec>], wanted: impl Fn(&AgentCapabilities) -> bool) -> String {
+/// The quoted names of those of `agents` that `wanted` accepts, as a list for the model to
+/// read.
+fn quoted_names(agents: &[Arc<AgentSpec>], wanted: impl Fn(&AgentSpec) -> bool) -> String {
     agents
         .iter()
-        .filter(|spec| wanted(&spec.capabilities))
+        .filter(|spec| wanted(spec))
         .map(|spec| format!("\"{}\"", spec.name.as_str()))
         .collect::<Vec<_>>()
         .join(", ")

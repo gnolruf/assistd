@@ -93,7 +93,7 @@ impl OfferedAgents {
         else {
             return Err(HandoffRefused::UnknownAgent(handoff.agent));
         };
-        if !spec.capabilities.read && !handoff.inputs.is_empty() {
+        if !spec.tools.reads_files() && !handoff.inputs.is_empty() {
             return Err(HandoffRefused::ReadsNoFiles(handoff.agent));
         }
         let limit = self.input_limit_tokens;
@@ -111,7 +111,7 @@ impl OfferedAgents {
             .map(|spec| OfferedAgent {
                 name: spec.name.as_str().to_owned(),
                 description: spec.description.clone(),
-                reads_files: spec.capabilities.read,
+                reads_files: spec.tools.reads_files(),
             })
             .collect()
     }
