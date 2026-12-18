@@ -8,6 +8,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use assistd_config::AgentSpec;
+use assistd_llm::SubAgentHolder;
 use assistd_tools::{HostReads, Quarantine};
 
 use super::Agent;
@@ -17,10 +18,13 @@ tokio::task_local! {
     static KEPT: Mutex<KeptSubAgents>;
 }
 
-/// A sub-agent and what it works in: dropping it removes its quarantine.
+/// A sub-agent and what it works in: dropping it removes its quarantine and its saved
+/// slot state.
 #[derive(Debug)]
 pub(crate) struct SubAgent {
     pub(crate) agent: Agent,
+    /// What the main lane's slot is kept under for it while another agent uses the slot.
+    pub(crate) slot: SubAgentHolder,
     /// The definition it was started from.
     pub(crate) spec: Arc<AgentSpec>,
     pub(crate) quarantine: Arc<Quarantine>,

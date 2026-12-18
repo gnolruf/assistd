@@ -346,19 +346,26 @@ sends it as a bearer token. The model server's `--slot-save-path` is a
 mode-0700 `$XDG_CACHE_HOME/assistd/slots` that the daemon empties at
 startup and before every spawn, since a saved slot is only valid for the
 server that wrote it. `SlotStash` keeps one file in it per holder set
-aside, a `SlotHolder` (`Main`, `TaskRun`). Before each request a
-backend with a holder calls `switch_to`, which saves the slot for whichever
-holder has it and restores the target's file (skipping the restore
-if the child changed since the save), deleting the file once restored.
-`set_aside` saves the holder and leaves the slot to requests made for no
-holder, and the holder's next `switch_to` restores it. A relay's sub-agent
-has the slot set aside whenever it decodes on the main lane, whatever the
-slot count, since its requests are pinned to that lane's slot.
-`preserve_across` wraps a group of such requests in a `set_aside` and the
-restore: a one-shot request names no slot, so it is wrapped only while the
-server has one slot.
-A file is deleted when its holder ends (a finished run, `/new`),
-and past two suspended runs the oldest run's file is dropped. The stash applies
+aside, a `SlotHolder` (`Main`, `TaskRun`, `TaskRefine`, `SubAgent`). Before
+each request a backend with a holder calls `switch_to`, which saves the slot
+for whichever holder has it and restores the target's file (skipping the
+restore if the child changed since the save), deleting the file once restored.
+A relay's sub-agent is a holder whenever it decodes on the main lane, whatever
+the slot count, under a `SubAgentHolder` the stash numbers: its state is saved
+when a request of another agent takes the slot, its caller's or a sub-agent's
+of its own, and restored before its next model step.
+`preserve_across` saves the holder, leaves the slot to a group of requests
+made for no holder, and restores it: a one-shot request names no slot, so it
+is wrapped only while the server has one slot.
+A file is deleted when its holder ends (a finished run, `/new`, a sub-agent
+that is dropped). Past two suspended runs the oldest run's file is dropped, and
+past four sub-agents at rest, those whose run has reported and that are kept
+for a follow-up, the file of the one set aside longest ago. A sub-agent set
+aside in the middle of its run, which waits on a sub-agent of its own or on
+the user's turn, always keeps its file. A file runs to about 3 GB, which is
+what the bounds are for, and saving or restoring one takes under a second
+where processing its history again takes up to a minute and a half, so no
+history is too short to stash. The stash applies
 these transitions one at a time on a task it owns, so one that has begun
 finishes even when the turn that asked for it is interrupted. Any failure only
 costs re-processing that holder's context. `assistd-utils`'s `ChildServer`
@@ -803,7 +810,7 @@ such as a crate or module, with independent parts as steps of one plan that
 name no earlier step, and a wide fan-out ended by one step that joins it. Each call
 creates a fresh `Quarantine` under `~/.cache/assistd/relays` (emptied at daemon
 start), gives the sub-agent a registry holding `run` over the quarantine's
-commands and whatever its permissions add, and pins its requests to the slot
+commands and whatever its permissions add, and sends its requests to the slot
 of the lane its run has a seat on.
 
 A sub-agent's run, a plan's step or a follow-up, takes a seat before it
@@ -811,10 +818,12 @@ starts and keeps it until it has reported. The seat is a lane of the run's
 own when the queue grants its sub-agent entry one, which leaves the calling
 turn's slot and the prompt cached there alone. Otherwise it is the calling
 turn's lane, which the sub-agents of a call use one at a time: the main
-lane's slot, set aside in the `SlotStash`, for a user turn, and for a task
-run the slot of whichever lane the run holds at each model step. A
-sub-agent on a task lane's slot replaces the run's cached prompt there,
-which the run processes again at its next step. Only a user turn's
+lane's slot for a user turn, and for a task run the slot of whichever lane
+the run holds at each model step. On the main lane's slot the caller and
+the sub-agent are each a holder in the `SlotStash`, so neither processes its
+history again when the slot comes back to it. A sub-agent on another lane's
+slot is pinned there and nothing is kept for it: on a task lane it replaces
+the run's cached prompt, which the run processes again at its next step. Only a user turn's
 `TurnContext` carries `SpareLanes`, so a task run's sub-agents always take
 its own lane: a prompt of theirs parks the whole run, which gives up its
 lane and its hold on the model being awake.
@@ -888,8 +897,11 @@ this machine from then on, given a `HostReads` if it had none, so its later
 fetches ask and its answers save among the relays that hold host data. A plan keeps the sub-agent of each sink, named on that sink's report, and a fork is
 never kept. The registry is dropped when the calling run ends (a task run's
 when the run does), which removes the quarantines; a `continue` after that is
-refused with a result saying to start a new relay. Nothing of a kept sub-agent
-is saved with the slot, so a follow-up may process its history again.
+refused with a result saying to start a new relay. A kept sub-agent that
+decoded on the main lane's slot is at rest in the `SlotStash`, so a follow-up
+seated on that lane goes on from its saved state while the stash still has it.
+One that decoded on a lane of its own keeps nothing, and its follow-up may
+process its history again.
 
 A call whose `agent` is `fork` starts no quarantine. The fork's history is
 the caller's, less the unanswered step that holds the `relay` call, and its
@@ -1041,7 +1053,7 @@ cancelled and announced as `StatusKind::YieldedToUser`, so its partial output is
 dropped. A tool call in flight finishes first. A relay in flight pauses the same
 way: its sub-agent's model steps give way on the run's lane, so the step in flight
 is redone when the run has a lane again and the steps it finished are not, and
-its requests move to that lane's slot, the main lane's set aside again for them. The yielded run
+its requests move to that lane's slot, where on the main lane its saved state is restored. The yielded run
 waits first in the queue as `Suspended(UserInteraction)`, its slot state stashed.
 Under `after_task` the turn takes the lane once the run ends, ahead of the queue.
 Under `after_queue` it joins the queue as a user-turn item, behind any turns already

@@ -47,11 +47,7 @@ impl LaneLease {
 
     /// The slot assignment for `holder` on this lane.
     pub(crate) fn slot(&self, holder: SlotHolder) -> SlotAssignment {
-        if self.on_main_lane() {
-            SlotAssignment::Shared(holder)
-        } else {
-            SlotAssignment::Pinned(self.lane)
-        }
+        slot_on(self.lane, holder)
     }
 
     /// Whether this is the main backend's lane and slot.
@@ -69,6 +65,16 @@ impl HeldLane for LaneLease {
 impl Drop for LaneLease {
     fn drop(&mut self) {
         self.queue.release(self.lane);
+    }
+}
+
+/// The slot assignment for `holder` on `lane`: the main lane's slot is shared, its state
+/// kept for `holder` while others use it, and any other lane's is pinned.
+pub(crate) fn slot_on(lane: u32, holder: SlotHolder) -> SlotAssignment {
+    if lane == MAIN_LANE {
+        SlotAssignment::Shared(holder)
+    } else {
+        SlotAssignment::Pinned(lane)
     }
 }
 

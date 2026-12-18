@@ -55,7 +55,7 @@ impl Orchestrator {
             handoff: None,
         };
         let seats = Seats::default();
-        let seat = self.seat(turn, &seats).await;
+        let seat = seats.seat(turn).await;
         let outcome = run_as_step(StepPosition::ONLY, spec.name.as_str(), turn, |agent| {
             self.report_from(sub_agent, task, agent, &seat, turn, &mut touched)
         })

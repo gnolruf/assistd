@@ -16,7 +16,6 @@ use assistd_utils::text::human_size;
 use super::Orchestrator;
 use super::artifacts::{MAX_KEPT_BYTES, MAX_KEPT_FILES};
 use super::plan::Handed;
-use crate::admission::lanes::MAIN_LANE;
 use crate::agent::{AgentDefinition, AgentLimits, McpAccess, Permissions};
 
 const SUBAGENT_PROMPT: &str = "You are a sub-agent of assistd, working alone on one task. \
@@ -130,7 +129,7 @@ impl Orchestrator {
     /// What a sub-agent started from `spec` is: a prompt naming what `world` shows it and
     /// asking for a report that fits `report_tokens`, the tools `permissions`, its spec's,
     /// give it out of those `turn`'s agent is offered, none of which starts a sub-agent,
-    /// and the main lane's slot, where a user turn's decodes.
+    /// and no slot, which its seat gives it.
     pub(super) fn subagent_definition(
         &self,
         spec: &AgentSpec,
@@ -157,7 +156,7 @@ impl Orchestrator {
             tools: Arc::new(tools),
             planning_tools: None,
             limits,
-            slot: SlotAssignment::Pinned(MAIN_LANE),
+            slot: SlotAssignment::Unassigned,
         }
     }
 

@@ -230,10 +230,11 @@ impl Orchestrator {
             sub_agent.host_reads.clone(),
         );
         let cancel = CancellationToken::new();
-        let mut outcome = self
-            .seated(&sub_agent.agent, seat, turn)
+        let mut outcome = seat
+            .seated(&sub_agent, turn)
             .run_shown(task, cancel, &quarantined, agent)
             .await;
+        sub_agent.slot.rest();
         let input_dir = sub_agent.quarantine.input_dir();
         let inputs = sub_agent.quarantine.inputs();
         touched.extend(
@@ -347,7 +348,7 @@ impl Orchestrator {
         seats: &Seats,
         turn: &TurnContext,
     ) -> StepEnded {
-        let seat = self.seat(turn, seats).await;
+        let seat = seats.seat(turn).await;
         let spec = Arc::clone(&step.spec);
         let mut touched = Vec::new();
         let outcome = run_as_step(position, spec.name.as_str(), turn, |agent| {
@@ -432,6 +433,7 @@ impl Orchestrator {
             .map_err(SubAgentError::from)?;
         let sub_agent = SubAgent {
             agent: child,
+            slot: self.deps.slot_stash.sub_agent(),
             spec: step.spec,
             quarantine,
             host_reads,
