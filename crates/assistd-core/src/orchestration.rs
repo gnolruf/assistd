@@ -1,6 +1,7 @@
 //! What a `relay` call runs: the call as parsed, what is checked before a plan starts, the
 //! agents of a plan, a fork and a follow-up, and the report each run comes back as.
 
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,15 +10,15 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use assistd_config::{AgentSpec, ToolsOutputConfig};
+use assistd_config::{AgentName, AgentSpec, AgentTool, ToolsOutputConfig};
 use assistd_ipc::Access;
 use assistd_llm::SlotStash;
 use assistd_memory::SessionId;
 use assistd_search::SearxngClient;
 use assistd_tools::commands::{BashPolicyCfg, DocsCommand, SearchCommand};
 use assistd_tools::{
-    ApprovalGate, ConfirmationGate, FileScope, SandboxInfo, ToolError, ToolOutput, TurnContext,
-    VisionGate,
+    ApprovalGate, ConfirmationGate, FileScope, SandboxInfo, ToolError, ToolOutput, ToolRegistry,
+    TurnContext, VisionGate,
 };
 
 use crate::agent::AgentHost;
@@ -43,7 +44,7 @@ pub(crate) mod test_lane;
 pub use answers::AnswerDirs;
 pub(crate) use answers::delete_answer_files;
 pub(crate) use brief::USER_IMAGE_PREFIX;
-pub(crate) use call::MAX_PLAN_STEPS;
+pub(crate) use call::{MAX_PLAN_STEPS, MAX_RELAY_DEPTH};
 pub(crate) use sizing::text_tokens;
 
 /// The result of a call whose web steps the user declined.
@@ -89,29 +90,125 @@ pub(crate) struct RelayPolicy {
     pub vision: Arc<VisionGate>,
 }
 
-/// Runs what a `relay` call asks for: a plan of sub-agents, each in a fresh quarantine, a
-/// fork of the calling agent, or the next turn of a sub-agent the calling run kept. A run
-/// is cancelled by dropping it, which removes its quarantine.
+/// Runs what one agent's `relay` calls ask for: a plan of sub-agents, each in a fresh
+/// quarantine, a fork of the calling agent, or the next turn of a sub-agent the calling
+/// run kept. A run is cancelled by dropping it, which removes its quarantine.
 #[derive(Debug)]
 pub(crate) struct Orchestrator {
-    deps: RelayDeps,
-    policy: RelayPolicy,
+    deps: Arc<RelayDeps>,
+    policy: Arc<RelayPolicy>,
+    /// Every definition loaded, among which an agent's `agents` names its own.
+    catalog: Arc<[Arc<AgentSpec>]>,
+    /// The definitions a plan's steps may name.
     agents: Vec<Arc<AgentSpec>>,
+    /// The sub-agent whose calls these are; `None` for the main agent's.
+    caller: Option<CallingSubAgent>,
 }
 
 impl Orchestrator {
-    /// An orchestrator that starts one kind of sub-agent per definition in `agents`.
+    /// The main agent's orchestrator, which starts one kind of sub-agent per definition in
+    /// `agents`.
     pub(crate) fn new(deps: RelayDeps, policy: RelayPolicy, agents: Vec<AgentSpec>) -> Self {
+        let agents: Vec<Arc<AgentSpec>> = agents.into_iter().map(Arc::new).collect();
         Self {
-            deps,
-            policy,
-            agents: agents.into_iter().map(Arc::new).collect(),
+            deps: Arc::new(deps),
+            policy: Arc::new(policy),
+            catalog: agents.as_slice().into(),
+            agents,
+            caller: None,
         }
+    }
+
+    /// The orchestrator of the calls a sub-agent started from `spec` by a call of `turn`
+    /// makes, asking the user through `gate`. `None` when its file does not list `relay`,
+    /// and at the deepest level a sub-agent may work at.
+    pub(super) fn of_sub_agent(
+        &self,
+        spec: &AgentSpec,
+        gate: Arc<dyn ConfirmationGate>,
+        turn: &TurnContext,
+    ) -> Option<Self> {
+        if !spec.tools.holds(AgentTool::Relay) || !self.sub_agents_may_relay() {
+            return None;
+        }
+        Some(Self {
+            deps: Arc::clone(&self.deps),
+            policy: Arc::clone(&self.policy),
+            catalog: Arc::clone(&self.catalog),
+            agents: self.started_by(spec).cloned().collect(),
+            caller: Some(CallingSubAgent {
+                level: self.level() + 1,
+                gate,
+                main_tools: self.mcp_tools(turn).cloned(),
+            }),
+        })
     }
 
     /// The definitions a plan's steps may name.
     pub(crate) fn agents(&self) -> &[Arc<AgentSpec>] {
         &self.agents
+    }
+
+    /// Whether the calling agent is the main agent, which alone may fork.
+    pub(crate) fn serves_main_agent(&self) -> bool {
+        self.caller.is_none()
+    }
+
+    /// Whether a sub-agent started here from a definition that lists `relay` is offered it.
+    pub(crate) fn sub_agents_may_relay(&self) -> bool {
+        self.level() + 1 < MAX_RELAY_DEPTH
+    }
+
+    /// How many levels below the main agent the calling agent works; 0 for the main agent.
+    fn level(&self) -> usize {
+        self.caller.as_ref().map_or(0, |caller| caller.level)
+    }
+
+    /// Who the calling agent's prompts are asked through.
+    fn gate(&self) -> &Arc<dyn ConfirmationGate> {
+        self.caller
+            .as_ref()
+            .map_or(&self.policy.gate, |caller| &caller.gate)
+    }
+
+    /// The registry a sub-agent's MCP tools are taken from: the main agent's, which a call
+    /// of `turn` is offered when the main agent makes it.
+    fn mcp_tools<'a>(&'a self, turn: &'a TurnContext) -> Option<&'a Arc<ToolRegistry>> {
+        match &self.caller {
+            Some(caller) => caller.main_tools.as_ref(),
+            None => turn.offered_tools(),
+        }
+    }
+
+    /// The definitions `spec`'s `agents` names.
+    fn started_by<'a>(&'a self, spec: &'a AgentSpec) -> impl Iterator<Item = &'a Arc<AgentSpec>> {
+        spec.agents
+            .iter()
+            .filter_map(|named| self.catalog.iter().find(|agent| agent.name == *named))
+    }
+
+    /// Whether a sub-agent started from `spec`, or any it could start in turn, is shown
+    /// the index or the tools of an MCP server, which hold this machine's data.
+    fn reaches_host_data(&self, spec: &AgentSpec) -> bool {
+        let mut seen: HashSet<&AgentName> = HashSet::from([&spec.name]);
+        let mut unchecked = vec![spec];
+        while let Some(spec) = unchecked.pop() {
+            if spec.tools.searches_index() || !spec.mcp_servers.is_empty() {
+                return true;
+            }
+            let started = self.started_by(spec).map(Arc::as_ref);
+            unchecked.extend(started.filter(|started| seen.insert(&started.name)));
+        }
+        false
+    }
+
+    /// Whether a sub-agent started here from `spec` can be reported this machine's data by
+    /// one it starts in turn, directly or through others.
+    fn reported_host_data(&self, spec: &AgentSpec) -> bool {
+        self.sub_agents_may_relay()
+            && self
+                .started_by(spec)
+                .any(|started| self.reaches_host_data(started))
     }
 
     /// The history budget of each sub-agent, in tokens.
@@ -120,9 +217,22 @@ impl Orchestrator {
     }
 
     /// The call `args` asks for, its paths resolved in `scope`, the calling agent's. Errors
-    /// name the argument that is missing, malformed or not allowed with the others.
+    /// name the argument that is missing, malformed or not allowed with the others, and
+    /// refuse a sub-agent a fork.
     pub(crate) fn parse(&self, args: &Value, scope: &FileScope) -> Result<Call, ToolError> {
-        Call::parse(args, &self.agents, scope)
+        match Call::parse(args, &self.agents, scope)? {
+            Call::Fork(_) if !self.serves_main_agent() => Err(ToolError::InvalidArgs(
+                "a sub-agent cannot fork: `agent` must name one of the kinds this tool lists"
+                    .into(),
+            )),
+            call => Ok(call),
+        }
+    }
+
+    /// Whether `call`'s result can carry this machine's data: a step is handed files or
+    /// sent an image, or its sub-agent or one below it reaches the index or an MCP server.
+    pub(crate) fn brings_host_data(&self, call: &Call) -> bool {
+        call.brings_host_data(|spec| self.reaches_host_data(spec))
     }
 
     /// Run `call` as a tool call of `turn`: a plan's steps in order, a fork on the calling
@@ -163,6 +273,18 @@ impl Orchestrator {
         let session = *self.deps.session.borrow();
         self.deps.answers.new_answer_file(session, holds_host_data)
     }
+}
+
+/// A sub-agent that may relay, as the orchestrator of its calls knows it.
+#[derive(Debug)]
+struct CallingSubAgent {
+    /// How many levels below the main agent it works, from 1.
+    level: usize,
+    /// Asks the user as this sub-agent, naming its task.
+    gate: Arc<dyn ConfirmationGate>,
+    /// The tools the main agent was offered when its call started the tree, which hold
+    /// every MCP tool a sub-agent may be allowed; `None` when it made no tool call.
+    main_tools: Option<Arc<ToolRegistry>>,
 }
 
 /// How a call ended: the reports its run came back as, or the result that says why there

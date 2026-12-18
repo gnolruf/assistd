@@ -42,7 +42,8 @@ You review Rust changes. For each file you are handed, check:
 |----------------|-----------------------------------------------------------------------------------------------------------|
 | `name`         | What the agent lists show it as. Unset shows the identifier.                                              |
 | `description`  | Required. When to pick this agent; the main model reads it to choose.                                     |
-| `tools`        | The commands its `run` tool offers, out of `bash`, `cat`, `docs`, `echo`, `grep`, `head`, `ls`, `search`, `sort`, `tail`, `uniq`, `wc`, `web` and `write`. Unset gives all of them except `docs`, `search` and `web`. |
+| `tools`        | The commands its `run` tool offers, out of `bash`, `cat`, `docs`, `echo`, `grep`, `head`, `ls`, `search`, `sort`, `tail`, `uniq`, `wc`, `web` and `write`, and `relay`, a tool of its own. Unset gives all the commands except `docs`, `search` and `web`, and not `relay`. |
+| `agents`       | Identifiers of the agents it may start with `relay`. Needs `relay` in `tools`, and `relay` needs at least one. |
 | `mcp_servers`  | Names of `[[mcp.servers]]` entries whose tools it may call. A server reachable from the sandbox is a way out of it, so each is named. |
 | `sites`        | Host names, such as `docs.rs`, it is told to read on every run. Needs `web` in `tools`.                   |
 | `prompt`       | Its own instructions. Write it between `'''` lines so backslashes are kept as written.                   |
@@ -62,8 +63,11 @@ ones it holds:
   network.
 - **Your index.** `search` ranks your indexed documents, saved memories and
   past sessions, and `docs` reads an indexed document.
+- **Sub-agents of its own.** `relay` lets it hand parts of its task to the
+  agents its `agents` key names ([below](#sub-agents-that-relay)).
 
-In the `/agents` form each tool is a row you switch on or off.
+In the `/agents` form each tool is a row you switch on or off. The Sites row
+shows under `web` and the Agents row under `relay` while that tool is on.
 
 The prompt is added to what the daemon tells every sub-agent: that it
 works alone, what it can reach, where to leave files for the caller, its
@@ -76,13 +80,17 @@ The files are read when the daemon starts, so restart it
 (`systemctl --user restart assistd`) after a change, whether made in
 `/agents` or by hand. A file that breaks a rule is left out and the daemon
 logs why; the others still load. A file cannot take a built-in agent's name.
+A file whose `agents` names an agent that did not load is left out too, so
+deleting or renaming an agent leaves out the files that name it until they
+are changed.
 
 ```sh
 assistd agents
 ```
 
 lists what a daemon started now would offer, one tab-separated line per
-agent (name, where it comes from, its tools and MCP servers, description),
+agent (name, where it comes from, its tools, then `mcp:<name>` for each MCP
+server and `agent:<name>` for each agent it may start, description),
 and on stderr each file it would refuse with the reason. `/agents` shows a refused
 file with its reason too, and the settings panel shows the same list,
 read-only, under **Sub-agents** on its Tools tab.
@@ -195,6 +203,46 @@ step behind it fetches unasked, whatever else the plan read.
 
 A step that fails ends the plan. The steps that had reported keep their saved
 answers and files, and the error the model gets lists them.
+
+## Sub-agents that relay
+
+A sub-agent can hand work on only when its file says so. No built-in agent
+does, and a file that sets no `tools` does not either:
+
+```toml
+description = "For reviewing a whole crate, one module at a time."
+tools = ["cat", "grep", "ls", "write", "relay"]
+agents = ["file_review", "crate_review"]
+
+prompt = '''
+List the modules first. Hand each one that is too large to read here to a
+sub-agent, then join their reports.
+'''
+```
+
+`agents` may name any agent that loads: a built-in one, another file, one
+that itself lists `relay`, and the agent's own file (here `crate_review`), so
+an agent can split work again and again. The sub-agent's `relay` takes a
+single task, a plan of steps and `continue` as the main agent's does, with
+its own files as `inputs`. It offers only the agents its file names, and
+never a fork.
+
+- **Depth.** A tree goes at most four levels below the main agent. An agent
+  at the fourth level is not given `relay`, and is told so.
+- **How many.** The number of sub-agents in a tree is not capped. It ends
+  when the work does, or when you cancel the turn or the task run. What a
+  large tree costs is time, since `model.parallel` sets how many decode at
+  once, and disk: each run keeps its answer and up to 64 MiB of files.
+- **Prompts.** One prompt shows at a time across the whole tree. A prompt
+  from a sub-agent's sub-agent shows the task of the one that asks, then the
+  task of each sub-agent above it.
+- **This machine's data.** A sub-agent started by one that has read anything
+  from this machine counts as having read it: you are asked before its task
+  goes to the web and before each page it fetches. A report from a sub-agent
+  that reaches your files, your index or an MCP server counts as a read for
+  the agent that gets it. A tree that reaches none of those fetches unasked.
+- **MCP servers.** A sub-agent has the servers its own file names, whatever
+  the agent that started it has.
 
 ## A fork
 

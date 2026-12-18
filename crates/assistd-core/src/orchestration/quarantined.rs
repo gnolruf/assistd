@@ -17,6 +17,7 @@ use super::Orchestrator;
 use super::artifacts::{MAX_KEPT_BYTES, MAX_KEPT_FILES};
 use super::plan::Handed;
 use crate::agent::{AgentDefinition, AgentLimits, McpAccess, Permissions};
+use crate::relay::{RELAY, RelayTool};
 
 const SUBAGENT_PROMPT: &str = "You are a sub-agent of assistd, working alone on one task. \
      Use the `run` tool to do the work, then reply with your answer to the task. \
@@ -59,6 +60,15 @@ const CHANGED_COPIES_NOTE: &str = " A file handed to you cannot be changed where
 /// What a sub-agent with no command that makes a file is told of what it hands over.
 const NO_FILES_NOTE: &str = " You have no command that creates or changes a file, so your \
      final message is all the caller gets.";
+
+/// What a sub-agent offered `relay` is told of it.
+const RELAY_NOTE: &str = " With the `relay` tool you can hand parts of the task to \
+     sub-agents of your own, each with a context of its own, and work from their reports: \
+     use it for parts too large to read here and for parts that do not depend on each other.";
+
+/// What a sub-agent whose definition lists `relay` is told where none is offered it.
+const NO_RELAY_NOTE: &str = " You are at the deepest level of sub-agents, so you have no \
+     `relay` tool and cannot hand work on: do the whole task yourself.";
 
 /// What a sub-agent that can make files is told to do about compaction.
 const KEEP_NOTES: &str = " Keep notes of what you find in a file in your home directory as \
@@ -126,10 +136,9 @@ impl SubAgentWorld<'_> {
 }
 
 impl Orchestrator {
-    /// What a sub-agent started from `spec` is: a prompt naming what `world` shows it and
-    /// asking for a report that fits `report_tokens`, the tools `permissions`, its spec's,
-    /// give it out of those `turn`'s agent is offered, none of which starts a sub-agent,
-    /// and no slot, which its seat gives it.
+    /// What a sub-agent started from `spec` by a call of `turn` is: a prompt naming what
+    /// `world` shows it and asking for a report that fits `report_tokens`, the tools its
+    /// spec lists and `permissions` allow, and no slot, which its seat gives it.
     pub(super) fn subagent_definition(
         &self,
         spec: &AgentSpec,
@@ -146,6 +155,7 @@ impl Orchestrator {
             mcp_tools_note(&tools),
             world.network_note(&permissions, turn.granted_hosts().is_some()),
             kept_files_note(&spec.tools, world.quarantine),
+            relay_note(&spec.tools, &tools).to_string(),
         ]
         .join("");
         let limits = AgentLimits::default();
@@ -169,8 +179,8 @@ impl Orchestrator {
     }
 
     /// `run` over those of the quarantine's commands, and of `docs` and `search`, that
-    /// `spec` lists as its tools, and the MCP tools `permissions` allow out of those
-    /// `turn`'s agent is offered.
+    /// `spec` lists, `relay` when it lists that and may start sub-agents of its own, and
+    /// the MCP tools `permissions` allow out of those the main agent is offered.
     fn subagent_tools(
         &self,
         quarantine: &Quarantine,
@@ -183,7 +193,7 @@ impl Orchestrator {
             &self.policy.output,
             quarantine.output_dir(),
         )));
-        let mut commands = quarantine.commands(&self.policy.bash, gate);
+        let mut commands = quarantine.commands(&self.policy.bash, Arc::clone(&gate));
         if let Some(docs) = &self.policy.docs {
             commands.register(docs.clone());
         }
@@ -195,7 +205,10 @@ impl Orchestrator {
             .with_scratch_dir(&quarantine.home_dir());
         let mut tools = ToolRegistry::with_output_cap(output_cap);
         tools.register(run);
-        if let Some(offered) = turn.offered_tools() {
+        if let Some(orchestrator) = self.of_sub_agent(spec, gate, turn) {
+            tools.register(RelayTool::over(orchestrator));
+        }
+        if let Some(offered) = self.mcp_tools(turn) {
             tools.adopt(offered, |name| permissions.mcp.allows_tool(name));
         }
         tools
@@ -218,37 +231,27 @@ impl Orchestrator {
     }
 }
 
-/// Where the reads of this machine by a sub-agent that `turn`'s agent starts are recorded.
-/// A history sent images, given in `handed` what any earlier step read of it, or handed a
-/// file its caller made after reading it starts as having read it, and one whose quarantine
-/// holds nothing of this machine's records none, so reading its own notes never counts.
+/// Where a sub-agent `turn`'s agent starts records its reads of this machine. It starts as
+/// having read it when sent images, `handed` what a step read of it, or started by a
+/// sub-agent that has; `None` when it holds none of it and is not `reported_host_data`.
 pub(super) fn subagent_host_reads(
     permissions: &Permissions,
     inputs: &[MountedInput],
     sent_images: bool,
     handed: &[Handed],
+    reported_host_data: bool,
     turn: &TurnContext,
 ) -> Option<HostReads> {
     let handed_host_data = handed.iter().any(|handed| handed.handoff.read_host);
-    if sent_images || handed_host_data || carries_callers_reads(inputs, turn) {
+    let started_by_reader = turn.quarantine().is_some() && turn.has_read_host();
+    if sent_images || handed_host_data || started_by_reader {
         return Some(HostReads::known(true));
     }
-    let holds_host_data =
-        !inputs.is_empty() || permissions.index_search || permissions.mcp != McpAccess::default();
+    let holds_host_data = !inputs.is_empty()
+        || permissions.index_search
+        || permissions.mcp != McpAccess::default()
+        || reported_host_data;
     holds_host_data.then(HostReads::default)
-}
-
-/// Whether any of `inputs` is a file `turn`'s agent made in its quarantine, where it has
-/// read this machine, so that the file could hold what it read.
-fn carries_callers_reads(inputs: &[MountedInput], turn: &TurnContext) -> bool {
-    let Some(caller) = turn.quarantine() else {
-        return false;
-    };
-    let handed_to_caller = caller.input_dir();
-    turn.has_read_host()
-        && inputs
-            .iter()
-            .any(|input| !input.source.starts_with(&handed_to_caller))
 }
 
 /// `access` as the agent that started the sub-agent knows it: a read below `input_dir`
@@ -305,6 +308,16 @@ fn kept_files_note(tools: &AgentTools, quarantine: &Quarantine) -> String {
             ""
         }
     )
+}
+
+/// What a sub-agent whose definition lists `listed` and that is offered `tools` is told of
+/// handing work on; nothing when its definition does not list `relay`.
+fn relay_note(listed: &AgentTools, tools: &ToolRegistry) -> &'static str {
+    match (listed.holds(AgentTool::Relay), tools.get(RELAY).is_some()) {
+        (true, true) => RELAY_NOTE,
+        (true, false) => NO_RELAY_NOTE,
+        (false, _) => "",
+    }
 }
 
 /// What a sub-agent is told of the MCP tools among `tools`; nothing when there are none.
@@ -377,43 +390,26 @@ mod tests {
 
     use super::*;
 
-    fn handed(source: PathBuf) -> [MountedInput; 1] {
-        let name = source.file_name().unwrap().into();
-        [MountedInput { source, name }]
-    }
-
     #[tokio::test]
-    async fn a_file_its_caller_made_starts_a_sub_agent_as_having_read_what_the_caller_read() {
+    async fn a_sub_agent_started_from_a_quarantine_starts_as_having_read_what_its_caller_read() {
         let relays = tempfile::tempdir().unwrap();
-        let project = tempfile::tempdir().unwrap();
-        let notes = project.path().join("notes.txt");
-        std::fs::write(&notes, "buy milk").unwrap();
         let sandbox = inert_sandbox(SharedDirs::default());
-        let from_host = &FileScope::Host;
-        let caller = Quarantine::create(
-            relays.path(),
-            &sandbox,
-            handed(notes).into(),
-            from_host,
-            None,
-        )
-        .await
-        .unwrap();
-        let handed_on = handed(caller.input_dir().join("notes.txt"));
-        let made_there = handed(caller.home_dir().join("draft.md"));
+        let caller =
+            Quarantine::create(relays.path(), &sandbox, Vec::new(), &FileScope::Host, None)
+                .await
+                .unwrap();
         let callers_reads = HostReads::default();
         let turn =
             TurnContext::default().quarantined(Arc::new(caller), Some(callers_reads.clone()));
         let any_agent = &AgentSpec::built_ins()[0];
         let permissions = Permissions::from(any_agent);
-        let starts_as_read = |inputs: &[MountedInput]| {
-            subagent_host_reads(&permissions, inputs, false, &[], &turn)
+        let starts_as_read = || {
+            subagent_host_reads(&permissions, &[], false, &[], false, &turn)
                 .is_some_and(|host_reads| host_reads.seen())
         };
 
-        assert!(!starts_as_read(&made_there));
+        assert!(!starts_as_read());
         callers_reads.record();
-        assert!(starts_as_read(&made_there));
-        assert!(!starts_as_read(&handed_on));
+        assert!(starts_as_read());
     }
 }

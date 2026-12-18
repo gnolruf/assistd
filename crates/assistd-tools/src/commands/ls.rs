@@ -146,7 +146,7 @@ fn read_listing(scope: &FileScope, path: &Path, show_hidden: bool) -> io::Result
         }
         Err(e) => return Err(e),
     };
-    let mut rows = read_rows(reader, show_hidden)?;
+    let mut rows = read_rows(scope, path, reader, show_hidden)?;
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Listing::Directory(
         rows.into_iter()
@@ -161,16 +161,23 @@ fn file_row(scope: &FileScope, path: &Path) -> io::Result<String> {
     Ok(format!("{kind}\t{size}\t{}\n", path.display()))
 }
 
-fn read_rows(reader: ReadDir, show_hidden: bool) -> io::Result<Vec<(String, &'static str, u64)>> {
+/// A row per entry `reader` yields of the directory `dir`, each measured as `scope`
+/// resolves it, so that an input mounted there is what is measured.
+fn read_rows(
+    scope: &FileScope,
+    dir: &Path,
+    reader: ReadDir,
+    show_hidden: bool,
+) -> io::Result<Vec<(String, &'static str, u64)>> {
     let mut rows = Vec::new();
     for entry in reader {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let file_name = entry?.file_name();
+        let name = file_name.to_string_lossy().into_owned();
         if !show_hidden && name.starts_with('.') {
             continue;
         }
-        let (kind, size) = entry
-            .metadata()
+        let (kind, size) = scope
+            .symlink_metadata(&dir.join(&file_name))
             .map_or(("file", 0), |md| kind_and_size(&md));
         rows.push((name, kind, size));
     }
@@ -179,19 +186,26 @@ fn read_rows(reader: ReadDir, show_hidden: bool) -> io::Result<Vec<(String, &'st
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use tempfile::tempdir;
 
     use super::*;
     use crate::TurnContext;
     use crate::command::run_rendered;
+    use crate::policy::ConfinedRoot;
 
     async fn run_ls(args: &[&str]) -> CommandOutput {
+        run_ls_in(FileScope::Host, args).await
+    }
+
+    async fn run_ls_in(scope: FileScope, args: &[&str]) -> CommandOutput {
         run_rendered(
             &LsCommand,
             CommandInput {
                 args: args.iter().copied().map(Word::bare).collect(),
                 stdin: None,
-                scope: FileScope::Host,
+                scope,
                 turn: TurnContext::default(),
             },
         )
@@ -275,6 +289,26 @@ mod tests {
             String::from_utf8_lossy(&out.stdout),
             format!("file\t5\t{file}\n\n{dir}:\nfile\t1\tinner\n")
         );
+    }
+
+    #[tokio::test]
+    async fn ls_measures_a_mounted_input_and_not_its_mount_point() {
+        let root = tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let input = root.join("input");
+        std::fs::create_dir(root.join("home")).unwrap();
+        std::fs::create_dir(&input).unwrap();
+        std::fs::write(input.join("notes.txt"), b"").unwrap();
+        let host = tempdir().unwrap();
+        let notes = host.path().join("notes.txt");
+        std::fs::write(&notes, b"hello").unwrap();
+        let confined = ConfinedRoot::open(root.clone(), root.join("home")).unwrap();
+        let handed = FileScope::Host.open_input(&notes).unwrap();
+        confined.mount(input.join("notes.txt"), handed);
+        let scope = FileScope::Confined(Arc::new(confined));
+
+        let out = run_ls_in(scope, &[&input.to_string_lossy()]).await;
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "file\t5\tnotes.txt\n");
     }
 
     #[tokio::test]

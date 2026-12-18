@@ -60,10 +60,11 @@ pub enum ConfirmSource {
     /// The main backend's agent.
     #[default]
     Main,
-    /// A relay's sub-agent, working from untrusted content on `task`, inside task run `run`
-    /// when one relayed it.
+    /// A relay's sub-agent, working from untrusted content, inside task run `run` when one
+    /// relayed it. `tasks` holds the task of each sub-agent from the one the main agent
+    /// started down to the one that asks, which is the last.
     Relay {
-        task: String,
+        tasks: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run: Option<TaskRunId>,
     },

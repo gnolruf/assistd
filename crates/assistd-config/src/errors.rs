@@ -226,7 +226,7 @@ pub enum AgentFileIssue {
     #[error("`description` must say when to pick this agent")]
     BlankDescription,
 
-    #[error("`tools` lists `{0}`, which is not a command a sub-agent can run")]
+    #[error("`tools` lists `{0}`, which is not a tool a sub-agent can hold")]
     UnknownTool(String),
 
     #[error("`mcp_servers` lists `{0}`, which is not the name of an `[[mcp.servers]]` entry")]
@@ -237,6 +237,15 @@ pub enum AgentFileIssue {
 
     #[error("`sites` needs `web` in `tools`: this agent has no network")]
     SitesWithoutWeb,
+
+    #[error("`relay` in `tools` needs `agents`, the names of the agents this one may start")]
+    RelayWithoutAgents,
+
+    #[error("`agents` needs `relay` in `tools`: this agent starts no sub-agents")]
+    AgentsWithoutRelay,
+
+    #[error("`agents` lists `{0}`, which is not the name of an agent that loads")]
+    UnknownAgent(String),
 }
 
 /// A tool directory left unset on a machine with nowhere to default it to.

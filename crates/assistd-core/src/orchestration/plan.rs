@@ -179,10 +179,12 @@ struct StepEnded {
     outcome: Result<StepRun, StepFailed>,
 }
 
-/// Labels every prompt a step's commands raise with the step's task, and asks them one
-/// at a time among the steps of its plan.
+/// Puts the step's task before those a prompt from its sub-agent, or from one below it,
+/// names. Prompts are asked one at a time among the steps of the plan, and so among every
+/// agent under one call of the main agent.
 #[derive(Debug)]
 struct StepGate {
+    /// The gate of the agent that made the call.
     inner: Arc<dyn ConfirmationGate>,
     task: String,
     asking: Arc<Mutex<()>>,
@@ -191,9 +193,15 @@ struct StepGate {
 #[async_trait]
 impl ConfirmationGate for StepGate {
     async fn confirm(&self, turn: &TurnContext, mut request: ConfirmationRequest) -> Approval {
-        request.source = ConfirmSource::Relay {
-            task: self.task.clone(),
-            run: None,
+        request.source = match request.source {
+            ConfirmSource::Relay { mut tasks, run } => {
+                tasks.insert(0, self.task.clone());
+                ConfirmSource::Relay { tasks, run }
+            }
+            ConfirmSource::Main | ConfirmSource::Task { .. } => ConfirmSource::Relay {
+                tasks: vec![self.task.clone()],
+                run: None,
+            },
         };
         let _asking = self.asking.lock().await;
         self.inner.confirm(turn, request).await
@@ -225,10 +233,13 @@ impl Orchestrator {
         turn: &TurnContext,
         touched: &mut Vec<Access>,
     ) -> Result<StepRun, RunError> {
-        let quarantined = turn.quarantined(
-            Arc::clone(&sub_agent.quarantine),
-            sub_agent.host_reads.clone(),
-        );
+        let quarantined = turn
+            .quarantined(
+                Arc::clone(&sub_agent.quarantine),
+                sub_agent.host_reads.clone(),
+            )
+            .with_user_images(&task.attachments);
+        let quarantined = seat.turn_of_seated(quarantined);
         let cancel = CancellationToken::new();
         let mut outcome = seat
             .seated(&sub_agent, turn)
@@ -375,7 +386,7 @@ impl Orchestrator {
     ) -> Result<StepRun, RunError> {
         let handed = links.handed.as_slice();
         let gate: Arc<dyn ConfirmationGate> = Arc::new(StepGate {
-            inner: Arc::clone(&self.policy.gate),
+            inner: Arc::clone(self.gate()),
             task: step.brief.task.clone(),
             asking: Arc::clone(&seat.asking),
         });
@@ -389,8 +400,14 @@ impl Orchestrator {
         let egress = permissions
             .web_access
             .then(|| self.egress(Arc::clone(&gate)));
-        let host_reads =
-            subagent_host_reads(&permissions, &step.inputs, !images.is_empty(), handed, turn);
+        let host_reads = subagent_host_reads(
+            &permissions,
+            &step.inputs,
+            !images.is_empty(),
+            handed,
+            self.reported_host_data(&step.spec),
+            turn,
+        );
         let mut inputs = step.inputs;
         for saved in handed
             .iter()

@@ -85,19 +85,27 @@ pub struct AgentSpec {
     pub mcp_servers: Vec<McpServerName>,
     /// Web hosts it is handed on every run; valid host names, empty unless it holds `web`.
     pub sites: Vec<String>,
+    /// The agents it may start with `relay`: none twice, and none unless it holds `relay`.
+    pub agents: Vec<AgentName>,
 }
 
 impl AgentSpec {
-    /// The names of its tools, then `mcp:<name>` for each of its MCP servers.
-    pub fn tool_and_server_names(&self) -> Vec<String> {
+    /// The names of its tools, then `mcp:<name>` for each of its MCP servers and
+    /// `agent:<name>` for each agent it may start.
+    pub fn reach_names(&self) -> Vec<String> {
         let servers = self
             .mcp_servers
             .iter()
             .map(|server| format!("mcp:{}", server.as_str()));
+        let agents = self
+            .agents
+            .iter()
+            .map(|agent| format!("agent:{}", agent.as_str()));
         self.tools
             .iter()
             .map(|tool| tool.as_str().to_owned())
             .chain(servers)
+            .chain(agents)
             .collect()
     }
 
@@ -141,6 +149,7 @@ impl AgentSpec {
             tools,
             mcp_servers: Vec::new(),
             sites: Vec::new(),
+            agents: Vec::new(),
         }
     }
 
@@ -160,7 +169,7 @@ impl AgentSpec {
     }
 
     /// The definition `file` makes of the agent `name`. Errors when a key breaks a rule of
-    /// [`AgentFileIssue`] under `config`.
+    /// [`AgentFileIssue`] under `config`; whether each of `agents` exists is not checked.
     fn checked(
         name: AgentName,
         origin: AgentOrigin,
@@ -179,6 +188,12 @@ impl AgentSpec {
         if !sites.is_empty() && !tools.holds(AgentTool::Web) {
             return Err(AgentFileIssue::SitesWithoutWeb);
         }
+        let agents = parse_agents(&file.agents)?;
+        match (tools.holds(AgentTool::Relay), agents.is_empty()) {
+            (true, true) => return Err(AgentFileIssue::RelayWithoutAgents),
+            (false, false) => return Err(AgentFileIssue::AgentsWithoutRelay),
+            _ => {}
+        }
         let display_name = match file.name.trim() {
             "" => name.as_str().to_owned(),
             display_name => display_name.to_owned(),
@@ -192,6 +207,7 @@ impl AgentSpec {
             tools,
             mcp_servers: parse_mcp_servers(file.mcp_servers, config)?,
             sites,
+            agents,
         })
     }
 }
@@ -203,9 +219,9 @@ pub enum AgentOrigin {
     File(PathBuf),
 }
 
-/// The commands a sub-agent's `run` offers, which decide what it reaches: `web` the
-/// network, `docs` and `search` the index, a command that reads files the inputs it is
-/// handed.
+/// The tools a sub-agent holds, which decide what it reaches: `web` the network, `docs`
+/// and `search` the index, a command that reads files the inputs it is handed, and
+/// `relay` sub-agents of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentTools(BTreeSet<AgentTool>);
 
@@ -261,7 +277,7 @@ impl FromIterator<AgentTool> for AgentTools {
     }
 }
 
-/// A command a sub-agent's `run` can offer.
+/// A tool an agent file may list: a command of the sub-agent's `run`, or `relay`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentTool {
     Bash,
@@ -271,6 +287,8 @@ pub enum AgentTool {
     Grep,
     Head,
     Ls,
+    /// The `relay` tool, which starts the agents the file's `agents` names.
+    Relay,
     Search,
     Sort,
     Tail,
@@ -281,7 +299,7 @@ pub enum AgentTool {
 }
 
 impl AgentTool {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Bash,
         Self::Cat,
         Self::Docs,
@@ -289,6 +307,7 @@ impl AgentTool {
         Self::Grep,
         Self::Head,
         Self::Ls,
+        Self::Relay,
         Self::Search,
         Self::Sort,
         Self::Tail,
@@ -298,7 +317,7 @@ impl AgentTool {
         Self::Write,
     ];
 
-    /// The name the command is run by, and a file's `tools` lists it under.
+    /// The name the tool is called by, and a file's `tools` lists it under.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Bash => "bash",
@@ -308,6 +327,7 @@ impl AgentTool {
             Self::Grep => "grep",
             Self::Head => "head",
             Self::Ls => "ls",
+            Self::Relay => "relay",
             Self::Search => "search",
             Self::Sort => "sort",
             Self::Tail => "tail",
@@ -319,7 +339,7 @@ impl AgentTool {
     }
 
     fn is_local(self) -> bool {
-        !matches!(self, Self::Docs | Self::Search | Self::Web)
+        !matches!(self, Self::Docs | Self::Relay | Self::Search | Self::Web)
     }
 
     fn reads_files(self) -> bool {
@@ -378,12 +398,34 @@ impl AgentCatalog {
                 Err(issue) => catalog.refused.push(AgentFileError { path, issue }),
             }
         }
+        catalog.refuse_unknown_agents();
         catalog
+    }
+
+    /// Refuses each file whose `agents` names an agent the catalog does not hold, until
+    /// every name left is of an agent that loaded.
+    fn refuse_unknown_agents(&mut self) {
+        while let Some((index, unknown)) =
+            self.agents.iter().enumerate().find_map(|(index, agent)| {
+                let unknown = agent.agents.iter().find(|named| !self.holds(named))?;
+                Some((index, unknown.as_str().to_owned()))
+            })
+        {
+            let agent = self.agents.remove(index);
+            if let AgentOrigin::File(path) = agent.origin {
+                let issue = AgentFileIssue::UnknownAgent(unknown);
+                self.refused.push(AgentFileError { path, issue });
+            }
+        }
+    }
+
+    fn holds(&self, name: &AgentName) -> bool {
+        self.agents.iter().any(|agent| agent.name == *name)
     }
 
     /// Writes `file` as agent `name` to `<name>.toml` in `dir`, creating `dir`, and returns
     /// the path. `replacing`, the file the agent was read from, is removed when the name
-    /// changed. Errors, writing nothing, as a load of the file would, or when the name is taken.
+    /// changed. Errors, writing nothing, as a load of `dir` would, or when the name is taken.
     pub fn store(
         dir: &Path,
         name: &str,
@@ -393,16 +435,42 @@ impl AgentCatalog {
     ) -> Result<PathBuf, AgentFileError> {
         let path = dir.join(format!("{name}.{AGENT_FILE_EXTENSION}"));
         let overwrites = replacing == Some(path.as_path());
-        let stored = file_text(name, &path, file, config).and_then(|text| {
+        let stored = file_text(name, &path, file, config).and_then(|(agent, text)| {
             if !overwrites && path.exists() {
                 return Err(AgentFileIssue::NameTaken);
             }
+            Self::load(dir, config).check_agents_of(&agent, replacing)?;
             let renamed_from = replacing.filter(|_| !overwrites);
             write_agent_file(dir, &path, &text, renamed_from).map_err(AgentFileIssue::Write)
         });
         match stored {
             Ok(()) => Ok(path),
             Err(issue) => Err(AgentFileError { path, issue }),
+        }
+    }
+
+    /// Errors when `agent`, stored in place of the file at `replacing`, would name an agent
+    /// that is neither itself nor another the catalog holds.
+    fn check_agents_of(
+        &self,
+        agent: &AgentSpec,
+        replacing: Option<&Path>,
+    ) -> Result<(), AgentFileIssue> {
+        let stays = |other: &&AgentSpec| match (&other.origin, replacing) {
+            (AgentOrigin::File(path), Some(replaced)) => path != replaced,
+            _ => true,
+        };
+        let unknown = agent.agents.iter().find(|named| {
+            **named != agent.name
+                && !self
+                    .agents
+                    .iter()
+                    .filter(stays)
+                    .any(|other| other.name == **named)
+        });
+        match unknown {
+            Some(unknown) => Err(AgentFileIssue::UnknownAgent(unknown.as_str().to_owned())),
+            None => Ok(()),
         }
     }
 }
@@ -418,6 +486,9 @@ pub struct AgentFile {
     /// Unset gives every tool that reaches nothing outside the agent's quarantine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
+    /// The agents it may start; needs `relay` in `tools`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -460,19 +531,19 @@ fn file_agent_name(name: &str) -> Result<AgentName, AgentFileIssue> {
     Ok(parsed)
 }
 
-/// The text of the file at `path` that defines agent `name` as `file`, its prompt closed by
-/// a line break. Errors when a load of that file would under `config`.
+/// The agent `file` defines as `name` at `path`, and the text of that file, its prompt
+/// closed by a line break. Errors when a load of that file would under `config`.
 fn file_text(
     name: &str,
     path: &Path,
     file: &AgentFile,
     config: &Config,
-) -> Result<String, AgentFileIssue> {
+) -> Result<(AgentSpec, String), AgentFileIssue> {
     let name = file_agent_name(name)?;
     let origin = AgentOrigin::File(path.to_path_buf());
     let agent = AgentSpec::checked(name, origin, file.clone(), config)?;
     let written = AgentFile {
-        description: agent.description,
+        description: agent.description.clone(),
         prompt: match agent.prompt.as_str() {
             "" => String::new(),
             prompt => format!("{prompt}\n"),
@@ -484,7 +555,7 @@ fn file_text(
     if bytes > MAX_AGENT_FILE_BYTES {
         return Err(AgentFileIssue::TooLarge { bytes });
     }
-    Ok(text)
+    Ok((agent, text))
 }
 
 fn write_agent_file(
@@ -551,6 +622,19 @@ fn parse_mcp_servers(
                 .ok_or(AgentFileIssue::UnknownMcpServer(name))
         })
         .collect()
+}
+
+/// `names` as agent names, each once; one that no agent could have names none that exists.
+fn parse_agents(names: &[String]) -> Result<Vec<AgentName>, AgentFileIssue> {
+    let mut agents = Vec::with_capacity(names.len());
+    for name in names {
+        let agent =
+            AgentName::parse(name).ok_or_else(|| AgentFileIssue::UnknownAgent(name.clone()))?;
+        if !agents.contains(&agent) {
+            agents.push(agent);
+        }
+    }
+    Ok(agents)
 }
 
 fn parse_sites(sites: &[String]) -> Result<Vec<String>, AgentFileIssue> {
@@ -621,9 +705,14 @@ mod tests {
         let agent = loaded("plain", &with_keys("")).unwrap();
 
         assert!(agent.tools.reads_files() && agent.tools.makes_files());
-        let reaches_out = [AgentTool::Web, AgentTool::Docs, AgentTool::Search]
-            .into_iter()
-            .any(|tool| agent.tools.holds(tool));
+        let reaches_out = [
+            AgentTool::Web,
+            AgentTool::Docs,
+            AgentTool::Search,
+            AgentTool::Relay,
+        ]
+        .into_iter()
+        .any(|tool| agent.tools.holds(tool));
         assert!(!reaches_out, "{:?}", agent.tools);
     }
 
@@ -750,5 +839,75 @@ mod tests {
             refused("tools = [\"cat\"]\nsites = [\"docs.rs\"]"),
             Err(AgentFileIssue::SitesWithoutWeb)
         ));
+        assert!(matches!(
+            refused("tools = [\"cat\", \"relay\"]"),
+            Err(AgentFileIssue::RelayWithoutAgents)
+        ));
+        assert!(matches!(
+            refused("tools = [\"cat\"]\nagents = [\"file_review\"]"),
+            Err(AgentFileIssue::AgentsWithoutRelay)
+        ));
+        assert!(matches!(
+            refused("tools = [\"relay\"]\nagents = [\"fork\"]"),
+            Err(AgentFileIssue::UnknownAgent(name)) if name == "fork"
+        ));
+    }
+
+    #[test]
+    fn the_agents_a_file_may_start_are_checked_once_every_file_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let starting = |agents: &str| with_keys(&format!("tools = [\"relay\"]\nagents = {agents}"));
+        let files = [
+            ("helper", with_keys("")),
+            ("leans", starting("[\"orphan\"]")),
+            ("orphan", starting("[\"gone\"]")),
+            (
+                "splitter",
+                starting("[\"splitter\", \"file_review\", \"helper\", \"helper\"]"),
+            ),
+        ];
+        for (name, text) in &files {
+            fs::write(dir.path().join(format!("{name}.toml")), text).unwrap();
+        }
+
+        let catalog = AgentCatalog::load(dir.path(), &config);
+
+        let [helper, splitter] = &catalog.agents[AgentSpec::built_ins().len()..] else {
+            panic!("two files must load: {:?}", catalog.agents);
+        };
+        assert_eq!(helper.name.as_str(), "helper");
+        let started: Vec<&str> = splitter.agents.iter().map(AgentName::as_str).collect();
+        assert_eq!(started, ["splitter", "file_review", "helper"]);
+        let refused: Vec<(&str, &AgentFileIssue)> = catalog
+            .refused
+            .iter()
+            .map(|refused| {
+                let name = refused.path.file_stem().and_then(|stem| stem.to_str());
+                (name.unwrap(), &refused.issue)
+            })
+            .collect();
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [
+                    ("orphan", AgentFileIssue::UnknownAgent(gone)),
+                    ("leans", AgentFileIssue::UnknownAgent(orphan)),
+                ] if gone == "gone" && orphan == "orphan"
+            ),
+            "{refused:?}"
+        );
+
+        let AgentOrigin::File(path) = &splitter.origin else {
+            panic!("{:?}", splitter.origin);
+        };
+        let file: AgentFile = toml::from_str(&files[3].1).unwrap();
+        let renamed = AgentCatalog::store(dir.path(), "divider", &file, Some(path), &config);
+        assert!(matches!(
+            renamed.map_err(|refused| refused.issue),
+            Err(AgentFileIssue::UnknownAgent(name)) if name == "splitter"
+        ));
+        assert!(path.exists() && !dir.path().join("divider.toml").exists());
+        AgentCatalog::store(dir.path(), "splitter", &file, Some(path), &config).unwrap();
     }
 }

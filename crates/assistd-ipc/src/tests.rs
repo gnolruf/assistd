@@ -583,11 +583,11 @@ fn confirmation_and_status_event_cases() -> Vec<(Event, &'static str)> {
                 matched_pattern: "not on the allowlist: curl".into(),
                 always_allow: Vec::new(),
                 source: ConfirmSource::Relay {
-                    task: "summarise the page".into(),
+                    tasks: vec!["summarise the page".into()],
                     run: None,
                 },
             }),
-            r#"{"id":"r","type":"confirm_request","confirm_id":"c-abc","tool":"bash","script":"curl example.com","matched_pattern":"not on the allowlist: curl","source":{"agent":"relay","task":"summarise the page"}}"#,
+            r#"{"id":"r","type":"confirm_request","confirm_id":"c-abc","tool":"bash","script":"curl example.com","matched_pattern":"not on the allowlist: curl","source":{"agent":"relay","tasks":["summarise the page"]}}"#,
         ),
         (
             event(EventBody::ConfirmRequest {
@@ -597,11 +597,11 @@ fn confirmation_and_status_event_cases() -> Vec<(Event, &'static str)> {
                 matched_pattern: "fetches from example.com".into(),
                 always_allow: vec!["example.com".into()],
                 source: ConfirmSource::Relay {
-                    task: "summarise the page".into(),
+                    tasks: vec!["research the release".into(), "summarise the page".into()],
                     run: Some(TaskRunId(9)),
                 },
             }),
-            r#"{"id":"r","type":"confirm_request","confirm_id":"c-abc","tool":"web","script":"web fetch https://example.com","matched_pattern":"fetches from example.com","always_allow":["example.com"],"source":{"agent":"relay","task":"summarise the page","run":9}}"#,
+            r#"{"id":"r","type":"confirm_request","confirm_id":"c-abc","tool":"web","script":"web fetch https://example.com","matched_pattern":"fetches from example.com","always_allow":["example.com"],"source":{"agent":"relay","tasks":["research the release","summarise the page"],"run":9}}"#,
         ),
         (
             event(EventBody::Questions {
