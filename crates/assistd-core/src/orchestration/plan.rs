@@ -233,13 +233,13 @@ impl Orchestrator {
         turn: &TurnContext,
         touched: &mut Vec<Access>,
     ) -> Result<StepRun, RunError> {
-        let quarantined = seat
-            .turn_of_seated(turn)
+        let quarantined = turn
             .quarantined(
                 Arc::clone(&sub_agent.quarantine),
                 sub_agent.host_reads.clone(),
             )
             .with_user_images(&task.attachments);
+        let quarantined = seat.turn_of_seated(quarantined);
         let cancel = CancellationToken::new();
         let mut outcome = seat
             .seated(&sub_agent, turn)

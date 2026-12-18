@@ -79,8 +79,8 @@ struct CallStream {
 }
 
 /// The turn a tool call belongs to: who answers its prompts, its agent's event stream, the lane
-/// it may have to give up, where it gets lanes for sub-agents, the lane its agent holds as
-/// one, and what its history has read from this machine. The default belongs to no turn: prompts are denied, events go nowhere,
+/// it may have to give up, where it gets lanes for sub-agents, and what its history has read
+/// from this machine. The default belongs to no turn: prompts are denied, events go nowhere,
 /// it holds no lane and gets no other, its agent is on the host, and its history is new.
 #[derive(Debug, Clone)]
 pub struct TurnContext {

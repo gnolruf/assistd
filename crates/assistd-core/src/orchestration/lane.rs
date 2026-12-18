@@ -55,12 +55,12 @@ pub(super) struct Seat<'seats> {
 }
 
 impl Seat<'_> {
-    /// `turn`, the calling agent's, as the sub-agent seated here runs in it: one on a lane
-    /// of its own lends that lane to the sub-agents it starts.
-    pub(super) fn turn_of_seated(&self, turn: &TurnContext) -> TurnContext {
+    /// `turn` for the sub-agent seated here: one on a lane of its own lends that lane to
+    /// the sub-agents it starts.
+    pub(super) fn turn_of_seated(&self, turn: TurnContext) -> TurnContext {
         match &self.lane {
-            SeatLane::Spare(lane) => turn.clone().seated_on(lane.number()),
-            SeatLane::Callers { .. } => turn.clone(),
+            SeatLane::Spare(lane) => turn.seated_on(lane.number()),
+            SeatLane::Callers { .. } => turn,
         }
     }
 

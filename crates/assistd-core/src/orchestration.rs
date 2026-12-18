@@ -128,8 +128,7 @@ impl Orchestrator {
         gate: Arc<dyn ConfirmationGate>,
         turn: &TurnContext,
     ) -> Option<Self> {
-        let level = self.level() + 1;
-        if !spec.tools.holds(AgentTool::Relay) || level >= MAX_RELAY_DEPTH {
+        if !spec.tools.holds(AgentTool::Relay) || !self.sub_agents_may_relay() {
             return None;
         }
         Some(Self {
@@ -138,7 +137,7 @@ impl Orchestrator {
             catalog: Arc::clone(&self.catalog),
             agents: self.started_by(spec).cloned().collect(),
             caller: Some(CallingSubAgent {
-                level,
+                level: self.level() + 1,
                 gate,
                 main_tools: self.mcp_tools(turn).cloned(),
             }),

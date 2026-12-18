@@ -142,14 +142,13 @@ impl AgentFields {
                 Vec::new()
             }
         };
-        let sites = shown(AgentTool::Web, &self.sites);
         AgentFile {
             name: self.name.text().trim().to_string(),
             description: self.description.text().trim().to_string(),
             tools: Some(tools.collect()),
             agents: shown(AgentTool::Relay, &self.agents),
             mcp_servers: self.mcp_servers.clone(),
-            sites,
+            sites: shown(AgentTool::Web, &self.sites),
             prompt: self.prompt.clone(),
         }
     }

@@ -181,7 +181,6 @@ impl RelayTool {
             .collect()
     }
 
-    /// The description the main agent is given.
     fn main_agent_description(&self) -> String {
         let budget = self.orchestrator.subagent_context_tokens();
         format!(

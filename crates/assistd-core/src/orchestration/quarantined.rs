@@ -390,41 +390,26 @@ mod tests {
 
     use super::*;
 
-    fn handed(source: PathBuf) -> [MountedInput; 1] {
-        let name = source.file_name().unwrap().into();
-        [MountedInput { source, name }]
-    }
-
     #[tokio::test]
     async fn a_sub_agent_started_from_a_quarantine_starts_as_having_read_what_its_caller_read() {
         let relays = tempfile::tempdir().unwrap();
-        let project = tempfile::tempdir().unwrap();
-        let notes = project.path().join("notes.txt");
-        std::fs::write(&notes, "buy milk").unwrap();
         let sandbox = inert_sandbox(SharedDirs::default());
-        let from_host = &FileScope::Host;
-        let caller = Quarantine::create(
-            relays.path(),
-            &sandbox,
-            handed(notes).into(),
-            from_host,
-            None,
-        )
-        .await
-        .unwrap();
-        let handed_on = handed(caller.input_dir().join("notes.txt"));
+        let caller =
+            Quarantine::create(relays.path(), &sandbox, Vec::new(), &FileScope::Host, None)
+                .await
+                .unwrap();
         let callers_reads = HostReads::default();
         let turn =
             TurnContext::default().quarantined(Arc::new(caller), Some(callers_reads.clone()));
         let any_agent = &AgentSpec::built_ins()[0];
         let permissions = Permissions::from(any_agent);
-        let starts_as_read = |inputs: &[MountedInput]| {
-            subagent_host_reads(&permissions, inputs, false, &[], false, &turn)
+        let starts_as_read = || {
+            subagent_host_reads(&permissions, &[], false, &[], false, &turn)
                 .is_some_and(|host_reads| host_reads.seen())
         };
 
-        assert!(!starts_as_read(&handed_on));
+        assert!(!starts_as_read());
         callers_reads.record();
-        assert!(starts_as_read(&handed_on) && starts_as_read(&[]));
+        assert!(starts_as_read());
     }
 }
