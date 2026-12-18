@@ -226,13 +226,8 @@ pub enum AgentFileIssue {
     #[error("`description` must say when to pick this agent")]
     BlankDescription,
 
-    #[error(
-        "`capabilities` lists `{0}`, which is not one of `read`, `web_access` and `index_search`"
-    )]
-    UnknownCapability(String),
-
-    #[error("`commands` lists `{0}`, which is not a command a sub-agent can run")]
-    UnknownCommand(String),
+    #[error("`tools` lists `{0}`, which is not a command a sub-agent can run")]
+    UnknownTool(String),
 
     #[error("`mcp_servers` lists `{0}`, which is not the name of an `[[mcp.servers]]` entry")]
     UnknownMcpServer(String),
@@ -240,7 +235,7 @@ pub enum AgentFileIssue {
     #[error("`sites` lists `{0}`, which is not a host name such as `docs.rs`")]
     NotAHost(String),
 
-    #[error("`sites` needs `web_access` in `capabilities`: this agent has no network")]
+    #[error("`sites` needs `web` in `tools`: this agent has no network")]
     SitesWithoutWeb,
 }
 

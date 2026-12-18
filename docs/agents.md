@@ -27,9 +27,8 @@ also write a file by hand; the file name is the agent's identifier:
 ```toml
 name = "Rust Review"
 description = "For reviewing Rust changes against my checklist."
-capabilities = ["read", "index_search"]
+tools = ["cat", "grep", "ls", "search"]
 mcp_servers = ["github"]
-commands = ["cat", "grep", "ls", "search"]
 
 prompt = '''
 You review Rust changes. For each file you are handed, check:
@@ -43,11 +42,28 @@ You review Rust changes. For each file you are handed, check:
 |----------------|-----------------------------------------------------------------------------------------------------------|
 | `name`         | What the agent lists show it as. Unset shows the identifier.                                              |
 | `description`  | Required. When to pick this agent; the main model reads it to choose.                                     |
-| `capabilities` | Any of `read` (read the files and directories it is handed), `web_access` (search the web and fetch pages) and `index_search` (search your indexed documents, saved memories and past sessions). Default: none. |
+| `tools`        | The commands its `run` tool offers, out of `bash`, `cat`, `docs`, `echo`, `grep`, `head`, `ls`, `search`, `sort`, `tail`, `uniq`, `wc`, `web` and `write`. Unset gives all of them except `docs`, `search` and `web`. |
 | `mcp_servers`  | Names of `[[mcp.servers]]` entries whose tools it may call. A server reachable from the sandbox is a way out of it, so each is named. |
-| `commands`     | The only commands its `run` tool offers, out of `bash`, `cat`, `docs`, `echo`, `grep`, `head`, `ls`, `search`, `sort`, `tail`, `uniq`, `wc`, `web` and `write`. Unset offers every command its capabilities give it. |
-| `sites`        | Host names, such as `docs.rs`, it is told to read on every run. Needs `web_access`.                       |
+| `sites`        | Host names, such as `docs.rs`, it is told to read on every run. Needs `web` in `tools`.                   |
 | `prompt`       | Its own instructions. Write it between `'''` lines so backslashes are kept as written.                   |
+
+The tools are all an agent's permissions. What it reaches follows from the
+ones it holds:
+
+- **Files it is handed.** An agent with a command that reads files (`bash`,
+  `cat`, `grep`, `head`, `ls`, `sort`, `tail`, `uniq`, `wc`) can be handed
+  files and directories. They are shown read-only and never change.
+- **Files it makes.** `write` and `bash` create and change files inside the
+  agent's sandbox only. To change a file it was handed, the agent changes a
+  copy and hands that back; nothing on your machine changes until the main
+  agent, asking you as usual, puts the copy in place. An agent with neither
+  command hands back only its answer.
+- **The web.** `web` searches and fetches pages. No other command reaches the
+  network.
+- **Your index.** `search` ranks your indexed documents, saved memories and
+  past sessions, and `docs` reads an indexed document.
+
+In the `/agents` form each tool is a row you switch on or off.
 
 The prompt is added to what the daemon tells every sub-agent: that it
 works alone, what it can reach, where to leave files for the caller, its
@@ -66,8 +82,8 @@ assistd agents
 ```
 
 lists what a daemon started now would offer, one tab-separated line per
-agent (name, where it comes from, what it reaches, description), and on
-stderr each file it would refuse with the reason. `/agents` shows a refused
+agent (name, where it comes from, its tools and MCP servers, description),
+and on stderr each file it would refuse with the reason. `/agents` shows a refused
 file with its reason too, and the settings panel shows the same list,
 read-only, under **Sub-agents** on its Tools tab.
 

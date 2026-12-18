@@ -1,6 +1,7 @@
 //! Sub-agent definitions: the ones assistd ships, and one per `<name>.toml` file in the
 //! `agents` directory beside the config.
 
+use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read};
 use std::os::unix::fs::DirBuilderExt;
@@ -79,16 +80,27 @@ pub struct AgentSpec {
     pub description: String,
     /// Its own instructions, which follow the part of its system prompt the daemon writes.
     pub prompt: String,
-    pub capabilities: AgentCapabilities,
-    /// The only commands its `run` offers, out of those its capabilities give it; `None`
-    /// offers them all.
-    pub commands: Option<Vec<AgentCommand>>,
-    /// Web hosts it is handed on every run; valid host names, empty unless it reaches the
-    /// web.
+    pub tools: AgentTools,
+    /// The MCP servers whose tools it may call.
+    pub mcp_servers: Vec<McpServerName>,
+    /// Web hosts it is handed on every run; valid host names, empty unless it holds `web`.
     pub sites: Vec<String>,
 }
 
 impl AgentSpec {
+    /// The names of its tools, then `mcp:<name>` for each of its MCP servers.
+    pub fn tool_and_server_names(&self) -> Vec<String> {
+        let servers = self
+            .mcp_servers
+            .iter()
+            .map(|server| format!("mcp:{}", server.as_str()));
+        self.tools
+            .iter()
+            .map(|tool| tool.as_str().to_owned())
+            .chain(servers)
+            .collect()
+    }
+
     /// The definitions assistd ships, whose names no file may take.
     pub fn built_ins() -> Vec<Self> {
         vec![
@@ -97,10 +109,7 @@ impl AgentSpec {
                 "File Review",
                 "For documents, logs and code too large to read here.",
                 "You review local files handed to you: documents, logs and code.",
-                AgentCapabilities {
-                    read: true,
-                    ..AgentCapabilities::default()
-                },
+                AgentTools::local(),
             ),
             Self::built_in(
                 "web_research",
@@ -111,11 +120,7 @@ impl AgentSpec {
                 "You research on the web: search, read the pages that answer the task, and \
                  name the URLs your report relies on. When you are handed local files, read \
                  what the task needs from them too and name the paths you relied on.",
-                AgentCapabilities {
-                    read: true,
-                    web_access: true,
-                    ..AgentCapabilities::default()
-                },
+                AgentTools::local().with(AgentTool::Web),
             ),
         ]
     }
@@ -125,7 +130,7 @@ impl AgentSpec {
         display_name: &str,
         description: &str,
         prompt: &str,
-        capabilities: AgentCapabilities,
+        tools: AgentTools,
     ) -> Self {
         Self {
             name: AgentName(name.to_owned()),
@@ -133,8 +138,8 @@ impl AgentSpec {
             origin: AgentOrigin::BuiltIn,
             description: description.to_owned(),
             prompt: prompt.to_owned(),
-            capabilities,
-            commands: None,
+            tools,
+            mcp_servers: Vec::new(),
             sites: Vec::new(),
         }
     }
@@ -166,9 +171,12 @@ impl AgentSpec {
         if description.is_empty() {
             return Err(AgentFileIssue::BlankDescription);
         }
-        let capabilities = AgentCapabilities::parse(&file.capabilities, file.mcp_servers, config)?;
+        let tools = match &file.tools {
+            Some(names) => parse_tools(names)?,
+            None => AgentTools::local(),
+        };
         let sites = parse_sites(&file.sites)?;
-        if !sites.is_empty() && !capabilities.web_access {
+        if !sites.is_empty() && !tools.holds(AgentTool::Web) {
             return Err(AgentFileIssue::SitesWithoutWeb);
         }
         let display_name = match file.name.trim() {
@@ -181,8 +189,8 @@ impl AgentSpec {
             origin,
             description,
             prompt: file.prompt.trim().to_owned(),
-            capabilities,
-            commands: file.commands.as_deref().map(parse_commands).transpose()?,
+            tools,
+            mcp_servers: parse_mcp_servers(file.mcp_servers, config)?,
             sites,
         })
     }
@@ -195,66 +203,67 @@ pub enum AgentOrigin {
     File(PathBuf),
 }
 
-/// What a sub-agent may reach beyond a directory of its own. The default is nothing.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct AgentCapabilities {
-    /// Read the inputs it is handed.
-    pub read: bool,
-    /// Search the web and fetch pages.
-    pub web_access: bool,
-    /// Query the document index, saved memories and past sessions, read-only.
-    pub index_search: bool,
-    /// The MCP servers whose tools it may call.
-    pub mcp_servers: Vec<McpServerName>,
-}
+/// The commands a sub-agent's `run` offers, which decide what it reaches: `web` the
+/// network, `docs` and `search` the index, a command that reads files the inputs it is
+/// handed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTools(BTreeSet<AgentTool>);
 
-impl AgentCapabilities {
-    fn parse(
-        capabilities: &[String],
-        mcp_servers: Vec<String>,
-        config: &Config,
-    ) -> Result<Self, AgentFileIssue> {
-        let mut parsed = Self::default();
-        for capability in capabilities {
-            match capability.as_str() {
-                "read" => parsed.read = true,
-                "web_access" => parsed.web_access = true,
-                "index_search" => parsed.index_search = true,
-                unknown => return Err(AgentFileIssue::UnknownCapability(unknown.to_owned())),
-            }
-        }
-        parsed.mcp_servers = mcp_servers
+impl AgentTools {
+    /// Every tool that reaches nothing outside the agent's quarantine, which a file that
+    /// sets no `tools` gets.
+    pub fn local() -> Self {
+        AgentTool::ALL
             .into_iter()
-            .map(|name| {
-                config
-                    .mcp
-                    .servers
-                    .iter()
-                    .map(|server| &server.name)
-                    .find(|server| server.as_str() == name)
-                    .cloned()
-                    .ok_or(AgentFileIssue::UnknownMcpServer(name))
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(parsed)
+            .filter(|tool| tool.is_local())
+            .collect()
     }
 
-    /// The names a file's `capabilities` lists for these.
-    pub fn names(&self) -> Vec<&'static str> {
-        [
-            (self.read, "read"),
-            (self.web_access, "web_access"),
-            (self.index_search, "index_search"),
-        ]
-        .into_iter()
-        .filter_map(|(held, name)| held.then_some(name))
-        .collect()
+    #[must_use]
+    pub fn with(mut self, tool: AgentTool) -> Self {
+        self.0.insert(tool);
+        self
+    }
+
+    pub fn toggle(&mut self, tool: AgentTool) {
+        if !self.0.remove(&tool) {
+            self.0.insert(tool);
+        }
+    }
+
+    pub fn holds(&self, tool: AgentTool) -> bool {
+        self.0.contains(&tool)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = AgentTool> {
+        self.0.iter().copied()
+    }
+
+    /// Whether any reads a file, so the agent can be handed inputs.
+    pub fn reads_files(&self) -> bool {
+        self.iter().any(AgentTool::reads_files)
+    }
+
+    /// Whether any queries the document index, saved memories and past sessions.
+    pub fn searches_index(&self) -> bool {
+        self.holds(AgentTool::Docs) || self.holds(AgentTool::Search)
+    }
+
+    /// Whether any creates or changes a file in the agent's quarantine.
+    pub fn makes_files(&self) -> bool {
+        self.holds(AgentTool::Write) || self.holds(AgentTool::Bash)
+    }
+}
+
+impl FromIterator<AgentTool> for AgentTools {
+    fn from_iter<I: IntoIterator<Item = AgentTool>>(tools: I) -> Self {
+        Self(tools.into_iter().collect())
     }
 }
 
 /// A command a sub-agent's `run` can offer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentCommand {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AgentTool {
     Bash,
     Cat,
     Docs,
@@ -271,7 +280,7 @@ pub enum AgentCommand {
     Write,
 }
 
-impl AgentCommand {
+impl AgentTool {
     pub const ALL: [Self; 14] = [
         Self::Bash,
         Self::Cat,
@@ -289,7 +298,7 @@ impl AgentCommand {
         Self::Write,
     ];
 
-    /// The name the command is run by.
+    /// The name the command is run by, and a file's `tools` lists it under.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Bash => "bash",
@@ -307,6 +316,25 @@ impl AgentCommand {
             Self::Web => "web",
             Self::Write => "write",
         }
+    }
+
+    fn is_local(self) -> bool {
+        !matches!(self, Self::Docs | Self::Search | Self::Web)
+    }
+
+    fn reads_files(self) -> bool {
+        matches!(
+            self,
+            Self::Bash
+                | Self::Cat
+                | Self::Grep
+                | Self::Head
+                | Self::Ls
+                | Self::Sort
+                | Self::Tail
+                | Self::Uniq
+                | Self::Wc
+        )
     }
 }
 
@@ -387,12 +415,11 @@ pub struct AgentFile {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub description: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<String>,
+    /// Unset gives every tool that reaches nothing outside the agent's quarantine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub commands: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -495,14 +522,33 @@ fn error_line(text: &str, error: &toml::de::Error) -> Option<usize> {
         .map(|before| before.matches('\n').count() + 1)
 }
 
-fn parse_commands(names: &[String]) -> Result<Vec<AgentCommand>, AgentFileIssue> {
+fn parse_tools(names: &[String]) -> Result<AgentTools, AgentFileIssue> {
     names
         .iter()
         .map(|name| {
-            AgentCommand::ALL
+            AgentTool::ALL
                 .into_iter()
-                .find(|command| command.as_str() == name)
-                .ok_or_else(|| AgentFileIssue::UnknownCommand(name.clone()))
+                .find(|tool| tool.as_str() == name)
+                .ok_or_else(|| AgentFileIssue::UnknownTool(name.clone()))
+        })
+        .collect()
+}
+
+fn parse_mcp_servers(
+    names: Vec<String>,
+    config: &Config,
+) -> Result<Vec<McpServerName>, AgentFileIssue> {
+    names
+        .into_iter()
+        .map(|name| {
+            config
+                .mcp
+                .servers
+                .iter()
+                .map(|server| &server.name)
+                .find(|server| server.as_str() == name)
+                .cloned()
+                .ok_or(AgentFileIssue::UnknownMcpServer(name))
         })
         .collect()
 }
@@ -523,8 +569,7 @@ mod tests {
     const REVIEWER: &str = "\
         name = \"Rust Review\"\n\
         description = \"For reviewing Rust changes against my checklist.\"\n\
-        capabilities = [\"read\", \"web_access\"]\n\
-        commands = [\"cat\", \"grep\", \"web\"]\n\
+        tools = [\"cat\", \"grep\", \"web\"]\n\
         sites = [\"Docs.RS\"]\n\
         prompt = '''\n\
         You review Rust changes.\n\
@@ -566,16 +611,20 @@ mod tests {
             agent.prompt,
             "You review Rust changes.\nMatch paths with \\.rs$ only."
         );
-        assert_eq!(agent.capabilities.names(), ["read", "web_access"]);
-        assert_eq!(
-            agent.commands,
-            Some(vec![
-                AgentCommand::Cat,
-                AgentCommand::Grep,
-                AgentCommand::Web
-            ])
-        );
+        let tools: Vec<AgentTool> = agent.tools.iter().collect();
+        assert_eq!(tools, [AgentTool::Cat, AgentTool::Grep, AgentTool::Web]);
         assert_eq!(agent.sites, ["docs.rs"]);
+    }
+
+    #[test]
+    fn a_file_that_sets_no_tools_reaches_nothing_outside_its_quarantine() {
+        let agent = loaded("plain", &with_keys("")).unwrap();
+
+        assert!(agent.tools.reads_files() && agent.tools.makes_files());
+        let reaches_out = [AgentTool::Web, AgentTool::Docs, AgentTool::Search]
+            .into_iter()
+            .any(|tool| agent.tools.holds(tool));
+        assert!(!reaches_out, "{:?}", agent.tools);
     }
 
     #[test]
@@ -592,13 +641,13 @@ mod tests {
             Err(AgentFileIssue::NameTaken)
         ));
         let unknown = AgentFile {
-            commands: Some(vec!["curl".to_owned()]),
+            tools: Some(vec!["curl".to_owned()]),
             ..file.clone()
         };
         let refused = AgentCatalog::store(&dir, "other", &unknown, None, &config);
         assert!(matches!(
             refused.map_err(|refused| refused.issue),
-            Err(AgentFileIssue::UnknownCommand(_))
+            Err(AgentFileIssue::UnknownTool(_))
         ));
         let renamed = AgentCatalog::store(&dir, "reviewer", &file, Some(&path), &config).unwrap();
 
@@ -671,12 +720,12 @@ mod tests {
             matches!(&prose, Err(AgentFileIssue::Parse { line: Some(1), .. })),
             "{prose:?}"
         );
-        let mistyped = loaded("mistyped", &with_keys("capabilties = [\"web_access\"]"));
+        let mistyped = loaded("mistyped", &with_keys("tols = [\"web\"]"));
         assert!(
             matches!(
                 &mistyped,
                 Err(AgentFileIssue::Parse { line: Some(2), message })
-                    if message.contains("capabilties")
+                    if message.contains("tols")
             ),
             "{mistyped:?}"
         );
@@ -686,23 +735,19 @@ mod tests {
     fn a_file_is_refused_for_what_it_names_that_does_not_exist() {
         let refused = |keys: &str| loaded("agent", &with_keys(keys));
         assert!(matches!(
-            refused("capabilities = [\"read\", \"shell\"]"),
-            Err(AgentFileIssue::UnknownCapability(name)) if name == "shell"
-        ));
-        assert!(matches!(
-            refused("commands = [\"cat\", \"curl\"]"),
-            Err(AgentFileIssue::UnknownCommand(name)) if name == "curl"
+            refused("tools = [\"cat\", \"curl\"]"),
+            Err(AgentFileIssue::UnknownTool(name)) if name == "curl"
         ));
         assert!(matches!(
             refused("mcp_servers = [\"github\"]"),
             Err(AgentFileIssue::UnknownMcpServer(name)) if name == "github"
         ));
         assert!(matches!(
-            refused("capabilities = [\"web_access\"]\nsites = [\"https://docs.rs/\"]"),
+            refused("tools = [\"web\"]\nsites = [\"https://docs.rs/\"]"),
             Err(AgentFileIssue::NotAHost(site)) if site == "https://docs.rs/"
         ));
         assert!(matches!(
-            refused("capabilities = [\"read\"]\nsites = [\"docs.rs\"]"),
+            refused("tools = [\"cat\"]\nsites = [\"docs.rs\"]"),
             Err(AgentFileIssue::SitesWithoutWeb)
         ));
     }

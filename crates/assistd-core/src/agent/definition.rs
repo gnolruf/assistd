@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use assistd_config::{AgentCapabilities, MAX_TOOL_STEPS, McpServerName};
+use assistd_config::{AgentSpec, AgentTool, MAX_TOOL_STEPS, McpServerName};
 use assistd_llm::SlotAssignment;
 use assistd_tools::{MCP_TOOL_NAME_PREFIX, ToolRegistry};
 
@@ -68,13 +68,13 @@ impl Permissions {
     }
 }
 
-impl From<&AgentCapabilities> for Permissions {
-    fn from(capabilities: &AgentCapabilities) -> Self {
+impl From<&AgentSpec> for Permissions {
+    fn from(spec: &AgentSpec) -> Self {
         Self {
-            read: capabilities.read,
-            web_access: capabilities.web_access,
-            index_search: capabilities.index_search,
-            mcp: McpAccess::Servers(capabilities.mcp_servers.clone()),
+            read: spec.tools.reads_files(),
+            web_access: spec.tools.holds(AgentTool::Web),
+            index_search: spec.tools.searches_index(),
+            mcp: McpAccess::Servers(spec.mcp_servers.clone()),
         }
     }
 }

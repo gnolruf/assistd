@@ -141,7 +141,7 @@ async fn an_input_replaced_on_the_host_after_handover_stays_the_one_handed_over(
 }
 
 #[tokio::test]
-async fn quarantined_bash_and_cat_read_inputs_but_not_the_host_home() {
+async fn quarantined_commands_read_their_inputs_but_change_none_and_see_no_other_host_file() {
     let Some(sandbox) = bwrap_sandbox() else {
         return;
     };
@@ -187,6 +187,21 @@ async fn quarantined_bash_and_cat_read_inputs_but_not_the_host_home() {
         assert_eq!(exit_code, 0, "{command}: {output}");
         assert!(output.contains(INPUT), "{command}: {output}");
     }
+
+    for command in [
+        format!("write {handed_over} changed"),
+        format!("bash \"echo changed > {handed_over}\""),
+        format!("bash \"rm {handed_over}\""),
+    ] {
+        let (exit_code, output) = run(&tool, &command).await;
+        assert_ne!(exit_code, 0, "{command}: {output}");
+    }
+    let copied = format!("bash \"cp {handed_over} out/notes.txt && echo more >> out/notes.txt\"");
+    let (exit_code, output) = run(&tool, &copied).await;
+    assert_eq!(exit_code, 0, "{output}");
+    let changed_copy = std::fs::read_to_string(quarantine.out_dir().join("notes.txt"));
+    assert_eq!(changed_copy.ok(), Some(format!("{INPUT}more\n")));
+    assert_eq!(std::fs::read_to_string(&input).ok().as_deref(), Some(INPUT));
 
     let (exit_code, output) = run(
         &tool,

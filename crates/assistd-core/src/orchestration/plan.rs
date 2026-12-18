@@ -378,7 +378,7 @@ impl Orchestrator {
             .await
             .map_err(RunError::Images)?;
         touched.extend(images_read);
-        let permissions = Permissions::from(&step.spec.capabilities);
+        let permissions = Permissions::from(step.spec.as_ref());
         let egress = permissions
             .web_access
             .then(|| self.egress(Arc::clone(&gate)));

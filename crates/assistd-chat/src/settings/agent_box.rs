@@ -72,8 +72,8 @@ pub(crate) fn agent_detail(
     }
 }
 
-/// The agent's display name, then its identifier, where it comes from and the permissions
-/// it holds.
+/// The agent's display name, then its identifier, where it comes from and the tools it
+/// holds.
 fn agent_spans(agent: &AgentSpec, theme: &Theme) -> Vec<Span<'static>> {
     let display_name = escape_controls_single_line(&agent.display_name);
     let name = format!("{:NAME_WIDTH$} ", ellipsize(&display_name, NAME_WIDTH));
@@ -82,15 +82,11 @@ fn agent_spans(agent: &AgentSpec, theme: &Theme) -> Vec<Span<'static>> {
         AgentOrigin::BuiltIn => "built-in",
         AgentOrigin::File(_) => "file",
     };
-    let mut reach = agent.capabilities.names().join(", ");
-    for server in &agent.capabilities.mcp_servers {
-        reach.push_str(&format!(", mcp:{}", server.as_str()));
-    }
-    let reach = reach.trim_start_matches(", ");
+    let reach = agent.tool_and_server_names();
     let reach = if reach.is_empty() {
-        "no permissions"
+        "no tools".to_owned()
     } else {
-        reach
+        reach.join(", ")
     };
     vec![
         Span::raw(name),

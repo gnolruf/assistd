@@ -28,7 +28,7 @@ pub mod values;
 pub mod voice;
 
 pub use agents::{
-    AgentCapabilities, AgentCatalog, AgentCommand, AgentFile, AgentName, AgentOrigin, AgentSpec,
+    AgentCatalog, AgentFile, AgentName, AgentOrigin, AgentSpec, AgentTool, AgentTools,
     FORK_AGENT_NAME, MAX_TOOL_STEPS,
 };
 pub use chat::ChatConfig;
