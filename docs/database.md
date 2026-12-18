@@ -291,7 +291,12 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   compaction or undo count sees them, and the model never does. They
   are written with the tool result in one transaction and replayed to
   clients on resume. They are never cut into chunks, nor are their
-  accesses, since they come from untrusted files and pages.
+  accesses, since they come from untrusted files and pages. A sub-agent
+  that relays leaves a `relay` tool result among its run's messages, and
+  the runs that call started hang off that row as the main agent's hang
+  off a branch's. So the rows form a tree under the branch message at
+  its root: a branch's runs are read by walking down from its messages,
+  and deleting the root deletes every level beneath it.
 - **`agent_run_summaries`**: the latest compaction summary of a run's
   history, shaped as `branch_summaries` is; its seqs count the run's
   messages from 0 in id order.

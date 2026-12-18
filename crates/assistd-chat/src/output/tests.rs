@@ -449,6 +449,23 @@ fn streamed_text_expands_tabs_and_joins_a_crlf_split_across_deltas() {
     assert_eq!(rendered_lines(&mut p, 40, 5)[1..3], ["▎ a", "▎ 漢      b"]);
 }
 
+fn run_call(command: &str) -> EventBody {
+    EventBody::ToolCall {
+        name: "run".into(),
+        args: serde_json::json!({ "command": command }),
+    }
+}
+
+fn run_result() -> EventBody {
+    EventBody::ToolResult {
+        name: "run".into(),
+        result: ToolReport {
+            output: "out".into(),
+            ..ToolReport::default()
+        },
+    }
+}
+
 #[test]
 fn a_running_sub_agent_shows_its_four_latest_turns_and_a_discard_drops_the_step_in_flight() {
     let sub_agent = AgentId(7);
@@ -466,22 +483,11 @@ fn a_running_sub_agent_shows_its_four_latest_turns_and_a_discard_drops_the_step_
         }],
     });
     p.apply_agent_event(EventBody::RelayStepStarted { step: 1, sub_agent });
-    let call = |command: &str| EventBody::ToolCall {
-        name: "run".into(),
-        args: serde_json::json!({ "command": command }),
-    };
-    let result = || EventBody::ToolResult {
-        name: "run".into(),
-        result: ToolReport {
-            output: "out".into(),
-            ..ToolReport::default()
-        },
-    };
     let streamed = [
-        call("ls"),
-        result(),
-        call("wc -l a.txt"),
-        result(),
+        run_call("ls"),
+        run_result(),
+        run_call("wc -l a.txt"),
+        run_result(),
         EventBody::ReasoningDelta {
             text: "look first".into(),
         },
@@ -492,17 +498,17 @@ fn a_running_sub_agent_shows_its_four_latest_turns_and_a_discard_drops_the_step_
         EventBody::Delta {
             text: "Two files so far.\nMore soon.".into(),
         },
-        call("head a.txt"),
-        result(),
-        call("grep -n cause a.txt"),
-        result(),
-        call("tail a.txt"),
+        run_call("head a.txt"),
+        run_result(),
+        run_call("grep -n cause a.txt"),
+        run_result(),
+        run_call("tail a.txt"),
     ];
     for body in streamed {
-        p.apply_sub_agent_event(sub_agent, body);
+        p.apply_sub_agent_event(&[sub_agent], body);
     }
     p.apply_sub_agent_event(
-        AgentId(8),
+        &[AgentId(8)],
         EventBody::Delta {
             text: "from nobody".into(),
         },
@@ -558,6 +564,137 @@ fn a_step_is_numbered_when_it_waits_on_another_or_is_waited_on() {
     );
 }
 
+fn relay_call_planning(steps: &[(&str, &str, &[u32])]) -> [EventBody; 2] {
+    let steps = steps
+        .iter()
+        .map(|(agent, description, after)| RelayStepPlan {
+            description: (*description).into(),
+            task: (*description).into(),
+            agent: (*agent).into(),
+            after: after.to_vec(),
+        })
+        .collect();
+    [
+        EventBody::ToolCall {
+            name: "relay".into(),
+            args: serde_json::json!({ "steps": [] }),
+        },
+        EventBody::RelayPlanned { steps },
+    ]
+}
+
+fn answered(step: u32, answer_file: &str, duration_ms: u64) -> EventBody {
+    EventBody::RelayStepEnded {
+        step,
+        end: RelayStepEnd::Answered {
+            answer_file: answer_file.into(),
+        },
+        duration_ms,
+    }
+}
+
+/// A relay whose one sub-agent lists a directory and then relays two steps of its own,
+/// numbering its sub-agents as it is numbered itself: the first has answered and the
+/// second is on its first call.
+fn pane_with_a_sub_agent_relaying() -> OutputPane {
+    let lead = [AgentId(1)];
+    let (first, second) = ([AgentId(1), AgentId(1)], [AgentId(1), AgentId(2)]);
+    let mut p = OutputPane::new();
+    for body in relay_call_planning(&[("lead", "review the crate", &[])]) {
+        p.apply_agent_event(body);
+    }
+    p.apply_agent_event(EventBody::RelayStepStarted {
+        step: 1,
+        sub_agent: AgentId(1),
+    });
+    let [own_relay, own_plan] = relay_call_planning(&[
+        ("file_review", "module a", &[]),
+        ("file_review", "module b", &[1]),
+    ]);
+    let started = |step, sub_agent| EventBody::RelayStepStarted { step, sub_agent };
+    let said = |text: &str| EventBody::Delta { text: text.into() };
+    let streamed: [(&[AgentId], EventBody); 11] = [
+        (&lead, run_call("ls")),
+        (&lead, run_result()),
+        (&lead, own_relay),
+        (&lead, own_plan),
+        (&lead, started(1, AgentId(1))),
+        (&first, run_call("cat a.rs")),
+        (&first, run_result()),
+        (&first, said("Module a is fine.")),
+        (&lead, answered(1, "/data/relay-a.txt", 20_000)),
+        (&lead, started(2, AgentId(2))),
+        (&second, run_call("cat b.rs")),
+    ];
+    for (path, body) in streamed {
+        p.apply_sub_agent_event(path, body);
+    }
+    p
+}
+
+#[test]
+fn a_sub_agents_own_relay_is_drawn_as_its_sub_agents_indented_under_its_line() {
+    let mut p = pane_with_a_sub_agent_relaying();
+    assert_eq!(p.items.len(), 1, "{:?}", item_texts(&p));
+    assert_eq!(
+        rendered_lines(&mut p, 60, 10),
+        [
+            "> lead · review the crate · 2 tool uses · 0s",
+            "  $ ls",
+            "  1. file_review · module a",
+            "     Done (1 tool use · 20s)",
+            "  2. file_review · module b · 1 tool use · 0s",
+            "     $ cat b.rs …",
+            "",
+        ]
+    );
+
+    let (outer, second) = (AgentId(1), AgentId(2));
+    p.apply_sub_agent_event(&[outer, second], run_result());
+    let ending = [
+        answered(2, "/data/relay-b.txt", 5_000),
+        run_result(),
+        EventBody::Delta {
+            text: "Both are fine.".into(),
+        },
+    ];
+    for body in ending {
+        p.apply_sub_agent_event(&[outer], body);
+    }
+    p.apply_agent_event(answered(1, "/data/relay-1.txt", 30_000));
+    p.apply_agent_event(run_result());
+    assert_eq!(
+        rendered_lines(&mut p, 60, 10),
+        [
+            "> lead · review the crate",
+            "  Done (2 tool uses · 30s)",
+            ""
+        ]
+    );
+
+    p.set_verbose(true);
+    assert_eq!(
+        rendered_lines(&mut p, 60, 20),
+        [
+            "> lead · review the crate",
+            "  $ ls",
+            "  1. file_review · module a",
+            "     $ cat a.rs",
+            "     Module a is fine.",
+            "     Done (1 tool use · 20s)",
+            "     report saved to /data/relay-a.txt",
+            "  2. file_review · module b",
+            "     $ cat b.rs",
+            "     Done (1 tool use · 5s)",
+            "     report saved to /data/relay-b.txt",
+            "  Both are fine.",
+            "  Done (2 tool uses · 30s)",
+            "  report saved to /data/relay-1.txt",
+            "",
+        ]
+    );
+}
+
 fn stored(role: Role, content: &str, command: Option<&str>) -> EventBody {
     EventBody::HistoryEntry {
         seq: 0,
@@ -596,7 +733,7 @@ fn a_finished_sub_agent_shows_how_it_ended_and_its_turns_only_when_expanded() {
         stored(Role::Assistant, "Found it.", None),
     ];
     for entry in history {
-        p.apply_sub_agent_event(AgentId(1), entry);
+        p.apply_sub_agent_event(&[AgentId(1)], entry);
     }
     p.apply_agent_event(EventBody::RelayStepEnded {
         step: 1,

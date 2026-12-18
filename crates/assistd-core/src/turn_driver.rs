@@ -108,8 +108,8 @@ struct TurnTranslator {
     /// What the turn's own agent has streamed of the step in flight.
     step: StepDraft,
     awaiting_tool_result: bool,
-    /// What the sub-agents of the running tool call have done, once it announced them.
-    agent_runs: Option<AgentRunsRecorder>,
+    /// What the sub-agents of the running tool call have done.
+    agent_runs: AgentRunsRecorder,
     /// Backdated at start so the first `Delta` publishes `LastDelta` at once.
     last_emit_at: Instant,
     /// The text of the step that ended the turn, once it has.
@@ -123,19 +123,12 @@ impl TurnTranslator {
     /// it: the turn's own into the transcript, a sub-agent's into its run's history.
     /// `LastDelta` goes straight to `events`' bus.
     async fn translate(&mut self, event: LlmEvent, events: &EventSink) -> Option<Event> {
-        match event {
-            LlmEvent::FromAgent { agent, event, .. } => {
-                self.record_from_agent(agent, &event);
-                wire_body(*event).map(|body| Event::from_agent(self.id.clone(), agent, body))
-            }
-            event => {
-                self.record(&event, events).await;
-                wire_body(event).map(|body| Event::new(self.id.clone(), body))
-            }
-        }
+        self.record(&event, events).await;
+        let (agent, streamed) = streamed_by(event);
+        wire_body(streamed).map(|body| Event::from_agent(self.id.clone(), agent, body))
     }
 
-    /// Record one of the turn's own agent's events.
+    /// Record one event of the turn's own agent's stream.
     async fn record(&mut self, event: &LlmEvent, events: &EventSink) {
         match event {
             LlmEvent::StepDiscarded => self.step.discard(),
@@ -159,23 +152,10 @@ impl TurnTranslator {
                 self.persist_tool_result(id, name, result, *read_host, accesses)
                     .await;
             }
-            LlmEvent::RelayPlanned { steps } => {
-                self.agent_runs = Some(AgentRunsRecorder::planned(steps));
-            }
-            LlmEvent::RelayStepStarted { step, agent } => {
-                if let Some(runs) = &mut self.agent_runs {
-                    runs.start(*step, *agent);
-                }
-            }
-            LlmEvent::RelayStepEnded {
-                step,
-                end,
-                duration_ms,
-            } => {
-                if let Some(runs) = &mut self.agent_runs {
-                    runs.end(*step, end, *duration_ms);
-                }
-            }
+            LlmEvent::RelayPlanned { .. }
+            | LlmEvent::RelayStepStarted { .. }
+            | LlmEvent::RelayStepEnded { .. }
+            | LlmEvent::FromAgent { .. } => self.agent_runs.record(event),
             LlmEvent::ContextSize { tokens, total } => {
                 self.tokens.on_context_size(*tokens, *total);
             }
@@ -186,17 +166,7 @@ impl TurnTranslator {
             } => self.persist_summary(summary.clone(), *cut, *elapsed).await,
             LlmEvent::Interrupted { reply } => self.persist_interrupted_reply(reply.clone()).await,
             LlmEvent::Done => self.persist_final_text(events).await,
-            LlmEvent::StepStarted
-            | LlmEvent::Task { .. }
-            | LlmEvent::Status { .. }
-            | LlmEvent::FromAgent { .. } => {}
-        }
-    }
-
-    /// Record what sub-agent `agent` streamed in the history of its run.
-    fn record_from_agent(&mut self, agent: AgentId, event: &LlmEvent) {
-        if let Some(runs) = &mut self.agent_runs {
-            runs.record(agent, event);
+            LlmEvent::StepStarted | LlmEvent::Task { .. } | LlmEvent::Status { .. } => {}
         }
     }
 
@@ -241,10 +211,7 @@ impl TurnTranslator {
         let msg = tool_result_message(call_id, name, result, read_host);
         let trace = ToolTrace {
             accesses: accesses.to_vec(),
-            agent_runs: self
-                .agent_runs
-                .take()
-                .map_or_default(AgentRunsRecorder::finish),
+            agent_runs: self.agent_runs.finish(),
         };
         self.persist_message(msg, Some(trace)).await;
     }
@@ -325,7 +292,7 @@ impl TurnDriver {
             persist,
             step: StepDraft::default(),
             awaiting_tool_result: false,
-            agent_runs: None,
+            agent_runs: AgentRunsRecorder::default(),
             last_emit_at: Instant::now()
                 .checked_sub(LAST_DELTA_DEBOUNCE)
                 .unwrap_or_else(Instant::now),
@@ -425,6 +392,22 @@ async fn next_llm_event(
         None => llm_rx.recv().await,
     };
     received.map_or(NextLlmEvent::Closed, NextLlmEvent::Event)
+}
+
+/// The sub-agents `event` came through on the turn's own stream, outermost first, and the
+/// event as the last of them streamed it; none for an event of the turn's own agent.
+fn streamed_by(mut event: LlmEvent) -> (Vec<AgentId>, LlmEvent) {
+    let mut path = Vec::new();
+    while let LlmEvent::FromAgent {
+        agent,
+        event: streamed,
+        ..
+    } = event
+    {
+        path.push(agent);
+        event = *streamed;
+    }
+    (path, event)
 }
 
 /// What a client is sent of an agent's `event`, whichever agent of the turn streamed it;

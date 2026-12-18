@@ -13,7 +13,7 @@ use assistd_ipc::{Access, RelayStepEnd};
 
 use crate::{
     AgentRunRecord, BranchId, BranchSummary, MessageId, PersistedAgentRun, RunMessage, SessionId,
-    TurnId,
+    ToolTrace, TurnId,
 };
 
 use super::{
@@ -24,8 +24,17 @@ use super::{
 const OUTCOME_ANSWERED: i64 = 0;
 const OUTCOME_FAILED: i64 = 1;
 
-/// Joins each message `bm` of a branch to the runs `r` stored with it.
-const RUNS_ON_BRANCH: &str = "branch_messages bm JOIN agent_runs r ON r.message_id = bm.message_id";
+/// Selects the id of every run stored with a message of branch `?1`, and 0 as not nested.
+const RUNS_ON_BRANCH: &str = "SELECT r.id, 0
+     FROM branch_messages bm JOIN agent_runs r ON r.message_id = bm.message_id
+     WHERE bm.branch_id = ?1";
+
+/// Selects the id of every run stored with a message of turn `?1` that no branch
+/// references, and 0 as not nested.
+const RUNS_OF_UNREFERENCED_MESSAGES: &str = "SELECT r.id, 0
+     FROM messages m JOIN agent_runs r ON r.message_id = m.id
+     WHERE m.turn_id = ?1 AND m.run_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM branch_messages bm WHERE bm.message_id = m.id)";
 
 /// The tool result a call's runs are stored with, and what their messages share with it.
 #[derive(Clone, Copy)]
@@ -69,8 +78,75 @@ impl<'a> EndColumns<'a> {
     }
 }
 
+/// The rows of the runs on a branch, before each run is given its history and each of
+/// its messages the runs stored with it.
+struct RunRows {
+    /// The runs stored with each message, in plan order, each with its id.
+    runs: HashMap<MessageId, Vec<(i64, PersistedAgentRun)>>,
+    /// The messages that are no run's own, in id order.
+    roots: Vec<MessageId>,
+    histories: HashMap<i64, Vec<(MessageId, RunMessage)>>,
+    summaries: HashMap<i64, BranchSummary>,
+}
+
+impl RunRows {
+    /// The rows of the runs on `branch`, at every depth.
+    fn on_branch(tx: &Transaction<'_>, branch: BranchId) -> rusqlite::Result<Self> {
+        let mut rows = Self {
+            runs: HashMap::new(),
+            roots: Vec::new(),
+            histories: run_histories(tx, branch)?,
+            summaries: run_summaries(tx, branch)?,
+        };
+        let mut select = tx.prepare_cached(&format!(
+            "{} SELECT r.message_id, r.id, r.task, r.agent, r.outcome, r.failure, r.duration_ms,
+                       r.tokens, r.answer_file, r.description, r.after, t.nested
+             FROM tree_runs t JOIN agent_runs r ON r.id = t.id
+             ORDER BY r.message_id, r.step",
+            tree_runs(RUNS_ON_BRANCH)
+        ))?;
+        let stored = select.query_map(rusqlite::params![branch], |row| {
+            Ok((run_row(row)?, row.get::<_, bool>(11)?))
+        })?;
+        for row in stored {
+            let ((message, run_id, run), nested) = row?;
+            if !nested && rows.roots.last() != Some(&message) {
+                rows.roots.push(message);
+            }
+            rows.runs.entry(message).or_default().push((run_id, run));
+        }
+        Ok(rows)
+    }
+
+    /// Take the runs stored with `message`, each with its history, and under each tool
+    /// result of that history the runs stored with it.
+    fn take_runs_of(&mut self, message: MessageId) -> Vec<PersistedAgentRun> {
+        let runs = self.runs.remove(&message).unwrap_or_default();
+        runs.into_iter()
+            .map(|(run_id, mut run)| {
+                if let Some(record) = run.record.as_mut() {
+                    record.summary = self.summaries.remove(&run_id);
+                    record.messages = self.take_history_of(run_id);
+                }
+                run
+            })
+            .collect()
+    }
+
+    fn take_history_of(&mut self, run_id: i64) -> Vec<RunMessage> {
+        let history = self.histories.remove(&run_id).unwrap_or_default();
+        history
+            .into_iter()
+            .map(|(id, mut message)| {
+                message.trace.agent_runs = self.take_runs_of(id);
+                message
+            })
+            .collect()
+    }
+}
+
 /// Store `runs` under `owner`'s tool result, numbering them from 1 in plan order, each
-/// with its history and summary.
+/// with its summary and its history, under whose tool results go the runs they started.
 pub(super) fn insert_agent_runs(
     tx: &Transaction<'_>,
     owner: RunOwner,
@@ -116,10 +192,11 @@ fn insert_history(
     run_id: i64,
     messages: Vec<RunMessage>,
 ) -> rusqlite::Result<()> {
-    for RunMessage { message, accesses } in messages {
+    for RunMessage { message, trace } in messages {
         let row = MessageRow::new(message, owner.created_at);
-        let id = insert_message(tx, owner.session_rowid, owner.turn, Some(run_id), &row)?;
-        insert_accesses(tx, id, &accesses)?;
+        let message = insert_message(tx, owner.session_rowid, owner.turn, Some(run_id), &row)?;
+        insert_accesses(tx, message, &trace.accesses)?;
+        insert_agent_runs(tx, RunOwner { message, ..owner }, trace.agent_runs)?;
     }
     Ok(())
 }
@@ -149,44 +226,48 @@ fn insert_summary(
     Ok(())
 }
 
-/// The runs stored with each message on `branch`, in plan order.
+/// A `WITH` clause naming `tree_runs(id, nested)`: the runs `roots` selects and every run
+/// stored with a message of a run already in it, which is nested.
+fn tree_runs(roots: &str) -> String {
+    format!(
+        "WITH RECURSIVE tree_runs(id, nested) AS (
+             {roots}
+             UNION ALL
+             SELECT r.id, 1
+             FROM tree_runs above
+             JOIN messages m ON m.run_id = above.id
+             JOIN agent_runs r ON r.message_id = m.id
+         )"
+    )
+}
+
+/// The runs stored with each message on `branch`, in plan order, each holding the runs
+/// its own sub-agents started.
 pub(super) fn branch_agent_runs(
     tx: &Transaction<'_>,
     branch: BranchId,
 ) -> rusqlite::Result<HashMap<MessageId, Vec<PersistedAgentRun>>> {
-    let mut histories = run_histories(tx, branch)?;
-    let mut summaries = run_summaries(tx, branch)?;
-    let mut runs: HashMap<MessageId, Vec<PersistedAgentRun>> = HashMap::new();
-    let mut select = tx.prepare_cached(&format!(
-        "SELECT r.message_id, r.id, r.task, r.agent, r.outcome, r.failure, r.duration_ms,
-                r.tokens, r.answer_file, r.description, r.after
-         FROM {RUNS_ON_BRANCH}
-         WHERE bm.branch_id = ?1
-         ORDER BY r.message_id, r.step"
-    ))?;
-    for row in select.query_map(rusqlite::params![branch], run_row)? {
-        let (message, run_id, mut run) = row?;
-        if let Some(record) = run.record.as_mut() {
-            record.messages = histories.remove(&run_id).unwrap_or_default();
-            record.summary = summaries.remove(&run_id);
-        }
-        runs.entry(message).or_default().push(run);
-    }
-    Ok(runs)
+    let mut rows = RunRows::on_branch(tx, branch)?;
+    let roots = std::mem::take(&mut rows.roots);
+    Ok(roots
+        .into_iter()
+        .map(|message| (message, rows.take_runs_of(message)))
+        .collect())
 }
 
-/// The history of every run on `branch`, keyed by run id, in order.
+/// The history of every run on `branch`, keyed by run id, in order, each message with
+/// its id.
 fn run_histories(
     tx: &Transaction<'_>,
     branch: BranchId,
-) -> rusqlite::Result<HashMap<i64, Vec<RunMessage>>> {
+) -> rusqlite::Result<HashMap<i64, Vec<(MessageId, RunMessage)>>> {
     let mut accesses = run_accesses(tx, branch)?;
-    let mut histories: HashMap<i64, Vec<RunMessage>> = HashMap::new();
+    let mut histories: HashMap<i64, Vec<(MessageId, RunMessage)>> = HashMap::new();
     let mut select = tx.prepare_cached(&format!(
-        "SELECT {MESSAGE_COLUMNS}, m.run_id
-         FROM {RUNS_ON_BRANCH} JOIN messages m ON m.run_id = r.id
-         WHERE bm.branch_id = ?1
-         ORDER BY m.id"
+        "{} SELECT {MESSAGE_COLUMNS}, m.run_id
+         FROM tree_runs t JOIN messages m ON m.run_id = t.id
+         ORDER BY m.id",
+        tree_runs(RUNS_ON_BRANCH)
     ))?;
     let rows = select.query_map(rusqlite::params![branch], |row| {
         Ok((
@@ -196,10 +277,14 @@ fn run_histories(
     })?;
     for row in rows {
         let (run_id, (id, message)) = row?;
-        histories.entry(run_id).or_default().push(RunMessage {
-            message,
+        let trace = ToolTrace {
             accesses: accesses.remove(&id).unwrap_or_default(),
-        });
+            agent_runs: Vec::new(),
+        };
+        histories
+            .entry(run_id)
+            .or_default()
+            .push((id, RunMessage { message, trace }));
     }
     Ok(histories)
 }
@@ -211,12 +296,12 @@ fn run_accesses(
 ) -> rusqlite::Result<HashMap<MessageId, Vec<Access>>> {
     let mut accesses: HashMap<MessageId, Vec<Access>> = HashMap::new();
     let mut select = tx.prepare_cached(&format!(
-        "SELECT a.message_id, a.action, a.target, a.label
-         FROM {RUNS_ON_BRANCH}
-         JOIN messages m ON m.run_id = r.id
+        "{} SELECT a.message_id, a.action, a.target, a.label
+         FROM tree_runs t
+         JOIN messages m ON m.run_id = t.id
          JOIN accesses a ON a.message_id = m.id
-         WHERE bm.branch_id = ?1
-         ORDER BY a.id"
+         ORDER BY a.id",
+        tree_runs(RUNS_ON_BRANCH)
     ))?;
     let rows = select.query_map(rusqlite::params![branch], |row| {
         Ok((row.get(0)?, access_at(row, 1)?))
@@ -234,10 +319,10 @@ fn run_summaries(
     branch: BranchId,
 ) -> rusqlite::Result<HashMap<i64, BranchSummary>> {
     tx.prepare_cached(&format!(
-        "SELECT s.run_id, s.kept_from_seq, s.steps_folded_through, s.compacted_after_seq,
-                s.content, s.duration_ms
-         FROM {RUNS_ON_BRANCH} JOIN agent_run_summaries s ON s.run_id = r.id
-         WHERE bm.branch_id = ?1"
+        "{} SELECT s.run_id, s.kept_from_seq, s.steps_folded_through, s.compacted_after_seq,
+                   s.content, s.duration_ms
+         FROM tree_runs t JOIN agent_run_summaries s ON s.run_id = t.id",
+        tree_runs(RUNS_ON_BRANCH)
     ))?
     .query_map(rusqlite::params![branch], |row| {
         Ok((row.get(0)?, summary_at(row, 1)?))
@@ -310,17 +395,18 @@ fn access_at(row: &Row<'_>, idx: usize) -> rusqlite::Result<Access> {
     })
 }
 
-/// The answer files of the runs stored with `turn`'s messages that no branch references.
+/// The answer files of the runs stored with `turn`'s messages that no branch references,
+/// and of every run below those.
 pub(super) fn unreferenced_answer_files(
     tx: &Transaction<'_>,
     turn: TurnId,
 ) -> rusqlite::Result<Vec<PathBuf>> {
-    let mut select = tx.prepare_cached(
-        "SELECT r.answer_file
-         FROM messages m JOIN agent_runs r ON r.message_id = m.id
-         WHERE m.turn_id = ?1 AND r.answer_file IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM branch_messages bm WHERE bm.message_id = m.id)",
-    )?;
+    let mut select = tx.prepare_cached(&format!(
+        "{} SELECT r.answer_file
+         FROM tree_runs t JOIN agent_runs r ON r.id = t.id
+         WHERE r.answer_file IS NOT NULL",
+        tree_runs(RUNS_OF_UNREFERENCED_MESSAGES)
+    ))?;
     select
         .query_map(rusqlite::params![turn], |r| r.get(0).map(path_from_bytes))?
         .collect()

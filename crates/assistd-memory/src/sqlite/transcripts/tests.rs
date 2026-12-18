@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use assistd_ipc::RelayStepEnd;
@@ -455,8 +456,57 @@ async fn the_active_session_follows_every_switch_not_session_age() {
     assert_eq!(store.active_session().await.unwrap(), None);
 }
 
-/// A plan of three runs: one that answered after two steps and a compaction, one that
-/// failed before its first step, and one that never started.
+fn run_message(message: PersistedMessage) -> RunMessage {
+    RunMessage {
+        message,
+        trace: ToolTrace::default(),
+    }
+}
+
+/// The run a sub-agent's own `relay` call started, which answered after a `relay` call of
+/// its own whose one run never started.
+fn nested_agent_runs() -> Vec<PersistedAgentRun> {
+    let outcome = ToolOutcome {
+        exit_code: 1,
+        duration_ms: 3,
+    };
+    let unstarted = PersistedAgentRun {
+        description: "ask the archive".into(),
+        task: "ask the archive".into(),
+        agent: "web_research".into(),
+        after: Vec::new(),
+        record: None,
+    };
+    let messages = vec![
+        run_message(PersistedMessage::user("look in the old notes")),
+        RunMessage {
+            message: PersistedMessage::tool_result("[error] relay", "c-3", "relay", outcome, false),
+            trace: ToolTrace {
+                agent_runs: vec![unstarted],
+                ..ToolTrace::default()
+            },
+        },
+        run_message(PersistedMessage::assistant_text("Not there either.", None)),
+    ];
+    vec![PersistedAgentRun {
+        description: "old notes".into(),
+        task: "look in the old notes".into(),
+        agent: "file_review".into(),
+        after: Vec::new(),
+        record: Some(AgentRunRecord {
+            end: RelayStepEnd::Answered {
+                answer_file: PathBuf::from("/data/relays/s/relay-2.txt"),
+            },
+            duration_ms: 7000,
+            tokens: Some(1200),
+            messages,
+            summary: None,
+        }),
+    }]
+}
+
+/// A plan of three runs: one that answered after two steps, a compaction and a `relay`
+/// call of its own, one that failed before its first step, and one that never started.
 fn agent_runs() -> Vec<PersistedAgentRun> {
     let call = PersistedToolCall {
         id: "c-1".into(),
@@ -467,25 +517,35 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
         exit_code: 1,
         duration_ms: 12,
     };
-    let message = |message| RunMessage {
-        message,
-        accesses: Vec::new(),
+    let relay_outcome = ToolOutcome {
+        exit_code: 0,
+        duration_ms: 7100,
     };
     let messages = vec![
-        message(PersistedMessage::user("fetch the notes on the spare key")),
-        message(PersistedMessage::assistant_tool_calls(
+        run_message(PersistedMessage::user("fetch the notes on the spare key")),
+        run_message(PersistedMessage::assistant_tool_calls(
             "",
             vec![call],
             Some(look_first()),
         )),
         RunMessage {
             message: PersistedMessage::tool_result("none", "c-1", "run", grep_outcome, true),
-            accesses: vec![
-                Access::Read("/q/input/notes.md".into()),
-                Access::fetched("https://example.com/keys", Some("Keys")),
-            ],
+            trace: ToolTrace {
+                accesses: vec![
+                    Access::Read("/q/input/notes.md".into()),
+                    Access::fetched("https://example.com/keys", Some("Keys")),
+                ],
+                agent_runs: Vec::new(),
+            },
         },
-        message(PersistedMessage::assistant_text("Nothing matched.", None)),
+        RunMessage {
+            message: PersistedMessage::tool_result("no", "c-2", "relay", relay_outcome, true),
+            trace: ToolTrace {
+                agent_runs: nested_agent_runs(),
+                ..ToolTrace::default()
+            },
+        },
+        run_message(PersistedMessage::assistant_text("Nothing matched.", None)),
     ];
     let summary = BranchSummary {
         kept_from_seq: Seq(0),
@@ -578,11 +638,16 @@ async fn agent_runs_round_trip_off_the_branch_unchunked_follow_forks_and_go_with
 
     let runs = store.load_agent_runs(branch).await.unwrap();
     assert_eq!(runs.get(&appended.id), Some(&agent_runs()));
-    assert_eq!(runs.len(), 1);
     assert_eq!(
-        store.relay_answer_files().await.unwrap(),
-        [PathBuf::from("/data/relays/s/relay-1.txt")]
+        runs.len(),
+        1,
+        "a nested run is held by the run that started it"
     );
+    let answer_files =
+        ["relay-1.txt", "relay-2.txt"].map(|name| Path::new("/data/relays/s").join(name));
+    let mut named = store.relay_answer_files().await.unwrap();
+    named.sort();
+    assert_eq!(named, answer_files);
     let history = store
         .load_branch(branch, HistoryScope::Whole)
         .await
@@ -613,11 +678,9 @@ async fn agent_runs_round_trip_off_the_branch_unchunked_follow_forks_and_go_with
         "the fork still holds it"
     );
 
-    let undone = store.undo_last_turn(fork).await.unwrap();
-    assert_eq!(
-        undone.released_answer_files,
-        [PathBuf::from("/data/relays/s/relay-1.txt")]
-    );
+    let mut undone = store.undo_last_turn(fork).await.unwrap();
+    undone.released_answer_files.sort();
+    assert_eq!(undone.released_answer_files, answer_files);
     for table in [
         "agent_runs",
         "agent_run_summaries",

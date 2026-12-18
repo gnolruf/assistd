@@ -1,11 +1,12 @@
-//! The sub-agent runs of the tool call in flight, recorded from what the call and its
-//! sub-agents stream into the runs stored with the call's tool result.
+//! The sub-agent runs of an agent's tool call in flight, recorded from what the call and
+//! its sub-agents stream into the runs stored with the call's tool result.
 
+use std::mem;
 use std::time::Instant;
 
-use assistd_ipc::{Access, AgentId, LlmEvent, RelayStepEnd, RelayStepPlan};
+use assistd_ipc::{AgentId, LlmEvent, RelayStepEnd, RelayStepPlan};
 use assistd_memory::{
-    AgentRunRecord, BranchSummary, PersistedAgentRun, PersistedMessage, RunMessage, Seq,
+    AgentRunRecord, BranchSummary, PersistedAgentRun, PersistedMessage, RunMessage, Seq, ToolTrace,
 };
 use assistd_utils::time::saturating_millis;
 
@@ -15,7 +16,9 @@ use super::seq_ledger::{RowRole, SeqLedger};
 /// How a run still going when its tool call ended is stored.
 const STOPPED_MESSAGE: &str = "stopped before it reported";
 
-/// The runs the tool call in flight planned and what each has done so far.
+/// The runs an agent's tool call in flight planned and what each has done so far; none
+/// until the call announces its plan.
+#[derive(Default)]
 pub(crate) struct AgentRunsRecorder {
     runs: Vec<RunRecorder>,
 }
@@ -32,6 +35,8 @@ struct RunRecorder {
     /// The seq of each of `messages`, which is its index.
     ledger: SeqLedger,
     summary: Option<BranchSummary>,
+    /// The runs of the sub-agent's own tool call in flight.
+    agent_runs: AgentRunsRecorder,
 }
 
 enum RunProgress {
@@ -48,24 +53,37 @@ enum RunProgress {
 }
 
 impl AgentRunsRecorder {
-    pub(crate) fn planned(plan: &[RelayStepPlan]) -> Self {
-        Self {
-            runs: plan.iter().map(RunRecorder::pending).collect(),
-        }
-    }
-
-    /// Hand run `step`, counted from 1, to sub-agent `agent`; an unknown run is ignored.
-    pub(crate) fn start(&mut self, step: u32, agent: AgentId) {
-        if let Some(run) = self.run_mut(step) {
-            run.progress = RunProgress::Running {
-                agent,
-                started_at: Instant::now(),
-            };
+    /// Record `event` of the agent whose call this is when it is the call's own or one
+    /// of its sub-agents'; any other is ignored, as is one about an unknown run.
+    pub(crate) fn record(&mut self, event: &LlmEvent) {
+        match event {
+            LlmEvent::RelayPlanned { steps } => {
+                self.runs = steps.iter().map(RunRecorder::pending).collect();
+            }
+            LlmEvent::RelayStepStarted { step, agent } => {
+                if let Some(run) = self.run_mut(*step) {
+                    run.progress = RunProgress::Running {
+                        agent: *agent,
+                        started_at: Instant::now(),
+                    };
+                }
+            }
+            LlmEvent::RelayStepEnded {
+                step,
+                end,
+                duration_ms,
+            } => self.end(*step, end, *duration_ms),
+            LlmEvent::FromAgent { agent, event, .. } => {
+                if let Some(run) = self.run_of(*agent) {
+                    run.record(event);
+                }
+            }
+            _ => {}
         }
     }
 
     /// End run `step`, counted from 1, if it is going.
-    pub(crate) fn end(&mut self, step: u32, end: &RelayStepEnd, duration_ms: u64) {
+    fn end(&mut self, step: u32, end: &RelayStepEnd, duration_ms: u64) {
         let Some(run) = self.run_mut(step) else {
             return;
         };
@@ -77,14 +95,11 @@ impl AgentRunsRecorder {
         }
     }
 
-    /// Record `event` in the history of the run sub-agent `agent` is on, if any.
-    pub(crate) fn record(&mut self, agent: AgentId, event: &LlmEvent) {
-        let running = self.runs.iter_mut().find(|run| {
+    /// The run sub-agent `agent` is on, if any.
+    fn run_of(&mut self, agent: AgentId) -> Option<&mut RunRecorder> {
+        self.runs.iter_mut().find(|run| {
             matches!(run.progress, RunProgress::Running { agent: runner, .. } if runner == agent)
-        });
-        if let Some(run) = running {
-            run.record(event);
-        }
+        })
     }
 
     fn run_mut(&mut self, step: u32) -> Option<&mut RunRecorder> {
@@ -92,9 +107,13 @@ impl AgentRunsRecorder {
         self.runs.get_mut(index)
     }
 
-    /// The runs as stored; one still going is stored as stopped.
-    pub(crate) fn finish(self) -> Vec<PersistedAgentRun> {
-        self.runs.into_iter().map(RunRecorder::finish).collect()
+    /// The runs as stored now that their call has ended, leaving none; one still going
+    /// is stored as stopped.
+    pub(crate) fn finish(&mut self) -> Vec<PersistedAgentRun> {
+        mem::take(&mut self.runs)
+            .into_iter()
+            .map(RunRecorder::finish)
+            .collect()
     }
 }
 
@@ -111,6 +130,7 @@ impl RunRecorder {
             messages: Vec::new(),
             ledger: SeqLedger::default(),
             summary: None,
+            agent_runs: AgentRunsRecorder::default(),
         }
     }
 
@@ -133,7 +153,11 @@ impl RunRecorder {
                 accesses,
             } => {
                 let message = tool_result_message(id, name, result, *read_host);
-                self.push_touching(message, accesses.clone());
+                let trace = ToolTrace {
+                    accesses: accesses.clone(),
+                    agent_runs: self.agent_runs.finish(),
+                };
+                self.push_leaving(message, trace);
             }
             LlmEvent::HistoryCompacted {
                 summary,
@@ -153,25 +177,23 @@ impl RunRecorder {
                     self.push(message);
                 }
             }
-            LlmEvent::StepStarted
-            | LlmEvent::ToolCall { .. }
-            | LlmEvent::RelayPlanned { .. }
+            LlmEvent::RelayPlanned { .. }
             | LlmEvent::RelayStepStarted { .. }
             | LlmEvent::RelayStepEnded { .. }
-            | LlmEvent::FromAgent { .. }
-            | LlmEvent::Status { .. } => {}
+            | LlmEvent::FromAgent { .. } => self.agent_runs.record(event),
+            LlmEvent::StepStarted | LlmEvent::ToolCall { .. } | LlmEvent::Status { .. } => {}
         }
     }
 
     fn push(&mut self, message: PersistedMessage) {
-        self.push_touching(message, Vec::new());
+        self.push_leaving(message, ToolTrace::default());
     }
 
-    /// Append `message`, whose call touched `accesses`, to the run's history.
-    fn push_touching(&mut self, message: PersistedMessage, accesses: Vec<Access>) {
+    /// Append `message`, whose call left `trace`, to the run's history.
+    fn push_leaving(&mut self, message: PersistedMessage, trace: ToolTrace) {
         let seq = Seq(i64::try_from(self.messages.len()).unwrap_or(i64::MAX));
         self.ledger.record(RowRole::of(&message), Some(seq));
-        self.messages.push(RunMessage { message, accesses });
+        self.messages.push(RunMessage { message, trace });
     }
 
     fn finish(self) -> PersistedAgentRun {
@@ -206,22 +228,45 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::time::Duration;
 
-    use assistd_ipc::{CompactionCut, ToolCall, ToolReport};
+    use assistd_ipc::{Access, CompactionCut, ToolCall, ToolReport};
     use assistd_memory::PersistedRole;
     use serde_json::json;
 
     use super::*;
 
-    fn plan() -> Vec<RelayStepPlan> {
-        ["fetch the notes", "compare them", "summarise"]
-            .into_iter()
+    fn planned(tasks: &[&str]) -> LlmEvent {
+        let steps = tasks
+            .iter()
             .map(|task| RelayStepPlan {
-                description: task.into(),
-                task: task.into(),
+                description: (*task).into(),
+                task: (*task).into(),
                 agent: "file_review".into(),
                 after: Vec::new(),
             })
-            .collect()
+            .collect();
+        LlmEvent::RelayPlanned { steps }
+    }
+
+    fn started(step: u32, agent: AgentId) -> LlmEvent {
+        LlmEvent::RelayStepStarted { step, agent }
+    }
+
+    fn answered(step: u32, answer_file: &str, duration_ms: u64) -> LlmEvent {
+        LlmEvent::RelayStepEnded {
+            step,
+            end: RelayStepEnd::Answered {
+                answer_file: answer_file.into(),
+            },
+            duration_ms,
+        }
+    }
+
+    fn from_agent(agent: AgentId, event: LlmEvent) -> LlmEvent {
+        LlmEvent::FromAgent {
+            agent,
+            call_id: "c-relay".into(),
+            event: Box::new(event),
+        }
     }
 
     fn delta(text: &str) -> LlmEvent {
@@ -253,12 +298,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_run_is_its_messages_without_a_discarded_step_cut_where_it_compacted_and_stopped_if_unfinished()
-     {
-        let mut runs = AgentRunsRecorder::planned(&plan());
-        let (first, second) = (AgentId(1), AgentId(2));
-        let first_events = [
+    /// What the first sub-agent streams: a step, a discarded one, a call that starts a
+    /// sub-agent of its own, numbered as it is itself, a compaction and its reply.
+    fn first_run_events() -> Vec<LlmEvent> {
+        let inner = AgentId(1);
+        vec![
             LlmEvent::Task {
                 text: "fetch the notes, handed over".into(),
             },
@@ -270,6 +314,17 @@ mod tests {
             delta("Nothi"),
             LlmEvent::StepDiscarded,
             calls_requested("c-2"),
+            planned(&["look in the archive"]),
+            started(1, inner),
+            from_agent(
+                inner,
+                LlmEvent::Task {
+                    text: "look in the archive".into(),
+                },
+            ),
+            from_agent(inner, delta("Not in the archive.")),
+            from_agent(inner, LlmEvent::Done),
+            answered(1, "/data/relay-2.txt", 9000),
             tool_result("c-2"),
             LlmEvent::HistoryCompacted {
                 summary: "grep found nothing".into(),
@@ -286,19 +341,28 @@ mod tests {
                 total: 4100,
             },
             LlmEvent::Done,
-        ];
-        runs.start(1, first);
-        first_events
-            .iter()
-            .for_each(|event| runs.record(first, event));
-        let answered = RelayStepEnd::Answered {
-            answer_file: "/data/relay-1.txt".into(),
-        };
-        runs.end(1, &answered, 41_000);
-        runs.record(first, &delta("after its end"));
-        runs.start(2, second);
-        runs.record(second, &calls_requested("c-3"));
+        ]
+    }
+
+    #[test]
+    fn a_run_is_its_messages_without_a_discarded_step_cut_where_it_compacted_and_stopped_if_unfinished()
+     {
+        let mut runs = AgentRunsRecorder::default();
+        let (first, second) = (AgentId(1), AgentId(2));
+        runs.record(&planned(&["fetch the notes", "compare them", "summarise"]));
+        runs.record(&started(1, first));
+        for event in first_run_events() {
+            runs.record(&from_agent(first, event));
+        }
+        runs.record(&answered(1, "/data/relay-1.txt", 41_000));
+        runs.record(&from_agent(first, delta("after its end")));
+        runs.record(&started(2, second));
+        runs.record(&from_agent(second, calls_requested("c-3")));
         let stored = runs.finish();
+        assert!(
+            runs.finish().is_empty(),
+            "the next call starts with no runs"
+        );
 
         let first = stored[0].record.as_ref().expect("run 1 ran");
         assert_eq!((first.duration_ms, first.tokens), (41_000, Some(4100)));
@@ -309,19 +373,20 @@ mod tests {
                 (
                     m.message.role(),
                     m.message.content.as_str(),
-                    m.accesses.len(),
+                    m.trace.accesses.len(),
+                    m.trace.agent_runs.len(),
                 )
             })
             .collect();
         assert_eq!(
             history,
             [
-                (PersistedRole::User, "fetch the notes, handed over", 0),
-                (PersistedRole::Assistant, "", 0),
-                (PersistedRole::Tool, "none", 1),
-                (PersistedRole::Assistant, "", 0),
-                (PersistedRole::Tool, "none", 1),
-                (PersistedRole::Assistant, "Nothing found.", 0),
+                (PersistedRole::User, "fetch the notes, handed over", 0, 0),
+                (PersistedRole::Assistant, "", 0, 0),
+                (PersistedRole::Tool, "none", 1, 0),
+                (PersistedRole::Assistant, "", 0, 0),
+                (PersistedRole::Tool, "none", 1, 1),
+                (PersistedRole::Assistant, "Nothing found.", 0, 0),
             ]
         );
         assert_eq!(
@@ -333,6 +398,28 @@ mod tests {
                 content: "grep found nothing".into(),
                 duration_ms: 900,
             })
+        );
+        let nested = first.messages[4].trace.agent_runs[0]
+            .record
+            .as_ref()
+            .expect("the sub-agent's own run ran");
+        assert_eq!(
+            nested.end,
+            RelayStepEnd::Answered {
+                answer_file: "/data/relay-2.txt".into()
+            }
+        );
+        let nested_history: Vec<_> = nested
+            .messages
+            .iter()
+            .map(|m| (m.message.role(), m.message.content.as_str()))
+            .collect();
+        assert_eq!(
+            nested_history,
+            [
+                (PersistedRole::User, "look in the archive"),
+                (PersistedRole::Assistant, "Not in the archive."),
+            ]
         );
 
         let second = stored[1].record.as_ref().expect("run 2 started");

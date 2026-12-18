@@ -1320,8 +1320,8 @@ pub(crate) mod tests {
         let sub_agent = started.expect("the step started");
         let streamed: Vec<&EventBody> = sent
             .iter()
-            .filter(|event| event.agent.is_some())
-            .inspect(|event| assert_eq!(event.agent, Some(sub_agent), "{event:?}"))
+            .filter(|event| !event.agent.is_empty())
+            .inspect(|event| assert_eq!(event.agent, [sub_agent], "{event:?}"))
             .map(|event| &event.body)
             .filter(|body| matches!(body, EventBody::Delta { .. } | EventBody::StepDiscarded))
             .collect();
@@ -1339,9 +1339,10 @@ pub(crate) mod tests {
         );
         assert!(
             matches!(
-                sent.last().map(|event| (&event.agent, &event.body)),
+                sent.last()
+                    .map(|event| (event.agent.as_slice(), &event.body)),
                 Some((
-                    None,
+                    [],
                     EventBody::RelayStepEnded {
                         step: 1,
                         end: RelayStepEnd::Answered { .. },

@@ -432,9 +432,10 @@ impl OutputPane {
         }
     }
 
-    /// Record `body` as sub-agent `agent` of the latest relay streamed it.
-    pub(super) fn apply_sub_agent_event(&mut self, agent: AgentId, body: EventBody) {
-        self.update_relay(|run| run.apply(agent, body));
+    /// Record `body` as the sub-agent streamed it that `path`, never empty, leads to from
+    /// the latest relay.
+    pub(super) fn apply_sub_agent_event(&mut self, path: &[AgentId], body: EventBody) {
+        self.update_relay(|run| run.apply(path, body));
     }
 
     /// Draw what a status event says about the agent's turn, if anything.

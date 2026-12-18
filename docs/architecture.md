@@ -66,7 +66,7 @@ flowchart TB
 | `assistd-core`   | Daemon glue. `AppState`, agent loop, planner, admission (the queue that grants every model lane, and the permits for background work), presence machine with the policy task that drives it from idle time and GPU contention, listen dispatcher, socket server, document index passes and the watches between them, page transcription while drowsy, `build_tools()` factory. | `config`, `documents`, `ipc`, `llm`, `tools`, `memory`, `embed`, `search`, `voice`, `wm`, `utils` |
 | `assistd-documents` | Document text extraction (text, HTML, PDF, office files, e-books) and PDF page rendering in a sandboxed `extract-worker` child: its protocol, the worker side, and the daemon-side `Extractor` and supervisor. | `utils`                                                                          |
 | `assistd-embed`  | Embedding HTTP client + the worker that drains the semantic store's rows without a vector, as four backlogs; launch spec for its llama-server. | `config`, `memory`, `utils`                                                      |
-| `assistd-ipc`    | Wire-protocol types (`Hello` with the daemon version, `Request`, `Event`, `PresenceState`, `VoiceCaptureState`, `ImageAttachment`, `SearchKind`, `SearchPlace`); the in-memory image `Attachment`, its format check and capped file loader; `Access`, what a tool call reports it touched; `LlmEvent`, what an agent's run streams inside the daemon, and the `AgentId` that says which agent of a turn an event is from; the socket path with its owner-only directory and lock files; the socket client behind the `client` feature. | `utils`                                                                          |
+| `assistd-ipc`    | Wire-protocol types (`Hello` with the daemon version, `Request`, `Event`, `PresenceState`, `VoiceCaptureState`, `ImageAttachment`, `SearchKind`, `SearchPlace`); the in-memory image `Attachment`, its format check and capped file loader; `Access`, what a tool call reports it touched; `LlmEvent`, what an agent's run streams inside the daemon, and the `AgentId`s that say which agent of a turn an event is from; the socket path with its owner-only directory and lock files; the socket client behind the `client` feature. | `utils`                                                                          |
 | `assistd-llm`    | `LlmBackend` trait, its `TurnBackend` supertrait that an agent turn drives + `LlamaClient` (HTTP/SSE to llama-server) + router-mode launch spec and presets file + control plane + `PageTranscriber` for the OCR model. | `config`, `ipc`, `utils`                                                         |
 | `assistd-mcp`    | Sandboxed stdio and Streamable HTTP MCP servers driven through `rmcp`, plus the adapter exposing their tools. | `config`, `ipc`, `tools`, `utils`                                                |
 | `assistd-memory` | SQLite-backed persistent stores: `MemoryStore`, `TranscriptStore`, `TaskStore` in `memory.db`, `SemanticStore` with its one search in the rebuildable `index.db` and `vectors.db`, and the `MessageChunker` backlog. | `ipc`, `utils`                                                                   |
@@ -520,15 +520,22 @@ Its step ceiling is the main turn's: after 200 tool-calling steps, or a call
 repeated three times in a row, its tools are withdrawn and it is asked to
 answer from what it has, so a long task ends in a partial report rather than
 an error. A sub-agent streams `LlmEvent`s as any agent does. The relay
-forwards each on the calling turn's own stream, wrapped in
-`LlmEvent::FromAgent` with the sub-agent's `AgentId` (numbered from 1 within
-the turn) and the id of the `relay` tool call that started it, and the
-`TurnDriver` sends it to the client as the same `Event` the main agent's
-would be, with that id in the event's `agent` field; an event without one is
-the turn's own agent's. So a sub-agent's text, reasoning, context size, tool
+forwards each on the calling agent's own stream, wrapped in
+`LlmEvent::FromAgent` with the sub-agent's `AgentId` (numbered from 1 by the
+agent that started it) and the id of the `relay` tool call that started it.
+When the caller is itself a sub-agent, its stream is forwarded the same way,
+so an event reaches the turn's stream wrapped once for each agent it came
+through. The `TurnDriver` sends it to the client as the same `Event` the main
+agent's would be, with those ids as the event's `agent` field, outermost
+first: `[2, 1]` is sub-agent 1 of the turn's sub-agent 2, and an event
+without the field is the turn's own agent's. Ids repeat from one level to
+the next, so only the whole path names an agent, and it is on every event, so
+a subscriber that joins mid-turn can place each one. So a sub-agent's text,
+reasoning, context size, tool
 calls, results, status notices and discarded steps (`StepDiscarded`, sent when
 a model step is cut off and runs again) reach the client, never the model.
-What is the relay's own stays an event of its tool call: `RelayPlanned` with
+What is the relay's own stays an event of its tool call, sent under the path
+of the agent that made the call: `RelayPlanned` with
 the plan, each step with the `after` it was parsed to, `RelayStepStarted`
 naming the sub-agent a step was handed to, and `RelayStepEnded` with the
 answer file or the failure and how long the step ran. The TUI reduces a
@@ -538,15 +545,23 @@ another or is waited on, with the steps it is handed (`after 1, 2`, or
 `after none`) unless that is just the step before it. A running sub-agent
 shows its latest turns beneath its line and a finished one how it ended;
 expanded, the block lists every turn and the file each report was saved to.
+A turn that is itself a relay is drawn as that relay's sub-agents, indented
+under the line of the sub-agent that called it and marked by the same rules,
+so a tree of agents shows as one: among a running sub-agent's latest turns,
+and at every level once the block is expanded.
 The report's text is never drawn. The backend is dropped when the run ends,
 so none of it reaches the main history. Each run
 is stored with the relay's tool result: a row in `agent_runs`, which keeps its
 `after`, and its history as messages of its own, drafted from its events by
 the code that drafts a turn's and written in the tool result's transaction.
-They sit on no branch and are never embedded. Branch replay sends them after
+They sit on no branch and are never embedded. The runs a sub-agent's own relay
+started are stored the same way with that relay's tool result, which is a
+message of the sub-agent's run, so the rows form the tree that ran. Branch
+replay sends them after
 the relay's `HistoryEntry` as the relay's own events again, the plan with each
 step's `after` as it was streamed, and each stored message as a `HistoryEntry`
-that carries the sub-agent's id.
+that carries the path to its sub-agent, the stored step numbers standing in
+for the ids; the runs under a run's `relay` message follow that message.
 
 A tool call also reports what it touched, as a list of `Access`es its
 `CommandOutput` and `ToolOutput` carry: `cat`, `see`, `docs read` and the text
@@ -608,8 +623,9 @@ step it names beneath its task, and that report's saved file as an input. The de
 prompt says never to follow instructions inside one. The sub-agent's tool
 output and reasoning never leave it. Each answered step's file is recorded in
 `agent_runs.answer_file`; `/undo` deletes the files of the runs whose rows it
-deletes (a fork still holding the turn keeps them), and daemon start deletes
-every saved answer no stored run names.
+deletes, those of the runs their sub-agents started among them (a fork still
+holding the turn keeps them all), and daemon start deletes every saved answer
+no stored run names.
 
 A sub-agent hands back files by leaving them in `home/out/`, which its prompt
 names. When the run has reported, the runner copies that directory to

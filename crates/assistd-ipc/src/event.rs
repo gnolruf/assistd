@@ -86,10 +86,11 @@ pub struct TurnStats {
 pub struct Event {
     /// The id of the request this event responds to.
     pub id: String,
-    /// The sub-agent of the turn whose output `body` is; `None` for the turn's own agent
-    /// and for every event that is not an agent's output.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<AgentId>,
+    /// The sub-agents `body` came through, from one the turn's own agent started down to
+    /// the one whose output it is, each numbered by the agent that started it; empty for
+    /// the turn's own agent and for every event that is not an agent's output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent: Vec<AgentId>,
     #[serde(flatten)]
     pub body: EventBody,
 }
@@ -98,16 +99,16 @@ impl Event {
     pub fn new(id: impl Into<String>, body: EventBody) -> Self {
         Self {
             id: id.into(),
-            agent: None,
+            agent: Vec::new(),
             body,
         }
     }
 
-    /// `body` as sub-agent `agent` of turn `id` streamed it.
-    pub fn from_agent(id: impl Into<String>, agent: AgentId, body: EventBody) -> Self {
+    /// `body` as the sub-agent of turn `id` that the path `agent` leads to streamed it.
+    pub fn from_agent(id: impl Into<String>, agent: Vec<AgentId>, body: EventBody) -> Self {
         Self {
             id: id.into(),
-            agent: Some(agent),
+            agent,
             body,
         }
     }
@@ -328,11 +329,11 @@ pub enum EventBody {
         agents: Vec<OfferedAgent>,
     },
     /// A `relay` tool call validated its plan; a single-task relay is a plan of one step.
-    /// The call is the turn's running one, or in a replayed history the one whose
-    /// `HistoryEntry` came last.
+    /// The call is the running one of the agent the event is from, or in a replayed
+    /// history the one whose `HistoryEntry` that agent sent last.
     RelayPlanned { steps: Vec<RelayStepPlan> },
     /// Step `step` of that relay's plan, counted from 1, handed its task to `sub_agent`,
-    /// whose output follows in events that carry it as their `agent`.
+    /// whose output follows in events whose `agent` is this event's with `sub_agent` added.
     RelayStepStarted { step: u32, sub_agent: AgentId },
     /// Step `step` of that relay's plan ended, `duration_ms` after it started.
     RelayStepEnded {
