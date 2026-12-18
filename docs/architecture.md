@@ -668,7 +668,7 @@ there. `inputs` and file `attachments` are the caller's own paths, with `~`
 its `home/`, and `FileScope::open_input` opens each beneath the descriptor a
 mounted input was opened with at handover, or beneath `home/` under the relay
 directory; a host path, `input/` itself, `output/` and a symlink that leaves
-`home/` are refused. The check that sizes a step's inputs walks those opened
+the relay directory are refused. The check that sizes a step's inputs walks those opened
 descriptors, and the new quarantine mounts the same files, so nothing is
 copied and the host's empty mount points are never read. When a sub-agent
 reports, `Quarantine::show_also` mounts its saved answer and its kept

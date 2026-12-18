@@ -213,10 +213,9 @@ impl Orchestrator {
         CallEnd::of(outcome, touched)
     }
 
-    /// Run `sub_agent` in `seat` on `task` as its next turn, streamed as `turn`'s
-    /// sub-agent `agent`, and report it: its answer saved, what it left in `out` kept
-    /// beside the answer, both shown to `turn`'s agent where it works, and what it touched
-    /// outside its quarantine added to `touched` as that agent names it.
+    /// Run `sub_agent` in `seat` on `task` as its next turn, streamed as `turn`'s sub-agent
+    /// `agent`, and report it: its answer and what it left in `out` saved and shown to
+    /// `turn`'s agent, and what it touched outside its quarantine added to `touched`.
     pub(super) async fn report_from(
         &self,
         sub_agent: SubAgent,
@@ -475,7 +474,7 @@ async fn shown_to_caller(
     report: RelayReport,
     turn: &TurnContext,
 ) -> Result<RelayReport, QuarantineError> {
-    let Some(caller) = turn.quarantine().map(Arc::clone) else {
+    let Some(caller) = turn.quarantine().cloned() else {
         return Ok(report);
     };
     let saved: Vec<PathBuf> = report.saved_paths().collect();

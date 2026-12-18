@@ -77,7 +77,6 @@ pub struct Quarantine {
     dir: RelayDir,
     root: Arc<ConfinedRoot>,
     sandbox: Arc<SandboxInfo>,
-    /// What the input directory shows, in the order shown.
     inputs: Mutex<Vec<MountedInput>>,
 }
 
@@ -120,10 +119,9 @@ impl Quarantine {
         })
     }
 
-    /// Open each of `inputs` as the agent whose paths resolve in `from` names it. Refuses
-    /// an input whose name is not a plain file name, two sharing a name, and one that is
-    /// missing, not that agent's to hand on, or neither a regular file nor a directory.
-    /// Touches the filesystem, so call it on the blocking pool.
+    /// Open each of `inputs` as the agent whose paths resolve in `from` names it. Refuses a
+    /// name that is not a plain file name or is shared, and an input that agent cannot
+    /// hand on. Touches the filesystem, so call it on the blocking pool.
     pub fn open_inputs(
         inputs: &[MountedInput],
         from: &FileScope,
@@ -328,7 +326,7 @@ fn mount_input(root: &ConfinedRoot, input: OpenedInput, at: PathBuf) -> io::Resu
     } else {
         File::create_new(&at)?;
     }
-    root.mount(at, input.fd, input.is_dir);
+    root.mount(at, input);
     Ok(())
 }
 

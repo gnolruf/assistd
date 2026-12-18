@@ -31,8 +31,8 @@ pub(crate) enum Call {
 
 impl Call {
     /// Takes a follow-up when the call names a sub-agent to `continue`, a fork's brief when
-    /// a single task names the fork as its `agent`, else a plan. The paths it names are
-    /// read as `scope`, the calling agent's, reads them.
+    /// a single task names the fork as its `agent`, else a plan. Its paths resolve in
+    /// `scope`, the calling agent's.
     pub(super) fn parse(
         args: &Value,
         agents: &[Arc<AgentSpec>],
@@ -168,9 +168,8 @@ impl Step {
 
     /// The step `args` describes as step `number` of its plan, counted from 1. Refuses an
     /// `agent` that is not one of `agents`, inputs for one that may read no files, inputs
-    /// that are not absolute after `~` expansion in `scope`, sites that are not host names
-    /// or are handed to one off the web, and an `after` that names a step that is not
-    /// earlier.
+    /// that are not absolute after `~` expansion, sites that are not host names or are
+    /// handed to one off the web, and an `after` that names a step that is not earlier.
     fn parse(
         args: &Value,
         agents: &[Arc<AgentSpec>],

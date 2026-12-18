@@ -89,10 +89,8 @@ pub(crate) struct RelayPolicy {
 }
 
 /// Runs what a `relay` call asks for: a plan of sub-agents, each in a fresh quarantine, a
-/// fork of the calling agent, or the next turn of a sub-agent the calling run kept. A
-/// calling agent that is itself in a quarantine names its inputs as it sees them there,
-/// and is shown there what its sub-agents saved. A run is cancelled by dropping it, which
-/// removes its quarantine.
+/// fork of the calling agent, or the next turn of a sub-agent the calling run kept. A run
+/// is cancelled by dropping it, which removes its quarantine.
 #[derive(Debug)]
 pub(crate) struct Orchestrator {
     deps: RelayDeps,
@@ -120,9 +118,8 @@ impl Orchestrator {
         u64::from(self.deps.subagent_context_tokens)
     }
 
-    /// The call `args` asks for, its paths read as `scope`, the calling agent's, reads
-    /// them. Errors name the argument that is missing, malformed or not allowed with the
-    /// others.
+    /// The call `args` asks for, its paths resolved in `scope`, the calling agent's. Errors
+    /// name the argument that is missing, malformed or not allowed with the others.
     pub(crate) fn parse(&self, args: &Value, scope: &FileScope) -> Result<Call, ToolError> {
         Call::parse(args, &self.agents, scope)
     }

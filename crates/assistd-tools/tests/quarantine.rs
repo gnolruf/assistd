@@ -237,8 +237,6 @@ async fn quarantined_commands_read_their_inputs_but_change_none_and_see_no_other
     );
 }
 
-/// What a caller in a quarantine hands on is read from the descriptor it was mounted
-/// from, and what a quarantine is shown later reaches the commands started from then on.
 #[tokio::test]
 async fn a_quarantine_hands_down_its_inputs_and_home_files_and_is_shown_a_file_later() {
     let Some(sandbox) = bwrap_sandbox() else {

@@ -135,8 +135,7 @@ impl OpenedInput {
 
 /// A directory the kernel resolves paths beneath, refusing `..`, absolute
 /// symlinks and any other route out of it, with host files or directories
-/// mounted at paths inside it, more of them as time goes on. Relative paths
-/// start at `home`.
+/// mounted at paths inside it. Relative paths start at `home`.
 #[derive(Debug)]
 pub struct ConfinedRoot {
     dir: PathBuf,
@@ -172,9 +171,9 @@ impl ConfinedRoot {
     }
 
     /// Resolve `at`, a path beneath the root that no other mount covers, and
-    /// everything under it in the file, or the directory when `is_dir`, that
-    /// `fd` was opened on.
-    pub(crate) fn mount(&self, at: PathBuf, fd: OwnedFd, is_dir: bool) {
+    /// everything under it in `input`.
+    pub(crate) fn mount(&self, at: PathBuf, input: OpenedInput) {
+        let OpenedInput { fd, is_dir } = input;
         let fd = Arc::new(fd);
         self.mounts.write().push(Mount { at, fd, is_dir });
     }
