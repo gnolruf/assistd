@@ -52,9 +52,10 @@ fn origin(agent: &AgentSpec) -> String {
     }
 }
 
-/// The agent's tools and MCP servers, comma-separated; `-` when it has none.
+/// The agent's tools, MCP servers and the agents it may start, comma-separated; `-` when
+/// it has none.
 fn reach(agent: &AgentSpec) -> String {
-    let reach = agent.tool_and_server_names();
+    let reach = agent.reach_names();
     if reach.is_empty() {
         "-".to_owned()
     } else {

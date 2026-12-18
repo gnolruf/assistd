@@ -82,7 +82,7 @@ fn agent_spans(agent: &AgentSpec, theme: &Theme) -> Vec<Span<'static>> {
         AgentOrigin::BuiltIn => "built-in",
         AgentOrigin::File(_) => "file",
     };
-    let reach = agent.tool_and_server_names();
+    let reach = agent.reach_names();
     let reach = if reach.is_empty() {
         "no tools".to_owned()
     } else {

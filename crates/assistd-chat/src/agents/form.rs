@@ -1,5 +1,5 @@
 //! The form one agent is written in: its name, when to pick it, its prompt, a switch for
-//! each tool and the MCP servers it may call.
+//! each tool, the agents it may start and the MCP servers it may call.
 
 use assistd_config::{AgentFile, AgentName, AgentSpec, AgentTool, AgentTools};
 
@@ -22,6 +22,7 @@ pub(crate) enum AgentField {
     Prompt,
     Tool(AgentTool),
     Sites,
+    Agents,
     McpServers,
 }
 
@@ -33,6 +34,7 @@ impl AgentField {
             Self::Prompt => "Prompt",
             Self::Tool(tool) => tool.as_str(),
             Self::Sites => "Sites",
+            Self::Agents => "Agents",
             Self::McpServers => "MCP servers",
         }
     }
@@ -56,14 +58,18 @@ impl AgentField {
             Self::Sites => {
                 "Host names, such as docs.rs, the agent is directed to consult on every run"
             }
+            Self::Agents => {
+                "Identifiers of the agents this one may start with relay, such as \
+                 web_research; it may list itself, and needs at least one"
+            }
             Self::McpServers => "MCP servers whose tools the agent may call; Enter selects them",
         };
         help.to_string()
     }
 }
 
-/// An agent being written: the listed sites are kept while their row is hidden, so
-/// switching `web` back on loses nothing.
+/// An agent being written: the listed sites and agents are kept while their rows are
+/// hidden, so switching `web` or `relay` back on loses nothing.
 pub(crate) struct AgentFields {
     name: TextEditor,
     /// The display name and identifier the agent was loaded with.
@@ -75,6 +81,7 @@ pub(crate) struct AgentFields {
     tools: AgentTools,
     mcp_servers: Vec<String>,
     sites: Vec<String>,
+    agents: Vec<String>,
 }
 
 impl AgentFields {
@@ -90,6 +97,7 @@ impl AgentFields {
             tools: AgentTools::local(),
             mcp_servers: Vec::new(),
             sites: Vec::new(),
+            agents: Vec::new(),
         }
     }
 
@@ -108,6 +116,11 @@ impl AgentFields {
                 .map(|server| server.as_str().to_owned())
                 .collect(),
             sites: agent.sites.clone(),
+            agents: agent
+                .agents
+                .iter()
+                .map(|started| started.as_str().to_owned())
+                .collect(),
         };
         fields.opened = fields.keys();
         fields
@@ -119,18 +132,22 @@ impl AgentFields {
     }
 
     /// The keys the shown rows set, under the name as typed, with every enabled tool
-    /// listed; hidden sites are left out.
+    /// listed; hidden sites and agents are left out.
     fn keys(&self) -> AgentFile {
         let tools = self.tools.iter().map(|tool| tool.as_str().to_owned());
-        let sites = if self.tools.holds(AgentTool::Web) {
-            self.sites.clone()
-        } else {
-            Vec::new()
+        let shown = |tool: AgentTool, entries: &[String]| {
+            if self.tools.holds(tool) {
+                entries.to_vec()
+            } else {
+                Vec::new()
+            }
         };
+        let sites = shown(AgentTool::Web, &self.sites);
         AgentFile {
             name: self.name.text().trim().to_string(),
             description: self.description.text().trim().to_string(),
             tools: Some(tools.collect()),
+            agents: shown(AgentTool::Relay, &self.agents),
             mcp_servers: self.mcp_servers.clone(),
             sites,
             prompt: self.prompt.clone(),
@@ -180,13 +197,18 @@ impl FormFields for AgentFields {
     type Field = AgentField;
     type Output = AgentDraft;
 
-    /// One row for each tool; the sites row shows under `web` while that is enabled.
+    /// One row for each tool; the sites row shows under `web` and the agents row under
+    /// `relay` while that tool is enabled.
     fn fields(&self) -> Vec<AgentField> {
         let tools = AgentTool::ALL.into_iter().flat_map(|tool| {
-            let sites = tool == AgentTool::Web && self.tools.holds(tool);
+            let listed_under = match tool {
+                AgentTool::Web => Some(AgentField::Sites),
+                AgentTool::Relay => Some(AgentField::Agents),
+                _ => None,
+            };
             [
                 Some(AgentField::Tool(tool)),
-                sites.then_some(AgentField::Sites),
+                listed_under.filter(|_| self.tools.holds(tool)),
             ]
         });
         [
@@ -212,6 +234,7 @@ impl FormFields for AgentFields {
             AgentField::Tool(tool) => on_off(self.tools.holds(tool)),
             AgentField::McpServers => listed(&self.mcp_servers),
             AgentField::Sites => listed(&self.sites),
+            AgentField::Agents => listed(&self.agents),
         }
     }
 
@@ -235,7 +258,11 @@ impl FormFields for AgentFields {
     }
 
     fn list_mut(&mut self, field: AgentField) -> Option<&mut Vec<String>> {
-        (field == AgentField::Sites).then_some(&mut self.sites)
+        match field {
+            AgentField::Sites => Some(&mut self.sites),
+            AgentField::Agents => Some(&mut self.agents),
+            _ => None,
+        }
     }
 
     /// An entry is kept trimmed.
@@ -296,6 +323,10 @@ fn tool_help(tool: AgentTool) -> &'static str {
         AgentTool::Grep => "searches files for a pattern",
         AgentTool::Head => "reads the first lines of a file",
         AgentTool::Ls => "lists a directory",
+        AgentTool::Relay => {
+            "starts the agents listed below as sub-agents of this one, each in a sandbox of \
+             its own, and returns their reports"
+        }
         AgentTool::Search => "searches your indexed documents, saved memories and past sessions",
         AgentTool::Sort => "sorts lines",
         AgentTool::Tail => "reads the last lines of a file",
@@ -319,7 +350,7 @@ mod tests {
     use super::*;
     use crate::settings::FormAction;
 
-    const AGENTS: [&str; 3] = [
+    const AGENTS: [&str; 4] = [
         "description = \"Answers from memory.\"\ntools = [\"echo\", \"search\"]\n",
         "name = \"Rust Review\"\n\
          description = \"For reviewing Rust changes.\"\n\
@@ -329,6 +360,8 @@ mod tests {
          You review Rust changes.\n\
          Match paths with \\.rs$ only.'''\n",
         "description = \"Runs nothing.\"\ntools = []\n",
+        "description = \"Splits work up.\"\ntools = [\"cat\", \"relay\"]\n\
+         agents = [\"agent_3\", \"file_review\"]\n",
     ];
 
     #[test]

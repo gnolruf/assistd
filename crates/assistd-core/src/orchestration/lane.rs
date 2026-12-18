@@ -1,5 +1,5 @@
 //! Where the sub-agents of one call decode: each on a lane of its own beside the calling
-//! turn's while one is granted, else on the calling turn's lane, one at a time, the main
+//! turn's while one is granted, else on the calling agent's lane, one at a time, the main
 //! lane's slot kept for each in the stash while another agent uses it.
 
 use std::future::pending;
@@ -15,8 +15,8 @@ use crate::admission::lanes::{MAIN_LANE, slot_on};
 use crate::agent::Agent;
 use crate::agent::kept::SubAgent;
 
-/// What the sub-agents of one call share: the calling turn's lane, which they decode on
-/// one at a time, and the user, whom they ask one prompt at a time.
+/// What the sub-agents of one call share: the calling agent's lane, which they decode on
+/// one at a time while it waits for them, and the user, whom they ask one prompt at a time.
 #[derive(Debug, Default)]
 pub(super) struct Seats {
     callers_lane: Mutex<()>,
@@ -24,8 +24,9 @@ pub(super) struct Seats {
 }
 
 impl Seats {
-    /// Wait for a seat for one sub-agent of `turn`: a lane beside the turn's own as soon
-    /// as one is granted, else the turn's own once no other sub-agent of the call is on it.
+    /// Wait for a seat for one sub-agent of `turn`'s agent: a lane beside the turn's own as
+    /// soon as one is granted, else that agent's own once no other sub-agent of the call is
+    /// on it.
     pub(super) async fn seat(&self, turn: &TurnContext) -> Seat<'_> {
         let spare = async {
             match turn.spare_lanes() {
@@ -54,6 +55,15 @@ pub(super) struct Seat<'seats> {
 }
 
 impl Seat<'_> {
+    /// `turn`, the calling agent's, as the sub-agent seated here runs in it: one on a lane
+    /// of its own lends that lane to the sub-agents it starts.
+    pub(super) fn turn_of_seated(&self, turn: &TurnContext) -> TurnContext {
+        match &self.lane {
+            SeatLane::Spare(lane) => turn.clone().seated_on(lane.number()),
+            SeatLane::Callers { .. } => turn.clone(),
+        }
+    }
+
     /// `sub_agent`'s agent decoding here: on the seat's lane's slot, or, on the lane `turn`
     /// may have to give up, with its model steps giving way as the turn's do. A step in
     /// flight is then redone once a lane is held again, and its finished steps stand.
@@ -70,7 +80,7 @@ impl Seat<'_> {
                 }));
             }
             (SeatLane::Spare(lane), _) => lane.number(),
-            (SeatLane::Callers { .. }, None) => MAIN_LANE,
+            (SeatLane::Callers { .. }, None) => turn.seated_lane().unwrap_or(MAIN_LANE),
         };
         history.move_to_slot(slot_on(lane, holder));
         agent
@@ -82,7 +92,7 @@ impl Seat<'_> {
 enum SeatLane<'seats> {
     /// A lane of its own.
     Spare(Box<dyn HeldLane>),
-    /// The calling turn's, which no other sub-agent of the call uses meanwhile.
+    /// The calling agent's, which no other sub-agent of the call uses meanwhile.
     Callers { _held: MutexGuard<'seats, ()> },
 }
 

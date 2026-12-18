@@ -16,6 +16,10 @@ use crate::agent::kept;
 /// Most steps one `relay` call may run.
 pub(crate) const MAX_PLAN_STEPS: usize = 16;
 
+/// Most levels of sub-agents below the main agent. An agent at the last is not offered
+/// `relay`, which is all that ends a tree of agents that name themselves.
+pub(crate) const MAX_RELAY_DEPTH: usize = 4;
+
 /// What a continuing call may not pass: the sub-agent is as its first relay made it.
 const FIXED_BY_FIRST_RELAY: [&str; 4] = ["agent", "inputs", "sites", "steps"];
 
@@ -60,14 +64,14 @@ impl Call {
         }
     }
 
-    /// Whether the call's result can carry this machine's data: a step reaches it or is
-    /// sent an image, as a fork may and a kept sub-agent that could. A step on the web
-    /// alone reports what the web returned.
-    pub(crate) fn brings_host_data(&self) -> bool {
+    /// Whether the call's result can carry this machine's data: a step is handed files,
+    /// is sent an image or runs an agent that `reaches_host_data`, as a fork may and a kept
+    /// sub-agent that could. A step on the web alone reports what the web returned.
+    pub(super) fn brings_host_data(&self, reaches_host_data: impl Fn(&AgentSpec) -> bool) -> bool {
         match self {
-            Self::Plan(plan) => plan
-                .steps()
-                .any(|step| step.reaches_host_data() || step.brief.has_images()),
+            Self::Plan(plan) => plan.steps().any(|step| {
+                !step.inputs.is_empty() || step.brief.has_images() || reaches_host_data(&step.spec)
+            }),
             Self::Fork(_) => true,
             Self::Continue(follow_up) => {
                 follow_up.has_images() || kept::brings_host_data(&follow_up.name)
@@ -158,14 +162,6 @@ pub(super) struct Step {
 }
 
 impl Step {
-    /// Whether the sub-agent is shown anything of this machine's: inputs, the index, or
-    /// the tools of an MCP server.
-    fn reaches_host_data(&self) -> bool {
-        !self.inputs.is_empty()
-            || self.spec.tools.searches_index()
-            || !self.spec.mcp_servers.is_empty()
-    }
-
     /// The step `args` describes as step `number` of its plan, counted from 1. Refuses an
     /// `agent` that is not one of `agents`, inputs for one that may read no files, inputs
     /// that are not absolute after `~` expansion, sites that are not host names or are

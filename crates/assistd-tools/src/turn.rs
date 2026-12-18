@@ -79,8 +79,8 @@ struct CallStream {
 }
 
 /// The turn a tool call belongs to: who answers its prompts, its agent's event stream, the lane
-/// it may have to give up, where it gets lanes for sub-agents, and what its history has read
-/// from this machine. The default belongs to no turn: prompts are denied, events go nowhere,
+/// it may have to give up, where it gets lanes for sub-agents, the lane its agent holds as
+/// one, and what its history has read from this machine. The default belongs to no turn: prompts are denied, events go nowhere,
 /// it holds no lane and gets no other, its agent is on the host, and its history is new.
 #[derive(Debug, Clone)]
 pub struct TurnContext {
@@ -90,6 +90,8 @@ pub struct TurnContext {
     call: Option<CallStream>,
     lane: Option<Arc<dyn YieldableLane>>,
     spare_lanes: Option<Arc<dyn SpareLanes>>,
+    /// The spare lane the turn's agent holds as a sub-agent; `None` on the turn's own lane.
+    seated_lane: Option<u32>,
     /// `None` in a quarantine that holds nothing of this machine's, whose reads are not
     /// recorded.
     host_reads: Option<HostReads>,
@@ -97,7 +99,8 @@ pub struct TurnContext {
     callers_host_reads: Vec<HostReads>,
     /// What the turn's agent works in; `None` for an agent on the host.
     quarantine: Option<Arc<Quarantine>>,
-    /// The images the user sent with the turn, in the order sent.
+    /// The images sent with the task the turn's agent works on, in the order sent: the
+    /// user's for the main agent, its brief's for a sub-agent.
     user_images: Arc<[Attachment]>,
 }
 
@@ -110,6 +113,7 @@ impl Default for TurnContext {
             call: None,
             lane: None,
             spare_lanes: None,
+            seated_lane: None,
             host_reads: Some(HostReads::default()),
             callers_host_reads: Vec::new(),
             quarantine: None,
@@ -139,6 +143,13 @@ impl TurnContext {
         self
     }
 
+    /// The same turn for a sub-agent that holds spare lane `lane` for its whole run, which
+    /// the sub-agents it starts decode on while it waits for them.
+    pub fn seated_on(mut self, lane: u32) -> Self {
+        self.seated_lane = Some(lane);
+        self
+    }
+
     /// Record what the turn's tool calls read from this machine in `host_reads`, which every
     /// turn over the same history shares.
     pub fn reading_into(mut self, host_reads: HostReads) -> Self {
@@ -146,7 +157,7 @@ impl TurnContext {
         self
     }
 
-    /// A turn the user sent `images` with.
+    /// A turn whose agent was sent `images` with its task.
     pub fn with_user_images(mut self, images: &[Attachment]) -> Self {
         self.user_images = images.into();
         self
@@ -251,7 +262,7 @@ impl TurnContext {
             .map_or(FileScope::Host, |quarantine| quarantine.scope())
     }
 
-    /// The images the user sent with the turn, in the order sent.
+    /// The images sent with the task the turn's agent works on, in the order sent.
     pub fn user_images(&self) -> &[Attachment] {
         &self.user_images
     }
@@ -269,6 +280,12 @@ impl TurnContext {
     /// The lane the turn gives up on request; `None` when it never has to.
     pub fn lane(&self) -> Option<&Arc<dyn YieldableLane>> {
         self.lane.as_ref()
+    }
+
+    /// The spare lane the turn's agent holds as a sub-agent; `None` for an agent on the
+    /// turn's own lane.
+    pub fn seated_lane(&self) -> Option<u32> {
+        self.seated_lane
     }
 
     /// The saved task the turn is a run of, with no user present; `None` for any other turn.

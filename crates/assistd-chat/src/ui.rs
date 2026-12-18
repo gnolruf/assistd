@@ -433,30 +433,42 @@ fn confirmation_body(
     body
 }
 
-/// For a relay's prompt, a warning and the sub-agent's task in at most
-/// [`RELAY_TASK_ROWS`] rows; nothing for the main agent's.
+/// For a relay's prompt, a warning and the asking sub-agent's task in at most
+/// [`RELAY_TASK_ROWS`] rows, then a row for the task of each sub-agent that called down
+/// to it; nothing for the main agent's.
 fn relay_source_rows(source: &ConfirmSource, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let ConfirmSource::Relay { task, .. } = source else {
+    let ConfirmSource::Relay { tasks, .. } = source else {
         return Vec::new();
     };
+    let Some((task, callers)) = tasks.split_last() else {
+        return Vec::new();
+    };
+    let warning_style = theme.warning_style().add_modifier(Modifier::BOLD);
     let warning = "Asked by a relay sub-agent working from untrusted content. Its task:";
-    let mut rows = indented_rows(
-        "",
-        warning,
-        theme.warning_style().add_modifier(Modifier::BOLD),
-        width,
-    );
+    let mut rows = indented_rows("", warning, warning_style, width);
+    rows.extend(relay_task_rows(task, RELAY_TASK_ROWS, width));
+    if !callers.is_empty() {
+        let chain = "Started through sub-agents on these tasks, the main agent's first:";
+        rows.extend(indented_rows("", chain, warning_style, width));
+        for caller in callers {
+            rows.extend(relay_task_rows(caller, 1, width));
+        }
+    }
+    rows.push(Line::default());
+    rows
+}
+
+/// A sub-agent's `task` in at most `max_rows` rows, with a row that marks the cut.
+fn relay_task_rows(task: &str, max_rows: usize, width: usize) -> Vec<Line<'static>> {
     let task_style = Style::default().add_modifier(Modifier::ITALIC);
-    let mut task_rows = indented_rows(SCRIPT_INDENT, task, task_style, width);
-    if task_rows.len() > RELAY_TASK_ROWS {
-        task_rows.truncate(RELAY_TASK_ROWS);
-        task_rows.push(Line::from(Span::styled(
+    let mut rows = indented_rows(SCRIPT_INDENT, task, task_style, width);
+    if rows.len() > max_rows {
+        rows.truncate(max_rows);
+        rows.push(Line::from(Span::styled(
             format!("{SCRIPT_INDENT}…"),
             task_style,
         )));
     }
-    rows.extend(task_rows);
-    rows.push(Line::default());
     rows
 }
 

@@ -83,7 +83,8 @@ impl Orchestrator {
     }
 
     /// Whether `web_tasks`, the tasks of the steps on the web, may be sent there: there is
-    /// none, `turn`'s history has not read this machine, or the user approves them as shown.
+    /// none, `turn`'s history has not read this machine, or the user, asked as the calling
+    /// agent, approves them as shown.
     pub(super) async fn web_tasks_confirmed(&self, web_tasks: &[&str], turn: &TurnContext) -> bool {
         if web_tasks.is_empty() || !turn.has_read_host() {
             return true;
@@ -101,7 +102,7 @@ impl Orchestrator {
             unattended: Unattended::Never,
             source: ConfirmSource::Main,
         };
-        self.policy.gate.confirm(turn, request).await != Approval::Deny
+        self.gate().confirm(turn, request).await != Approval::Deny
     }
 
     /// Refuse a plan with a file step whose inputs `turn`'s agent cannot hand over, or

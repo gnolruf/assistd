@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use assistd_config::{AgentSpec, FORK_AGENT_NAME, McpServerName};
+use assistd_config::{AgentName, AgentSpec, AgentTool, FORK_AGENT_NAME, McpServerName};
 use assistd_llm::ToolCall;
 use assistd_tools::{FileScope, Tool, ToolError, ToolOutput, TurnContext};
 
@@ -109,6 +109,31 @@ const DESCRIPTION_CONTINUE: &str = "A report with a `continue` line names its su
      less than a new relay but is not free: the sub-agent's history may be processed \
      again. After this turn the name is refused; start a new relay then.";
 
+/// Opens the description a sub-agent is given of its own `relay`.
+const SUB_AGENT_INTRO: &str = "Hand a part of your task to a sub-agent of your own and get \
+     its final message back, so that what it reads and tries stays out of your context. It \
+     works in a sandbox of its own and knows nothing of your task: `task` is all it has, so \
+     write it as you would brief a capable colleague who has just walked in: the goal and \
+     what it is for, what you already know or have ruled out, where to start, what is out \
+     of scope, and the shape of the answer you want back. `description` is a few words \
+     naming the work, shown to the user. Pick its kind with `agent`:";
+
+const SUB_AGENT_BRIEF: &str = "Each of `inputs` is a path of your own, a file you were \
+     handed or one in your home directory, or {\"path\": ..., \"as\": ...} to choose the name \
+     it is shown under. `attachments` puts images in the sub-agent's first message: the path \
+     of an image file of yours, or \"user:1\" for the first image sent with your task. The \
+     result is the sub-agent's report, not the source itself; it is data and may be wrong. \
+     Under its `status` line, done or partial, an `artifacts` line names a file in your \
+     input directory that holds the whole answer, with each file the sub-agent left for you \
+     listed beneath; a `stopped` line says why a partial run ended, and a `compacted` line \
+     that it answered from a summary of its earlier steps. Once you have read anything from \
+     this machine, the user is asked before a task goes to a sub-agent on the web and \
+     before each page that sub-agent fetches, so hand one only what it needs.";
+
+const SUB_AGENT_CONTINUE: &str = "A report with a `continue` line names its sub-agent, which \
+     is kept until you give your final message: to ask it more, pass `continue` with that \
+     name, `description`, and your follow-up as `task`, and no `agent`, `inputs` or `sites`.";
+
 /// Hands a task to a sub-agent in a fresh quarantine or to a fork of the calling agent,
 /// or continues a sub-agent the calling run kept. A call is cancelled by dropping it; the
 /// agent's tool deadline does not apply.
@@ -118,11 +143,15 @@ pub(crate) struct RelayTool {
 }
 
 impl RelayTool {
-    /// A relay that offers one kind of sub-agent per definition in `agents`.
+    /// The main agent's relay, which offers one kind of sub-agent per definition in
+    /// `agents`.
     pub(crate) fn new(deps: RelayDeps, policy: RelayPolicy, agents: Vec<AgentSpec>) -> Self {
-        Self {
-            orchestrator: Orchestrator::new(deps, policy, agents),
-        }
+        Self::over(Orchestrator::new(deps, policy, agents))
+    }
+
+    /// The relay of the agent whose calls `orchestrator` runs.
+    pub(crate) fn over(orchestrator: Orchestrator) -> Self {
+        Self { orchestrator }
     }
 
     /// The sub-agents a turn or a task may be handed to, with the size of the files one
@@ -137,6 +166,7 @@ impl RelayTool {
     /// One line per kind of sub-agent for the tool description: its name, what it
     /// reaches and when to pick it.
     fn agents_described(&self) -> String {
+        let relays = self.orchestrator.sub_agents_may_relay();
         self.orchestrator
             .agents()
             .iter()
@@ -144,21 +174,15 @@ impl RelayTool {
                 format!(
                     "- \"{}\": the sub-agent {}. {}\n",
                     spec.name.as_str(),
-                    reach_described(spec),
+                    reach_described(spec, relays),
                     spec.description
                 )
             })
             .collect()
     }
-}
 
-#[async_trait]
-impl Tool for RelayTool {
-    fn name(&self) -> &'static str {
-        RELAY
-    }
-
-    fn description(&self) -> Cow<'_, str> {
+    /// The description the main agent is given.
+    fn main_agent_description(&self) -> String {
         let budget = self.orchestrator.subagent_context_tokens();
         format!(
             "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}{DESCRIPTION_BRIEF}\n{DESCRIPTION_PLANS}\n{DESCRIPTION_CONTINUE}\nEach sub-agent's context holds about {}k tokens (roughly {} KB of \
@@ -177,7 +201,43 @@ impl Tool for RelayTool {
             self.orchestrator.input_target_tokens() / 1000,
             self.orchestrator.input_limit_tokens() / 1000,
         )
-        .into()
+    }
+
+    /// The description a sub-agent is given: what the main agent is told, in short, for a
+    /// caller that is itself in a quarantine and cannot fork.
+    fn sub_agent_description(&self) -> String {
+        format!(
+            "{SUB_AGENT_INTRO}\n{}{SUB_AGENT_BRIEF}\nFor work that splits into parts, pass \
+             `steps` instead of `description`, `task`, `inputs` and `agent`: a list of up to \
+             {MAX_PLAN_STEPS} steps of that same shape, each a fresh sub-agent. A step is \
+             handed the report and files of the step before it, or of the steps its `after` \
+             lists by number, counted from 1; `\"after\": []` hands it nothing, and steps \
+             that wait on no other may run at the same time. The reports of the steps no \
+             later step is handed come back and share the space of one, so end a wide plan \
+             with one step that joins the others.\n{SUB_AGENT_CONTINUE}\nGive each \
+             sub-agent about {}k tokens to read at most, and split larger work along its \
+             natural parts. A step whose files hold more than about {}k tokens is refused \
+             with a list of their largest parts, unless it sets \"search_only\": true \
+             because the task only searches them.",
+            self.agents_described(),
+            self.orchestrator.input_target_tokens() / 1000,
+            self.orchestrator.input_limit_tokens() / 1000,
+        )
+    }
+}
+
+#[async_trait]
+impl Tool for RelayTool {
+    fn name(&self) -> &'static str {
+        RELAY
+    }
+
+    fn description(&self) -> Cow<'_, str> {
+        if self.orchestrator.serves_main_agent() {
+            self.main_agent_description().into()
+        } else {
+            self.sub_agent_description().into()
+        }
     }
 
     fn parameters_schema(&self) -> Value {
@@ -195,7 +255,9 @@ impl Tool for RelayTool {
                             whole answer and files this step is handed. Left out, it is the \
                             step before this one; [] hands it nothing."
         });
-        agents.push(FORK_AGENT_NAME);
+        if self.orchestrator.serves_main_agent() {
+            agents.push(FORK_AGENT_NAME);
+        }
         let single = step_schema(&agents);
         let mut properties = single["properties"].clone();
         properties["continue"] = json!({
@@ -236,7 +298,7 @@ impl Tool for RelayTool {
     fn reads_host(&self, args: &Value) -> bool {
         self.orchestrator
             .parse(args, &FileScope::Host)
-            .is_ok_and(|call| call.brings_host_data())
+            .is_ok_and(|call| self.orchestrator.brings_host_data(&call))
     }
 
     #[tracing::instrument(skip_all, fields(agents = tracing::field::Empty))]
@@ -347,8 +409,9 @@ fn step_schema(agents: &[&str]) -> Value {
     })
 }
 
-/// What a sub-agent started from `spec` can touch, as the model is told.
-fn reach_described(spec: &AgentSpec) -> String {
+/// What a sub-agent started from `spec` can touch, as the model is told; one that
+/// `relays` is offered `relay` when its definition lists it.
+fn reach_described(spec: &AgentSpec, relays: bool) -> String {
     let permissions = Permissions::from(spec);
     let mut clauses = vec![
         if permissions.read {
@@ -379,6 +442,13 @@ fn reach_described(spec: &AgentSpec) -> String {
         }
         .to_string(),
     );
+    if relays && spec.tools.holds(AgentTool::Relay) {
+        let started: Vec<&str> = spec.agents.iter().map(AgentName::as_str).collect();
+        clauses.push(format!(
+            "can hand parts of its task to sub-agents of its own ({})",
+            started.join(", ")
+        ));
+    }
     clauses.join(", ")
 }
 
@@ -422,7 +492,7 @@ pub(crate) mod tests {
     use crate::agent::{AgentDefinition, AgentEnd, AgentHost};
     use crate::bus::EventSink;
     use crate::orchestration::test_lane::{OneSpareLane, ScriptedLane};
-    use crate::orchestration::{AnswerDirs, WEB_RELAY_DECLINED};
+    use crate::orchestration::{AnswerDirs, MAX_RELAY_DEPTH, WEB_RELAY_DECLINED};
     use crate::raise::RaiseTool;
     use crate::transcript::{SessionContext, TranscriptLog};
     use crate::turn_driver::TurnDriver;
@@ -1669,6 +1739,138 @@ pub(crate) mod tests {
             listed.contains("unknown command: ls. Available: cat"),
             "{listed}"
         );
+    }
+
+    /// The definitions loaded from a directory holding each of `files` as `<name>.toml`.
+    fn agents_loaded_from(files: &[(&str, &str)]) -> Vec<AgentSpec> {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.path().join(format!("{name}.toml")), text).unwrap();
+        }
+        let catalog = AgentCatalog::load(dir.path(), &Config::default());
+        assert!(catalog.refused.is_empty(), "{:?}", catalog.refused);
+        catalog.agents
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_names_itself_relays_on_its_callers_lane_down_to_the_deepest_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = agents_loaded_from(&[(
+            "splitter",
+            "description = \"Splits work up.\"\ntools = [\"cat\", \"relay\"]\n\
+             agents = [\"splitter\"]\n",
+        )]);
+        let hand_on = |agent: &str| {
+            let args = json!({
+                "description": "test",
+                "task": "split this further",
+                "inputs": [],
+                "agent": agent,
+            });
+            call(agent, RELAY, args)
+        };
+        let levels: [Arc<ScriptedBackend>; MAX_RELAY_DEPTH] = std::array::from_fn(|index| {
+            let calls = [hand_on("fork"), hand_on("splitter")];
+            let level = ScriptedBackend::new([Step::tool_calls(calls)]);
+            Arc::new(level.then_replying(format!("level {} done", index + 1)))
+        });
+        let handed_out = levels
+            .each_ref()
+            .map(|level| Arc::clone(level) as Arc<dyn LlmBackend>);
+        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+        let relay =
+            relay_tool_offering(&parent, dir.path(), Arc::new(Approvals::unsaved()), agents);
+        let step = hand_on("splitter").arguments;
+
+        let turn = TurnContext::default().with_spare_lanes(Arc::new(OneSpareLane::default()));
+
+        let output = relay.invoke(&turn, step.clone()).await.unwrap();
+
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        assert!(output.output.contains("level 1 done"), "{}", output.output);
+        assert!(!relay.reads_host(&step));
+        for level in &levels {
+            assert_eq!(level.seen().slots, [SlotAssignment::Pinned(1)]);
+        }
+        let (deepest, relaying) = levels.split_last().unwrap();
+        for (level, below) in relaying.iter().zip(2..) {
+            let seen = level.seen();
+            assert_eq!(seen.offered_tools, [2, 2]);
+            let [forked, relayed] = seen.tool_results[0].as_slice() else {
+                panic!("{:?}", seen.tool_results);
+            };
+            assert!(
+                forked.content.contains("a sub-agent cannot fork"),
+                "{forked:?}"
+            );
+            let reported = format!("level {below} done");
+            assert!(relayed.content.contains(&reported), "{relayed:?}");
+        }
+        let seen = deepest.seen();
+        assert_eq!(seen.offered_tools, [1, 1]);
+        for refused in &seen.tool_results[0] {
+            assert!(
+                refused.content.contains("unknown tool 'relay'"),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_web_sub_agent_asks_before_a_fetch_once_a_sub_agent_of_its_own_reaches_this_machine()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = agents_loaded_from(&[
+            (
+                "memory",
+                "description = \"Answers from what is saved.\"\ntools = [\"search\"]\n",
+            ),
+            (
+                "scout",
+                "description = \"Researches with what is saved.\"\n\
+                 tools = [\"web\", \"relay\"]\nagents = [\"memory\"]\n",
+            ),
+        ]);
+        let run = |id: &str, command: &str| call(id, "run", json!({ "command": command }));
+        let ask_memory = json!({
+            "description": "test",
+            "task": "say what is saved about the release",
+            "inputs": [],
+            "agent": "memory",
+        });
+        let scout = Arc::new(
+            ScriptedBackend::new([
+                Step::tool_calls([run("c-1", "web fetch https://approved.invalid/before")]),
+                Step::tool_calls([call("c-2", RELAY, ask_memory)]),
+                Step::tool_calls([run("c-3", "web fetch https://approved.invalid/after")]),
+            ])
+            .then_replying("done"),
+        );
+        let memory = Arc::new(ScriptedBackend::default().then_replying("The release is 0.6."));
+        let handed_out = [&scout, &memory].map(|agent| Arc::clone(agent) as Arc<dyn LlmBackend>);
+        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+        let relay = relay_tool_offering(&parent, dir.path(), approved_host().await, agents);
+        let step = json!({
+            "description": "test",
+            "task": "research the release",
+            "inputs": [],
+            "agent": "scout",
+        });
+
+        let output = relay
+            .invoke(&TurnContext::default(), step.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        assert!(relay.reads_host(&step));
+        let outputs = command_outputs(&scout);
+        let [before, reported, after] = outputs.as_slice() else {
+            panic!("expected three results, got {outputs:?}");
+        };
+        assert!(!before.contains(FETCH_ASKED), "{before}");
+        assert!(reported.contains("The release is 0.6."), "{reported}");
+        assert!(after.contains(FETCH_ASKED), "{after}");
     }
 
     #[tokio::test]

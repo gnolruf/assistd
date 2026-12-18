@@ -494,9 +494,9 @@ they share (the main backend, the health probe a crashed step waits on, the
 tool deadline): `main()` is the agent over the main history, and `child()`
 one over an empty history that the main backend's `isolated_backend` opens on
 the same server and model. A sub-agent is such a child, built for a `relay`
-call by the `Orchestrator` and run by the same loop, with its own event sink;
-its definition holds no `relay` tool, which is all that keeps sub-agents from
-starting their own.
+call by the `Orchestrator` and run by the same loop, with its own event sink.
+Its definition holds a `relay` tool of its own only when its agent file lists
+`relay`, and never at the fourth level below the main agent.
 A fork is the third kind: `Agent::fork_of_caller` builds a child of the agent
 whose tool call is in flight, which the dispatch of every call records in a
 task-local, over the copy of that agent's history its backend's
@@ -684,8 +684,8 @@ around the rule, and the filter kills any system call from a foreign ABI
 (i386, x32), whose arguments it cannot read. Abstract sockets need no rule;
 they belong to the unshared network namespace.
 
-The `Orchestrator` also serves a call made from inside a quarantine, which no
-agent can make until a sub-agent may hold `relay`. `TurnContext::quarantined`
+The `Orchestrator` also serves a call made from inside a quarantine, by a
+sub-agent that holds `relay`. `TurnContext::quarantined`
 gives a sub-agent's tool calls its `Quarantine`, and the call reads its paths
 there. `inputs` and file `attachments` are the caller's own paths, with `~`
 its `home/`, and `FileScope::open_input` opens each beneath the descriptor a
@@ -748,7 +748,8 @@ may name in `after` the earlier steps it is handed), registered in
 `assistd-core` beside `run` whenever tools are. `agent` names an `AgentSpec`
 of `assistd-config`: its name, when the model should pick it, its own
 instructions, which follow the part of its system prompt the daemon writes,
-and its `AgentTools`, the commands its `run` offers. The sub-agent's
+and its `AgentTools`, the commands its `run` offers and whether it holds
+`relay`. The sub-agent's
 `AgentDefinition` holds what those reach as `Permissions`, each of which adds
 a sentence to its prompt: a command that reads files has it handed `inputs`,
 `web` gives its quarantine an `Egress`, and `docs` and `search` are the main
@@ -756,18 +757,18 @@ agent's commands over the index (which also rank past sessions). `write` and
 `bash` make files in the quarantine's home and nowhere else: the inputs stay
 read-only, a sub-agent asked to change one hands back a changed copy, and one
 with neither command is told its answer is all it hands over. Each MCP server
-named adds that server's tools out of those the calling agent is offered,
+named adds that server's tools out of those the main agent is offered,
 with the prompts and output cap they have there. An MCP server reachable from
 a quarantine is a way out of it, so a role names servers one by one. Two
 specs are built in: `file_review` holds the tools that reach nothing outside
 a quarantine, which is also what a file that sets no `tools` gets;
-`web_research` holds those and `web`. No built-in role holds `docs`, `search`
-or an MCP server. The rest come from the `<name>.toml` files of the `agents`
+`web_research` holds those and `web`. No built-in role holds `docs`, `search`,
+`relay` or an MCP server. The rest come from the `<name>.toml` files of the `agents`
 directory beside the config ([sub-agents](agents.md)), which
 `AgentCatalog::load` reads at daemon start. A file is refused, with a typed
 `AgentFileIssue` the daemon logs, when its name is not an identifier or is a
-built-in's, or it names a tool or MCP server that does not exist; the other
-files still load. A spec may also name sites every run is handed; every
+built-in's, it names a tool, MCP server or agent that does not exist, or it
+lists `relay` without `agents` or the reverse; the other files still load. A spec may also name sites every run is handed; every
 sub-agent runs under the daemon's own limits. The config directory is
 read-only in the tool sandbox, so the model cannot write a definition.
 `assistd agents` and
@@ -842,7 +843,12 @@ slot is pinned there and nothing is kept for it: on a task lane it replaces
 the run's cached prompt, which the run processes again at its next step. Only a user turn's
 `TurnContext` carries `SpareLanes`, so a task run's sub-agents always take
 its own lane: a prompt of theirs parks the whole run, which gives up its
-lane and its hold on the model being awake.
+lane and its hold on the model being awake. A sub-agent that waits on a
+relay of its own lends its lane to the sub-agents under it as the calling
+turn does: its seat stays held, and they take a spare lane or decode one at a
+time on the lane it is seated on, which `TurnContext::seated_on` records for a
+sub-agent on a spare lane. A tree never waits on a lane one of its own agents
+holds.
 
 A step starts once every step its `after` names has reported and it has a
 seat, so steps with no path between them run at the same time on a server
@@ -851,7 +857,9 @@ on the calling turn's lane otherwise. The steps are futures of the relay's
 own tool call, polled together and never spawned, so cancelling the turn
 drops them all, and the first step to fail ends the others. The chat shows
 one prompt at a time, so the sub-agents of a plan ask theirs under one
-lock: a second prompt waits until the first is answered.
+lock: a second prompt waits until the first is answered. A sub-agent's
+prompts go through its `StepGate` to the gate of the agent that called it, so
+every prompt of a tree passes the lock of the main agent's call.
 
 A plan is a graph. A step's `after` lists the numbers, counted from 1, of the
 steps it is handed: left out, the step before it, so a plan without any is a
@@ -877,9 +885,12 @@ the plan as a failed tool result, not a failed turn. The answers of the steps
 that had reported stay saved, so the result lists each one's answer file and
 kept directory under the failed step's error for the model to read instead of
 relaying that work again. A relay starts without confirmation, unless it has a
-web step and the calling turn's history has read this machine; commands inside it ask
+web step and the calling agent's history has read this machine; commands inside it ask
 the same `ConfirmationGate` as the main agent's, with the prompt marked
 `ConfirmSource::Relay` and the step's task so the user can tell who is asking.
+Each `StepGate` a prompt passes on its way up puts its own task before the
+source's `tasks`, so a prompt from deep in a tree names the task of every
+sub-agent from the one the main agent started down to the one that asks.
 Cancelling the turn drops the call, which drops the run and removes the
 quarantine.
 
@@ -889,9 +900,9 @@ this machine:
 
 | Edge       | From, to                                        | Transform                                                                     | Budget                                                                | Taint                                                                                                                                        |
 |------------|-------------------------------------------------|-------------------------------------------------------------------------------|-----------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
-| Brief      | caller to a new sub-agent                       | `task` as its first message; `inputs` mounted read-only; `attachments`        | `inputs` refused past twice the history budget unless `search_only`   | A web step asks once when the caller has read this machine. Images start the sub-agent as having read it, and so does an input from the `home/` of a caller that has. |
+| Brief      | caller to a new sub-agent                       | `task` as its first message; `inputs` mounted read-only; `attachments`        | `inputs` refused past twice the history budget unless `search_only`   | A web step asks once when the caller has read this machine. Images start the sub-agent as having read it, and so does a calling sub-agent that has. |
 | Handoff    | a step to a later step that names it in `after` | the rendered `RelayReport` under the task; its answer file and `out/` mounted | 25% of the budget, shared by need among the reports one step is handed | `Handoff::read_host` of any step it names starts the step as having read this machine.                                                       |
-| Result     | a sink to the caller                            | the rendered `RelayReport` as the tool result                                 | 25%, shared by need among the sinks                                   | The call is a host read when any step could reach host data. The answer saves under `relays-host-free/` only when neither the sub-agent nor any agent up the chain of callers had read any. |
+| Result     | a sink to the caller                            | the rendered `RelayReport` as the tool result                                 | 25%, shared by need among the sinks                                   | The call is a host read when any step could reach host data, itself or through the sub-agents it may start. The answer saves under `relays-host-free/` only when neither the sub-agent nor any agent up the chain of callers had read any. |
 | Follow-up  | caller to a kept sub-agent                      | `task` as its next user message                                               | none                                                                  | as a brief                                                                                                                                   |
 | Fork       | caller to a fork                                | a copy of the history, then the brief                                         | the whole history                                                     | shares the caller's `HostReads`                                                                                                              |
 | Compaction | a history to itself                             | a summary in place of the folded messages                                     | trims to 40% of the room; the summary to `chat.summary_target_tokens` | The main branch's is recomputed from every saved row, summarized or not. A sub-agent's `HostReads` lives outside its history.                |
@@ -918,6 +929,46 @@ decoded on the main lane's slot is at rest in the `SlotStash`, so a follow-up
 seated on that lane goes on from its saved state while the stash still has it.
 One that decoded on a lane of its own keeps nothing, and its follow-up may
 process its history again.
+
+A sub-agent can start sub-agents of its own. An agent file that lists `relay`
+in `tools` names in `agents` the agents it may start. `AgentCatalog::load` checks the names once every file is read,
+since one file may name another, and refuses a file that names an agent that
+did not load, until every name left is of one that did. A file may name
+itself, and no built-in agent holds `relay`. The main agent's `Orchestrator`
+holds the whole catalog. For a sub-agent whose definition lists `relay`,
+`Orchestrator::of_sub_agent` makes one that shares its `RelayDeps` and
+`RelayPolicy` and offers only the definitions that file names, and the
+sub-agent's registry gets a `RelayTool` over it beside `run`. That tool has a
+shorter description, written for a caller that is itself in a quarantine, and
+takes plans and `continue` as the main agent's does, but no fork.
+
+`MAX_RELAY_DEPTH` allows four levels of sub-agents below the main agent. A
+sub-agent at the fourth is not offered `relay`, and its prompt says it cannot
+hand work on, so an agent that names itself knows from its first step that it
+is a leaf. Depth is the one way a tree could go on forever: each level makes
+one call, so neither the 200 tool steps of a run nor the repeated-call check
+would end it. The number of runs under one call of the main agent is not
+capped. A tree is bounded by the depth, the 16 steps of a plan and the tool
+steps of each run, and ends early only when the turn or the task run is
+cancelled, which drops every level's futures with the main agent's tool call.
+
+A nested orchestrator asks the user through the calling sub-agent's
+`StepGate`, so the prompt before a web step is labelled as that sub-agent's.
+It takes a sub-agent's MCP tools from the registry the main agent was offered,
+whatever the agents between hold, so a sub-agent has the servers its own file
+names. In a sub-agent's own calls `user:N` names the Nth image of its brief,
+not of the user's turn, so no image reaches a tree but through a brief.
+
+The taint rules are those of the edges above, with the calling sub-agent's
+`HostReads` in place of the turn's. A sub-agent started by one that has read
+this machine starts as having read it. A call is a host read for its caller
+when a step is handed files or images, or its agent, or one that agent could
+start in turn, reaches the index or an MCP server; `Orchestrator::reaches_host_data`
+follows the `agents` of the catalog for that. For the read to be recorded, a
+sub-agent that can start such an agent gets a `HostReads` even when its own
+quarantine holds nothing of this machine's, and its own commands then count
+as reads too. One whose tree reaches none of it records nothing, so a tree of
+web agents fetches unasked.
 
 A call whose `agent` is `fork` starts no quarantine. The fork's history is
 the caller's, less the unanswered step that holds the `relay` call, and its
