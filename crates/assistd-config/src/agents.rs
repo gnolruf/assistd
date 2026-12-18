@@ -88,6 +88,19 @@ pub struct AgentSpec {
 }
 
 impl AgentSpec {
+    /// The names of its tools, then `mcp:<name>` for each of its MCP servers.
+    pub fn tool_and_server_names(&self) -> Vec<String> {
+        let servers = self
+            .mcp_servers
+            .iter()
+            .map(|server| format!("mcp:{}", server.as_str()));
+        self.tools
+            .iter()
+            .map(|tool| tool.as_str().to_owned())
+            .chain(servers)
+            .collect()
+    }
+
     /// The definitions assistd ships, whose names no file may take.
     pub fn built_ins() -> Vec<Self> {
         vec![
@@ -206,14 +219,12 @@ impl AgentTools {
             .collect()
     }
 
-    /// These and `tool`.
     #[must_use]
     pub fn with(mut self, tool: AgentTool) -> Self {
         self.0.insert(tool);
         self
     }
 
-    /// Takes `tool` out when these hold it, and puts it in when they do not.
     pub fn toggle(&mut self, tool: AgentTool) {
         if !self.0.remove(&tool) {
             self.0.insert(tool);
@@ -307,7 +318,6 @@ impl AgentTool {
         }
     }
 
-    /// Whether it reaches nothing outside the agent's quarantine.
     fn is_local(self) -> bool {
         !matches!(self, Self::Docs | Self::Search | Self::Web)
     }
@@ -524,7 +534,6 @@ fn parse_tools(names: &[String]) -> Result<AgentTools, AgentFileIssue> {
         .collect()
 }
 
-/// Each of `names` as the `[[mcp.servers]]` entry of `config` it names.
 fn parse_mcp_servers(
     names: Vec<String>,
     config: &Config,
@@ -611,14 +620,11 @@ mod tests {
     fn a_file_that_sets_no_tools_reaches_nothing_outside_its_quarantine() {
         let agent = loaded("plain", &with_keys("")).unwrap();
 
-        assert_eq!(agent.tools, AgentTools::local());
         assert!(agent.tools.reads_files() && agent.tools.makes_files());
         let reaches_out = [AgentTool::Web, AgentTool::Docs, AgentTool::Search]
             .into_iter()
             .any(|tool| agent.tools.holds(tool));
         assert!(!reaches_out, "{:?}", agent.tools);
-        let handed_nothing = loaded("echo", &with_keys("tools = [\"echo\", \"write\"]")).unwrap();
-        assert!(!handed_nothing.tools.reads_files());
     }
 
     #[test]

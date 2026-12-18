@@ -82,8 +82,8 @@ assistd agents
 ```
 
 lists what a daemon started now would offer, one tab-separated line per
-agent (name, where it comes from, its tools and MCP servers, description), and on
-stderr each file it would refuse with the reason. `/agents` shows a refused
+agent (name, where it comes from, its tools and MCP servers, description),
+and on stderr each file it would refuse with the reason. `/agents` shows a refused
 file with its reason too, and the settings panel shows the same list,
 read-only, under **Sub-agents** on its Tools tab.
 

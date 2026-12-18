@@ -82,16 +82,7 @@ fn agent_spans(agent: &AgentSpec, theme: &Theme) -> Vec<Span<'static>> {
         AgentOrigin::BuiltIn => "built-in",
         AgentOrigin::File(_) => "file",
     };
-    let servers = agent
-        .mcp_servers
-        .iter()
-        .map(|server| format!("mcp:{}", server.as_str()));
-    let reach: Vec<String> = agent
-        .tools
-        .iter()
-        .map(|tool| tool.as_str().to_owned())
-        .chain(servers)
-        .collect();
+    let reach = agent.tool_and_server_names();
     let reach = if reach.is_empty() {
         "no tools".to_owned()
     } else {

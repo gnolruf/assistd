@@ -716,15 +716,15 @@ a quarantine is a way out of it, so a role names servers one by one. Two
 specs are built in: `file_review` holds the tools that reach nothing outside
 a quarantine, which is also what a file that sets no `tools` gets;
 `web_research` holds those and `web`. No built-in role holds `docs`, `search`
-or an MCP server. The rest come from the
-`<name>.toml` files of the `agents` directory beside the config
-([sub-agents](agents.md)), which `AgentCatalog::load` reads at daemon start.
-A file is refused, with a typed
+or an MCP server. The rest come from the `<name>.toml` files of the `agents`
+directory beside the config ([sub-agents](agents.md)), which
+`AgentCatalog::load` reads at daemon start. A file is refused, with a typed
 `AgentFileIssue` the daemon logs, when its name is not an identifier or is a
-built-in's, or it names a tool or MCP server that does not
-exist; the other files still load. A spec may also name sites every run is handed; every sub-agent runs under the
-daemon's own limits. The config directory is read-only in the
-tool sandbox, so the model cannot write a definition. `assistd agents` and
+built-in's, or it names a tool or MCP server that does not exist; the other
+files still load. A spec may also name sites every run is handed; every
+sub-agent runs under the daemon's own limits. The config directory is
+read-only in the tool sandbox, so the model cannot write a definition.
+`assistd agents` and
 the settings panel list the same catalog by reading the directory
 themselves, and the chat's `/agents` panel changes it: its form writes a file
 with `AgentCatalog::store`, which makes every check a load makes before it
@@ -754,8 +754,8 @@ confirmed, shown, saved and replayed like any other. The model's first step
 comes after the report, with nothing forced on it.
 The tool's schema and description list the roles, and the wire and the
 database carry a step's role by name. A step naming inputs for a role with no
-command that reads files, or sites for one without `web`, is refused as invalid arguments
-before a quarantine or backend exists. Every file step's inputs are
+command that reads files, or sites for one without `web`, is refused as
+invalid arguments before a quarantine or backend exists. Every file step's inputs are
 checked before the first step starts: a missing input, one that is neither a
 file nor a directory, or two given one `as` refuse the whole plan, so a
 mistake in a late step costs no earlier step's work. Each input is a

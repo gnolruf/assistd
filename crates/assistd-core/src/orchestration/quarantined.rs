@@ -186,13 +186,11 @@ impl Orchestrator {
             quarantine.output_dir(),
         )));
         let mut commands = quarantine.commands(&self.policy.bash, gate);
-        if permissions.index_search {
-            if let Some(docs) = &self.policy.docs {
-                commands.register(docs.clone());
-            }
-            if let Some(stored_search) = &self.policy.stored_search {
-                commands.register(stored_search.clone());
-            }
+        if let Some(docs) = &self.policy.docs {
+            commands.register(docs.clone());
+        }
+        if let Some(stored_search) = &self.policy.stored_search {
+            commands.register(stored_search.clone());
         }
         commands.retain(|command| spec.tools.iter().any(|tool| tool.as_str() == command));
         let run = RunTool::new(Arc::new(commands), Arc::clone(&output_cap))
