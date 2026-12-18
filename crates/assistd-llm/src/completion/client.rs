@@ -824,14 +824,13 @@ impl LlmBackend for LlamaClient {
     }
 
     fn move_to_slot(&self, slot: SlotAssignment) {
-        let mut binding = self.slot.lock();
-        *binding = binding.assign(slot);
+        self.slot.lock().assignment = slot;
     }
 }
 
 /// The slot a client's requests use, and the stash of the shared slot on its server; a
 /// shared slot without a stash counts as unassigned.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct SlotBinding {
     stash: Option<Arc<SlotStash>>,
     assignment: SlotAssignment,
@@ -846,7 +845,6 @@ impl SlotBinding {
         }
     }
 
-    /// The stash and the holder the shared slot is kept under, for a client on it.
     fn shared(&self) -> Option<(Arc<SlotStash>, SlotHolder)> {
         match (&self.stash, self.assignment) {
             (Some(stash), SlotAssignment::Shared(holder)) => Some((Arc::clone(stash), holder)),
@@ -859,15 +857,6 @@ impl SlotBinding {
             SlotAssignment::Unassigned => None,
             SlotAssignment::Shared(_) => self.stash.as_ref().map(|_| SHARED_SLOT),
             SlotAssignment::Pinned(index) => Some(index),
-        }
-    }
-}
-
-impl Default for SlotBinding {
-    fn default() -> Self {
-        Self {
-            stash: None,
-            assignment: SlotAssignment::Unassigned,
         }
     }
 }

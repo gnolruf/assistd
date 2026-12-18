@@ -362,13 +362,10 @@ that is dropped). Past two suspended runs the oldest run's file is dropped, and
 past four sub-agents at rest, those whose run has reported and that are kept
 for a follow-up, the file of the one set aside longest ago. A sub-agent set
 aside in the middle of its run, which waits on a sub-agent of its own or on
-the user's turn, always keeps its file. A file holds the slot's context
-checkpoints, so it grows with the steps a history took more than with its
-length: measured on Qwen4-35B-A3B, 0.3 GB for one 1,000-token prompt, 1.6 GB
-for 8,000 tokens over seven steps, and 2.4 to 3 GB from 17,000 tokens up to a
-full 49,000. Saving takes 0.1 to 0.6 s and restoring 0.1 to 0.9 s, where
-processing the same history again takes 2.5 to 88 s, so no history is too
-short to stash. The stash applies
+the user's turn, always keeps its file. A file runs to about 3 GB, which is
+what the bounds are for, and saving or restoring one takes under a second
+where processing its history again takes up to a minute and a half, so no
+history is too short to stash. The stash applies
 these transitions one at a time on a task it owns, so one that has begun
 finishes even when the turn that asked for it is interrupted. Any failure only
 costs re-processing that holder's context. `assistd-utils`'s `ChildServer`
@@ -901,10 +898,10 @@ fetches ask and its answers save among the relays that hold host data. A plan ke
 never kept. The registry is dropped when the calling run ends (a task run's
 when the run does), which removes the quarantines; a `continue` after that is
 refused with a result saying to start a new relay. A kept sub-agent that
-decoded on the main lane's slot has its state saved in the `SlotStash` until it
-is dropped, so a follow-up seated on that lane goes on from it. One that
-decoded on a lane of its own keeps nothing, and its follow-up may process its
-history again.
+decoded on the main lane's slot is at rest in the `SlotStash`, so a follow-up
+seated on that lane goes on from its saved state while the stash still has it.
+One that decoded on a lane of its own keeps nothing, and its follow-up may
+process its history again.
 
 A call whose `agent` is `fork` starts no quarantine. The fork's history is
 the caller's, less the unanswered step that holds the `relay` call, and its

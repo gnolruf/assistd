@@ -833,16 +833,20 @@ pub(crate) mod tests {
             let output = output.unwrap();
             assert_eq!(output.exit_code, 0, "{}", output.output);
             assert_eq!(at_once, spare_lane, "{}", output.output);
-            let seated_where = |seat: fn(&SlotAssignment) -> bool| {
-                let seated_there = |sub_agent: &&Arc<ScriptedBackend>| matches!(sub_agent.seen().slots.as_slice(), [slot] if seat(slot));
-                sub_agents.iter().filter(seated_there).count()
+            let mut seated_on =
+                sub_agents
+                    .each_ref()
+                    .map(|sub_agent| match sub_agent.seen().slots.as_slice() {
+                        [SlotAssignment::Shared(SlotHolder::SubAgent(_))] => "the shared main slot",
+                        [SlotAssignment::Pinned(1)] => "the spare lane",
+                        _ => "neither",
+                    });
+            seated_on.sort_unstable();
+            let expected = match spare_lane {
+                true => ["the shared main slot", "the spare lane"],
+                false => ["the shared main slot"; 2],
             };
-            let sharing_the_main_slot = seated_where(|slot| {
-                matches!(slot, SlotAssignment::Shared(SlotHolder::SubAgent(_)))
-            });
-            let on_the_spare_lane = seated_where(|slot| *slot == SlotAssignment::Pinned(1));
-            let expected = if spare_lane { (1, 1) } else { (2, 0) };
-            assert_eq!((sharing_the_main_slot, on_the_spare_lane), expected);
+            assert_eq!(seated_on, expected);
         }
     }
 

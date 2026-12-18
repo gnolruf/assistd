@@ -1,6 +1,7 @@
 //! The private directory llama-server saves and restores slot state in, and
 //! the stash that keeps each holder's slot state while others use the slot.
 
+use std::collections::HashSet;
 use std::fs::{self, DirBuilder};
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -121,9 +122,10 @@ impl Drop for SubAgentHolder {
 }
 
 /// Which of the model server's slots a backend's requests use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SlotAssignment {
     /// Whichever slot the server picks; nothing is kept for the backend.
+    #[default]
     Unassigned,
     /// The main holder's slot, its state stashed for this holder while another uses it.
     Shared(SlotHolder),
@@ -274,7 +276,7 @@ impl SlotWorker {
     /// `holder`'s saved state is taken first, so the save made for the occupant never
     /// evicts it.
     async fn switch_to(&mut self, holder: SlotHolder) {
-        self.state.resting.retain(|resting| *resting != holder);
+        self.state.resting.remove(&holder);
         if self.state.occupant == Some(holder) {
             return;
         }
@@ -288,7 +290,7 @@ impl SlotWorker {
     }
 
     async fn rest(&mut self, holder: SlotHolder) {
-        self.state.resting.push(holder);
+        self.state.resting.insert(holder);
         self.drop_evicted().await;
     }
 
@@ -297,7 +299,7 @@ impl SlotWorker {
             self.state.occupant = None;
         }
         self.state.take_saved(holder);
-        self.state.resting.retain(|resting| *resting != holder);
+        self.state.resting.remove(&holder);
         self.remove_file(holder).await;
     }
 
@@ -429,7 +431,7 @@ struct StashState {
     occupant: Option<SlotHolder>,
     saved: Vec<(SlotHolder, SavedSlot)>,
     /// The sub-agents whose run has reported and that have made no request since.
-    resting: Vec<SlotHolder>,
+    resting: HashSet<SlotHolder>,
 }
 
 impl StashState {
@@ -445,21 +447,24 @@ impl StashState {
     /// [`MAX_SUSPENDED_RUNS`], else of the sub-agents at rest past
     /// [`MAX_RESTING_SUB_AGENTS`]. The main holder's and a waiting sub-agent's always stay.
     fn evict_past_limit(&mut self) -> Option<SlotHolder> {
-        let oldest_past = |limit: usize, counted: &dyn Fn(SlotHolder) -> bool| {
-            let mut saved_of_kind = self
-                .saved
-                .iter()
-                .enumerate()
-                .filter(|(_, (holder, _))| counted(*holder));
-            let (oldest, _) = saved_of_kind.next()?;
-            (saved_of_kind.count() >= limit).then_some(oldest)
-        };
-        let evicted = oldest_past(MAX_SUSPENDED_RUNS, &SlotHolder::is_task_work).or_else(|| {
-            oldest_past(MAX_RESTING_SUB_AGENTS, &|holder| {
-                self.resting.contains(&holder)
-            })
-        })?;
+        let evicted = self
+            .oldest_past(MAX_SUSPENDED_RUNS, SlotHolder::is_task_work)
+            .or_else(|| {
+                self.oldest_past(MAX_RESTING_SUB_AGENTS, |holder| {
+                    self.resting.contains(&holder)
+                })
+            })?;
         Some(self.saved.remove(evicted).0)
+    }
+
+    fn oldest_past(&self, limit: usize, counted: impl Fn(SlotHolder) -> bool) -> Option<usize> {
+        let mut saved_of_kind = self
+            .saved
+            .iter()
+            .enumerate()
+            .filter(|(_, (holder, _))| counted(*holder));
+        let (oldest, _) = saved_of_kind.next()?;
+        (saved_of_kind.count() >= limit).then_some(oldest)
     }
 }
 
@@ -488,8 +493,6 @@ struct SlotActionResponse {
     n_read: Option<u64>,
 }
 
-/// Queue `transition` behind those already begun; the receiver is sent whoever held the
-/// slot before it, once it has been applied.
 fn queue(
     transitions: &mpsc::UnboundedSender<QueuedTransition>,
     transition: Transition,
