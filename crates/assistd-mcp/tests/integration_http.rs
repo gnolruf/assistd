@@ -326,6 +326,7 @@ fn seed_tokens_for_client(
             },
             "granted_scopes": [],
             "token_received_at": received_at,
+            "issuer": url.origin().ascii_serialization(),
         },
     }]});
     std::fs::write(path, entries.to_string()).unwrap();
