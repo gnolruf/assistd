@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -29,9 +30,10 @@ const OWNER_ONLY: u32 = 0o700;
 const SLOT_PATH: &str = "/slots/0";
 /// Task runs whose slot files are kept beside the main holder's.
 const MAX_SUSPENDED_RUNS: usize = 2;
+/// Sub-agents at rest whose slot files are kept, each of up to a few gigabytes.
+const MAX_RESTING_SUB_AGENTS: usize = 4;
 const SLOT_ACTION_TIMEOUT: Duration = Duration::from_secs(60);
 const SLOT_RESPONSE_MAX: usize = 64 * 1024;
-const TRANSITION_QUEUE_CAPACITY: usize = 8;
 
 /// A mode-0700 directory passed as `--slot-save-path`, emptied before every
 /// server spawn since a slot file is only valid for the model and settings
@@ -72,6 +74,8 @@ pub enum SlotHolder {
     TaskRun(TaskRunId),
     /// The planning turn refining a task prompt.
     TaskRefine,
+    /// A sub-agent, by the number of its [`SubAgentHolder`].
+    SubAgent(u64),
 }
 
 impl SlotHolder {
@@ -80,7 +84,39 @@ impl SlotHolder {
             Self::Main => "main.bin".to_string(),
             Self::TaskRun(run) => format!("task-run-{run}.bin"),
             Self::TaskRefine => "task-refine.bin".to_string(),
+            Self::SubAgent(number) => format!("sub-agent-{number}.bin"),
         }
+    }
+
+    fn is_task_work(self) -> bool {
+        matches!(self, Self::TaskRun(_) | Self::TaskRefine)
+    }
+}
+
+/// A sub-agent as a holder in a [`SlotStash`]. State saved for it in the middle of a run
+/// is always kept, and after [`Self::rest`] only within a bound. Dropping this ends the
+/// holder, which deletes its saved state.
+#[derive(Debug)]
+pub struct SubAgentHolder {
+    holder: SlotHolder,
+    transitions: mpsc::UnboundedSender<QueuedTransition>,
+}
+
+impl SubAgentHolder {
+    pub fn holder(&self) -> SlotHolder {
+        self.holder
+    }
+
+    /// Count the sub-agent, whose run has reported, as at rest until its next request:
+    /// of those at rest, only the saved states of the few set aside last are kept.
+    pub fn rest(&self) {
+        drop(queue(&self.transitions, Transition::Rest(self.holder)));
+    }
+}
+
+impl Drop for SubAgentHolder {
+    fn drop(&mut self) {
+        drop(queue(&self.transitions, Transition::End(self.holder)));
     }
 }
 
@@ -91,8 +127,8 @@ pub enum SlotAssignment {
     Unassigned,
     /// The main holder's slot, its state stashed for this holder while another uses it.
     Shared(SlotHolder),
-    /// The slot with this index: its lane's holder's, or a backend's that holder waits
-    /// on. Nothing is kept for the backend.
+    /// The slot with this index, for a backend on a lane other than the main holder's.
+    /// Nothing is kept for the backend.
     Pinned(u32),
 }
 
@@ -103,7 +139,8 @@ pub enum SlotAssignment {
 pub struct SlotStash {
     /// The server's slot count; one until told otherwise.
     slots: watch::Receiver<NonZeroU32>,
-    transitions: mpsc::Sender<QueuedTransition>,
+    transitions: mpsc::UnboundedSender<QueuedTransition>,
+    sub_agents_numbered: AtomicU64,
     _worker: AbortOnDropHandle<()>,
 }
 
@@ -130,10 +167,11 @@ impl SlotStash {
             health,
             state: StashState::default(),
         };
-        let (transitions, queued) = mpsc::channel(TRANSITION_QUEUE_CAPACITY);
+        let (transitions, queued) = mpsc::unbounded_channel();
         Ok(Self {
             slots: watch::channel(NonZeroU32::MIN).1,
             transitions,
+            sub_agents_numbered: AtomicU64::new(0),
             _worker: AbortOnDropHandle::new(tokio::spawn(worker.run(queued))),
         })
     }
@@ -144,6 +182,15 @@ impl SlotStash {
         self
     }
 
+    /// A new sub-agent to hold the slot in its turn.
+    pub fn sub_agent(&self) -> SubAgentHolder {
+        let number = self.sub_agents_numbered.fetch_add(1, Ordering::Relaxed) + 1;
+        SubAgentHolder {
+            holder: SlotHolder::SubAgent(number),
+            transitions: self.transitions.clone(),
+        }
+    }
+
     /// Hand the slot to `holder`: save it for whoever holds it, then
     /// restore `holder`'s saved state, if any. Call before every request `holder` makes.
     /// A switch that has begun finishes even if this future is dropped.
@@ -151,23 +198,17 @@ impl SlotStash {
         self.apply(Transition::SwitchTo(holder)).await;
     }
 
-    /// Save the slot for whoever holds it and leave it to requests made for no holder,
-    /// returning that holder, whose next [`Self::switch_to`] restores it.
-    pub async fn set_aside(&self) -> Option<SlotHolder> {
-        self.apply(Transition::SetAside).await
-    }
-
     /// Whether the slot is the server's only one, which a request naming no slot then uses.
     pub fn is_only_slot(&self) -> bool {
         self.slots.borrow().get() == 1
     }
 
-    /// Run `group` of requests made on the slot for no holder between [`Self::set_aside`]
-    /// and a restore of the holder it returned. If this future is dropped, that holder's
-    /// next [`Self::switch_to`] restores it. Hold the agent turn lock across the
+    /// Run `group` of requests made on the slot for no holder, between a save for
+    /// whoever holds it and a restore of that holder. If this future is dropped, that
+    /// holder's next [`Self::switch_to`] restores it. Hold the agent turn lock across the
     /// call so no other holder lands in between.
     pub async fn preserve_across<F: Future>(&self, group: F) -> F::Output {
-        let owner = self.set_aside().await;
+        let owner = self.apply(Transition::SetAside).await;
         let output = group.await;
         if let Some(owner) = owner {
             self.switch_to(owner).await;
@@ -184,10 +225,7 @@ impl SlotStash {
     /// Queue `transition` behind those already begun and wait for it, returning
     /// whoever held the slot before it.
     async fn apply(&self, transition: Transition) -> Option<SlotHolder> {
-        let (done, applied) = oneshot::channel();
-        let queued = QueuedTransition { transition, done };
-        self.transitions.send(queued).await.ok()?;
-        applied.await.ok().flatten()
+        queue(&self.transitions, transition).await.ok().flatten()
     }
 }
 
@@ -196,6 +234,8 @@ enum Transition {
     SwitchTo(SlotHolder),
     /// Save the slot for its occupant and leave it to requests made for no holder.
     SetAside,
+    /// Count a sub-agent as at rest until its next switch.
+    Rest(SlotHolder),
     End(SlotHolder),
 }
 
@@ -218,41 +258,50 @@ struct SlotWorker {
 }
 
 impl SlotWorker {
-    async fn run(mut self, mut queued: mpsc::Receiver<QueuedTransition>) {
+    async fn run(mut self, mut queued: mpsc::UnboundedReceiver<QueuedTransition>) {
         while let Some(QueuedTransition { transition, done }) = queued.recv().await {
             let previous_occupant = self.state.occupant;
             match transition {
                 Transition::SwitchTo(holder) => self.switch_to(holder).await,
                 Transition::SetAside => self.set_aside().await,
+                Transition::Rest(holder) => self.rest(holder).await,
                 Transition::End(holder) => self.end(holder).await,
             }
             let _ = done.send(previous_occupant);
         }
     }
 
+    /// `holder`'s saved state is taken first, so the save made for the occupant never
+    /// evicts it.
     async fn switch_to(&mut self, holder: SlotHolder) {
+        self.state.resting.retain(|resting| *resting != holder);
         if self.state.occupant == Some(holder) {
             return;
         }
+        let saved = self.state.take_saved(holder);
         self.set_aside().await;
-        if let Some(saved) = self.state.saved_for(holder) {
+        if let Some(saved) = saved {
             self.restore(holder, saved).await;
-            self.state.forget(holder);
         }
         self.state.occupant = Some(holder);
         self.remove_file(holder).await;
+    }
+
+    async fn rest(&mut self, holder: SlotHolder) {
+        self.state.resting.push(holder);
+        self.drop_evicted().await;
     }
 
     async fn end(&mut self, holder: SlotHolder) {
         if self.state.occupant == Some(holder) {
             self.state.occupant = None;
         }
-        self.state.forget(holder);
+        self.state.take_saved(holder);
+        self.state.resting.retain(|resting| *resting != holder);
         self.remove_file(holder).await;
     }
 
-    /// Save the slot for its occupant, which holds it until the save returns,
-    /// evicting the oldest suspended task run past [`MAX_SUSPENDED_RUNS`].
+    /// Save the slot for its occupant, which holds it until the save returns.
     async fn set_aside(&mut self) {
         let Some(owner) = self.state.occupant else {
             return;
@@ -260,8 +309,12 @@ impl SlotWorker {
         let saved = self.save(owner).await;
         self.state.occupant = None;
         self.state.saved.extend(saved.map(|saved| (owner, saved)));
+        self.drop_evicted().await;
+    }
+
+    async fn drop_evicted(&mut self) {
         if let Some(evicted) = self.state.evict_past_limit() {
-            debug!(target: "assistd::slots", ?evicted, "dropped the oldest suspended slot");
+            debug!(target: "assistd::slots", ?evicted, "dropped the oldest saved slot past its limit");
             self.remove_file(evicted).await;
         }
     }
@@ -375,28 +428,38 @@ impl SlotWorker {
 struct StashState {
     occupant: Option<SlotHolder>,
     saved: Vec<(SlotHolder, SavedSlot)>,
+    /// The sub-agents whose run has reported and that have made no request since.
+    resting: Vec<SlotHolder>,
 }
 
 impl StashState {
-    fn saved_for(&self, holder: SlotHolder) -> Option<SavedSlot> {
-        self.saved
-            .iter()
-            .find_map(|(saved_holder, saved)| (*saved_holder == holder).then_some(*saved))
-    }
-
-    fn forget(&mut self, holder: SlotHolder) {
-        self.saved
-            .retain(|(saved_holder, _)| *saved_holder != holder);
-    }
-
-    fn evict_past_limit(&mut self) -> Option<SlotHolder> {
-        let mut runs = self
+    fn take_saved(&mut self, holder: SlotHolder) -> Option<SavedSlot> {
+        let index = self
             .saved
             .iter()
-            .enumerate()
-            .filter(|(_, (holder, _))| *holder != SlotHolder::Main);
-        let (oldest, _) = runs.next()?;
-        (runs.count() >= MAX_SUSPENDED_RUNS).then(|| self.saved.remove(oldest).0)
+            .position(|(saved_holder, _)| *saved_holder == holder)?;
+        Some(self.saved.remove(index).1)
+    }
+
+    /// Drop the saved state set aside longest ago of the task work past
+    /// [`MAX_SUSPENDED_RUNS`], else of the sub-agents at rest past
+    /// [`MAX_RESTING_SUB_AGENTS`]. The main holder's and a waiting sub-agent's always stay.
+    fn evict_past_limit(&mut self) -> Option<SlotHolder> {
+        let oldest_past = |limit: usize, counted: &dyn Fn(SlotHolder) -> bool| {
+            let mut saved_of_kind = self
+                .saved
+                .iter()
+                .enumerate()
+                .filter(|(_, (holder, _))| counted(*holder));
+            let (oldest, _) = saved_of_kind.next()?;
+            (saved_of_kind.count() >= limit).then_some(oldest)
+        };
+        let evicted = oldest_past(MAX_SUSPENDED_RUNS, &SlotHolder::is_task_work).or_else(|| {
+            oldest_past(MAX_RESTING_SUB_AGENTS, &|holder| {
+                self.resting.contains(&holder)
+            })
+        })?;
+        Some(self.saved.remove(evicted).0)
     }
 }
 
@@ -423,4 +486,15 @@ struct SlotActionResponse {
     n_restored: Option<u64>,
     #[serde(default)]
     n_read: Option<u64>,
+}
+
+/// Queue `transition` behind those already begun; the receiver is sent whoever held the
+/// slot before it, once it has been applied.
+fn queue(
+    transitions: &mpsc::UnboundedSender<QueuedTransition>,
+    transition: Transition,
+) -> oneshot::Receiver<Option<SlotHolder>> {
+    let (done, applied) = oneshot::channel();
+    let _ = transitions.send(QueuedTransition { transition, done });
+    applied
 }

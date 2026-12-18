@@ -13,5 +13,5 @@ pub use capabilities::{VisionState, probe_capabilities_routed};
 pub use control::LlamaServerControl;
 pub use error::LlamaServerError;
 pub use presets::{ModelPresets, OCR_MODEL_ALIAS};
-pub use slots::{SlotAssignment, SlotDir, SlotHolder, SlotStash};
+pub use slots::{SlotAssignment, SlotDir, SlotHolder, SlotStash, SubAgentHolder};
 pub use spec::LlamaServerSpec;

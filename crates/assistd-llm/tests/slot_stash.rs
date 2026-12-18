@@ -15,7 +15,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 
 use assistd_ipc::TaskRunId;
-use assistd_llm::{SlotDir, SlotHolder, SlotStash};
+use assistd_llm::{SlotDir, SlotHolder, SlotStash, SubAgentHolder};
 
 const RUN: SlotHolder = SlotHolder::TaskRun(TaskRunId(1));
 
@@ -135,6 +135,15 @@ fn stash_at(addr: SocketAddr, dir: &TempDir) -> SlotStash {
     SlotStash::new(addr, None, "test-model".into(), slot_dir, None).unwrap()
 }
 
+fn saved_files(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 #[tokio::test]
 async fn a_switch_whose_caller_is_gone_finishes_before_its_holder_ends() {
     let dir = tempfile::tempdir().unwrap();
@@ -163,4 +172,35 @@ async fn ending_a_holder_removes_a_slot_file_the_stash_has_no_record_of() {
     stash.end(RUN).await;
 
     assert!(!unrecorded.exists());
+}
+
+#[tokio::test]
+async fn only_sub_agents_at_rest_are_evicted_oldest_first_and_a_dropped_one_leaves_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeSlots::saving_into(&dir);
+    let stash = stash_at(fake.spawn().await, &dir);
+    let waiting = stash.sub_agent();
+    stash.switch_to(waiting.holder()).await;
+    let one_past_the_bound: Vec<SubAgentHolder> = (0..5).map(|_| stash.sub_agent()).collect();
+    for sub_agent in &one_past_the_bound {
+        stash.switch_to(sub_agent.holder()).await;
+        sub_agent.rest();
+    }
+
+    stash.switch_to(SlotHolder::Main).await;
+
+    assert_eq!(
+        saved_files(&dir),
+        [
+            "sub-agent-1.bin",
+            "sub-agent-3.bin",
+            "sub-agent-4.bin",
+            "sub-agent-5.bin",
+            "sub-agent-6.bin"
+        ]
+    );
+    drop(one_past_the_bound);
+    drop(waiting);
+    stash.switch_to(SlotHolder::Main).await;
+    assert_eq!(saved_files(&dir), [] as [&str; 0]);
 }

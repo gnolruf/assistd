@@ -59,7 +59,8 @@ const RESULT_PERCENT: u64 = 25;
 pub struct RelayDeps {
     /// Where each sub-agent is started, on a history of its own.
     pub host: AgentHost,
-    /// Keeps the calling backend's slot state across each relay.
+    /// Keeps the main lane's slot state for the caller and for each sub-agent that
+    /// decodes there while another agent uses the slot.
     pub slot_stash: Arc<SlotStash>,
     /// The directory each relay's quarantine is created in.
     pub dir: PathBuf,

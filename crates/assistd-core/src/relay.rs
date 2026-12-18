@@ -408,8 +408,8 @@ pub(crate) mod tests {
     use assistd_config::{AgentCatalog, Config, ToolsOutputConfig};
     use assistd_ipc::{Access, Event, EventBody, Handoff, RAISE_TOOL, RelayStepEnd};
     use assistd_llm::{
-        Gate, LlmBackend, LlmError, ScriptedBackend, SlotAssignment, SlotDir, SlotStash, Step,
-        ToolCall,
+        Gate, LlmBackend, LlmError, ScriptedBackend, SlotAssignment, SlotDir, SlotHolder,
+        SlotStash, Step, ToolCall,
     };
     use assistd_memory::{SessionId, SqliteHandle, SqliteTranscriptStore};
     use assistd_tools::test_support::{DenyAllGate, bash_policy, inert_sandbox};
@@ -833,14 +833,16 @@ pub(crate) mod tests {
             let output = output.unwrap();
             assert_eq!(output.exit_code, 0, "{}", output.output);
             assert_eq!(at_once, spare_lane, "{}", output.output);
-            let on_lane = |lane: u32| {
-                let decoded_there = |sub_agent: &&Arc<ScriptedBackend>| {
-                    sub_agent.seen().slots == [SlotAssignment::Pinned(lane)]
-                };
-                sub_agents.iter().filter(decoded_there).count()
+            let seated_where = |seat: fn(&SlotAssignment) -> bool| {
+                let seated_there = |sub_agent: &&Arc<ScriptedBackend>| matches!(sub_agent.seen().slots.as_slice(), [slot] if seat(slot));
+                sub_agents.iter().filter(seated_there).count()
             };
+            let sharing_the_main_slot = seated_where(|slot| {
+                matches!(slot, SlotAssignment::Shared(SlotHolder::SubAgent(_)))
+            });
+            let on_the_spare_lane = seated_where(|slot| *slot == SlotAssignment::Pinned(1));
             let expected = if spare_lane { (1, 1) } else { (2, 0) };
-            assert_eq!((on_lane(0), on_lane(1)), expected);
+            assert_eq!((sharing_the_main_slot, on_the_spare_lane), expected);
         }
     }
 

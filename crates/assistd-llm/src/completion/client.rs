@@ -93,16 +93,16 @@ impl LlamaClient {
             timeouts: timeouts.clone(),
             history: Mutex::new(history),
             health,
-            slot: Arc::new(parking_lot::Mutex::new(SlotBinding::Unassigned)),
+            slot: Arc::default(),
         })
     }
 
     /// Keep this, the main backend, on the shared slot in `stash`,
     /// switching the slot to it before each request.
     pub fn with_slot_stash(mut self, stash: Arc<SlotStash>) -> Self {
-        self.slot = Arc::new(parking_lot::Mutex::new(SlotBinding::Shared {
-            stash,
-            holder: SlotHolder::Main,
+        self.slot = Arc::new(parking_lot::Mutex::new(SlotBinding {
+            stash: Some(stash),
+            assignment: SlotAssignment::Shared(SlotHolder::Main),
         }));
         self
     }
@@ -114,10 +114,7 @@ impl LlamaClient {
     }
 
     fn shared_slot(&self) -> Option<(Arc<SlotStash>, SlotHolder)> {
-        match &*self.slot.lock() {
-            SlotBinding::Shared { stash, holder } => Some((Arc::clone(stash), *holder)),
-            SlotBinding::Unassigned | SlotBinding::Pinned(_) => None,
-        }
+        self.slot.lock().shared()
     }
 
     fn base_request<'a>(&'a self, messages: Vec<wire::ChatMessage<'a>>) -> wire::ChatRequest<'a> {
@@ -832,39 +829,45 @@ impl LlmBackend for LlamaClient {
     }
 }
 
-/// The slot a client's requests use.
+/// The slot a client's requests use, and the stash of the shared slot on its server; a
+/// shared slot without a stash counts as unassigned.
 #[derive(Debug)]
-enum SlotBinding {
-    Unassigned,
-    /// The shared slot, its state kept in `stash` under `holder` while others use it.
-    Shared {
-        stash: Arc<SlotStash>,
-        holder: SlotHolder,
-    },
-    Pinned(u32),
+struct SlotBinding {
+    stash: Option<Arc<SlotStash>>,
+    assignment: SlotAssignment,
 }
 
 impl SlotBinding {
-    /// The binding `assignment` names for a client on this one's server; a shared
-    /// slot without a stash is left unassigned.
+    /// The binding `assignment` names for a client on this one's server.
     fn assign(&self, assignment: SlotAssignment) -> Self {
-        match (assignment, self) {
-            (SlotAssignment::Shared(holder), SlotBinding::Shared { stash, .. }) => {
-                SlotBinding::Shared {
-                    stash: Arc::clone(stash),
-                    holder,
-                }
-            }
-            (SlotAssignment::Pinned(index), _) => SlotBinding::Pinned(index),
-            _ => SlotBinding::Unassigned,
+        Self {
+            stash: self.stash.clone(),
+            assignment,
+        }
+    }
+
+    /// The stash and the holder the shared slot is kept under, for a client on it.
+    fn shared(&self) -> Option<(Arc<SlotStash>, SlotHolder)> {
+        match (&self.stash, self.assignment) {
+            (Some(stash), SlotAssignment::Shared(holder)) => Some((Arc::clone(stash), holder)),
+            _ => None,
         }
     }
 
     fn index(&self) -> Option<u32> {
-        match self {
-            SlotBinding::Unassigned => None,
-            SlotBinding::Shared { .. } => Some(SHARED_SLOT),
-            SlotBinding::Pinned(index) => Some(*index),
+        match self.assignment {
+            SlotAssignment::Unassigned => None,
+            SlotAssignment::Shared(_) => self.stash.as_ref().map(|_| SHARED_SLOT),
+            SlotAssignment::Pinned(index) => Some(index),
+        }
+    }
+}
+
+impl Default for SlotBinding {
+    fn default() -> Self {
+        Self {
+            stash: None,
+            assignment: SlotAssignment::Unassigned,
         }
     }
 }

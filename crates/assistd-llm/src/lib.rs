@@ -28,7 +28,8 @@ pub use completion::{LlamaClient, LlamaClientError};
 pub use echo::EchoBackend;
 pub use llama_server::{
     LlamaServerControl, LlamaServerError, LlamaServerSpec, ModelPresets, OCR_MODEL_ALIAS,
-    SlotAssignment, SlotDir, SlotHolder, SlotStash, VisionState, probe_capabilities_routed,
+    SlotAssignment, SlotDir, SlotHolder, SlotStash, SubAgentHolder, VisionState,
+    probe_capabilities_routed,
 };
 pub use page_transcriber::{
     PageTranscriber, TranscribeError, Transcription, UnusableTranscription,
