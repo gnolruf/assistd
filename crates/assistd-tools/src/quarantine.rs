@@ -10,19 +10,19 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustix::fs::{FileType, Mode, OFlags};
+use parking_lot::Mutex;
 use tracing::warn;
 
 use assistd_search::SearxngClient;
-use assistd_utils::path::is_plain_file_name;
+use assistd_utils::path::{free_name, is_plain_file_name};
 
 use crate::command::CommandRegistry;
 use crate::commands::{
     BashCommand, BashPolicyCfg, WebCommand, WriteCommand, WritePolicyCfg, register_readers,
 };
 use crate::policy::{
-    ApprovalGate, ConfinedRoot, ConfirmationGate, EgressPolicy, InputBind, SandboxInfo,
-    on_blocking_pool,
+    ApprovalGate, ConfinedRoot, ConfirmationGate, EgressPolicy, FileScope, OpenedInput,
+    SandboxInfo, on_blocking_pool,
 };
 
 const INPUT_DIR: &str = "input";
@@ -52,8 +52,8 @@ pub enum QuarantineError {
     },
 }
 
-/// A file or directory of the host a quarantine shows read-only as `name` in its input
-/// directory.
+/// A file or directory a quarantine shows read-only as `name` in its input directory.
+/// `source` is its path as the agent that hands it over sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountedInput {
     pub source: PathBuf,
@@ -77,56 +77,97 @@ pub struct Quarantine {
     dir: RelayDir,
     root: Arc<ConfinedRoot>,
     sandbox: Arc<SandboxInfo>,
+    inputs: Mutex<Vec<MountedInput>>,
 }
 
 impl Quarantine {
     /// A new quarantine under `parent` wrapped as `sandbox` wraps, showing each of `inputs`
-    /// read-only in [`Quarantine::input_dir`] under its name, and with `egress` a `web`
-    /// command.
+    /// read-only in [`Quarantine::input_dir`] under its name, opened as the agent whose
+    /// paths resolve in `from` names it, and with `egress` a `web` command.
     pub async fn create(
         parent: &Path,
         sandbox: &SandboxInfo,
         inputs: Vec<MountedInput>,
+        from: &FileScope,
         egress: Option<Egress>,
     ) -> Result<Self, QuarantineError> {
         let parent = parent.to_path_buf();
-        let (dir, root, binds) = on_blocking_pool(move || {
-            let (dir, mut root) = RelayDir::create(&parent)?;
-            let binds = mount_inputs(&mut root, &dir.path.join(INPUT_DIR), &inputs)?;
-            Ok((dir, root, binds))
+        let from = from.clone();
+        let (dir, root, inputs) = on_blocking_pool(move || {
+            let opened = Self::open_inputs(&inputs, &from)?;
+            let (dir, root) = RelayDir::create(&parent)?;
+            for (input, opened) in inputs.iter().zip(opened) {
+                mount_input(&root, opened, dir.path.join(INPUT_DIR).join(&input.name))
+                    .map_err(|error| cannot_hand_over(&input.source, error))?;
+            }
+            Ok((dir, root, inputs))
         })
         .await?;
+        let root = Arc::new(root);
         let egress = egress.map(RelayEgress::from);
         let sandbox = sandbox.quarantined(
             dir.path.join(HOME_DIR),
             vec![dir.path.join(INPUT_DIR), dir.path.join(OUTPUT_DIR)],
-            binds,
+            Arc::clone(&root),
         );
         Ok(Self {
             egress,
             dir,
-            root: Arc::new(root),
+            root,
             sandbox: Arc::new(sandbox),
+            inputs: Mutex::new(inputs),
         })
     }
 
-    /// Refuse `inputs` [`Quarantine::create`] could not mount: one whose name is not a
-    /// plain file name, two sharing a name, or one missing or neither a regular file nor a
-    /// directory. Touches the filesystem, so call it on the blocking pool.
-    pub fn check_inputs(inputs: &[MountedInput]) -> Result<(), QuarantineError> {
+    /// Open each of `inputs` as the agent whose paths resolve in `from` names it. Refuses a
+    /// name that is not a plain file name or is shared, and an input that agent cannot
+    /// hand on. Touches the filesystem, so call it on the blocking pool.
+    pub fn open_inputs(
+        inputs: &[MountedInput],
+        from: &FileScope,
+    ) -> Result<Vec<OpenedInput>, QuarantineError> {
         check_input_names(inputs)?;
-        inputs.iter().try_for_each(|input| {
-            let unusable = |source| QuarantineError::Input {
-                path: input.source.clone(),
-                source,
-            };
-            let meta = std::fs::metadata(&input.source).map_err(unusable)?;
-            if meta.is_file() || meta.is_dir() {
-                Ok(())
-            } else {
-                Err(unusable(not_a_file_or_dir()))
-            }
-        })
+        inputs
+            .iter()
+            .map(|input| {
+                from.open_input(&input.source)
+                    .map_err(|error| cannot_hand_over(&input.source, error))
+            })
+            .collect()
+    }
+
+    /// Show the host's `source` read-only among the inputs too, under its file name or
+    /// the first free name after it, to the commands started from now on, and return
+    /// where it is seen. Touches the filesystem, so call it on the blocking pool.
+    pub fn show_also(&self, source: &Path) -> Result<PathBuf, QuarantineError> {
+        self.mount_also(source)
+            .map_err(|error| cannot_hand_over(source, error))
+    }
+
+    fn mount_also(&self, source: &Path) -> io::Result<PathBuf> {
+        let file_name = source.file_name().ok_or(ErrorKind::InvalidInput)?;
+        let opened = FileScope::Host.open_input(source)?;
+        let mut inputs = self.inputs.lock();
+        let name = free_name(file_name.to_os_string(), |name| {
+            inputs.iter().any(|input| input.name == name)
+        });
+        let at = self.input_dir().join(&name);
+        mount_input(&self.root, opened, at.clone())?;
+        inputs.push(MountedInput {
+            source: source.to_path_buf(),
+            name,
+        });
+        Ok(at)
+    }
+
+    /// What the input directory shows, in the order shown.
+    pub fn inputs(&self) -> Vec<MountedInput> {
+        self.inputs.lock().clone()
+    }
+
+    /// Where the paths of an agent inside resolve: beneath this directory and its inputs.
+    pub fn scope(&self) -> FileScope {
+        FileScope::Confined(Arc::clone(&self.root))
     }
 
     /// Where the inputs are, read-only.
@@ -260,27 +301,6 @@ fn make_dirs_writable(dir: &Path) {
     }
 }
 
-/// Mount every input under its name in `input_dir`, both for `root`'s readers and,
-/// through the returned binds, for the sandbox.
-fn mount_inputs(
-    root: &mut ConfinedRoot,
-    input_dir: &Path,
-    inputs: &[MountedInput],
-) -> Result<Vec<InputBind>, QuarantineError> {
-    check_input_names(inputs)?;
-    inputs
-        .iter()
-        .map(|input| {
-            mount_input(root, &input.source, input_dir.join(&input.name)).map_err(|source| {
-                QuarantineError::Input {
-                    path: input.source.clone(),
-                    source,
-                }
-            })
-        })
-        .collect()
-}
-
 /// Refuse a name that is not one normal path component, and two inputs sharing a name.
 fn check_input_names(inputs: &[MountedInput]) -> Result<(), QuarantineError> {
     let mut seen = HashSet::new();
@@ -298,25 +318,21 @@ fn check_input_names(inputs: &[MountedInput]) -> Result<(), QuarantineError> {
     })
 }
 
-/// Open the regular file or directory at `source`, through a symlink if it is
-/// one, make an empty mount point of its kind at `at`, and mount it there for
-/// both the in-process readers and the sandbox, from the one descriptor.
-fn mount_input(root: &mut ConfinedRoot, source: &Path, at: PathBuf) -> io::Result<InputBind> {
-    let fd = rustix::fs::open(source, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
-    match FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode) {
-        FileType::Directory => std::fs::create_dir(&at)?,
-        FileType::RegularFile => {
-            File::create_new(&at)?;
-        }
-        _ => return Err(not_a_file_or_dir()),
+/// Make an empty mount point of `input`'s kind at `at`, and mount it there for both
+/// the in-process readers and the sandbox, from the one descriptor.
+fn mount_input(root: &ConfinedRoot, input: OpenedInput, at: PathBuf) -> io::Result<()> {
+    if input.is_dir {
+        std::fs::create_dir(&at)?;
+    } else {
+        File::create_new(&at)?;
     }
-    root.mount(at.clone(), fd.try_clone()?)?;
-    Ok(InputBind {
-        fd: Arc::new(fd),
-        at,
-    })
+    root.mount(at, input);
+    Ok(())
 }
 
-fn not_a_file_or_dir() -> io::Error {
-    io::Error::new(ErrorKind::InvalidInput, "not a regular file or directory")
+fn cannot_hand_over(source: &Path, error: io::Error) -> QuarantineError {
+    QuarantineError::Input {
+        path: source.to_path_buf(),
+        source: error,
+    }
 }

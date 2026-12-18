@@ -9,11 +9,13 @@ use tokio::task::JoinHandle;
 use assistd_ipc::PermissionMode;
 
 use super::*;
-use crate::TurnContext;
 use crate::command::run_rendered;
 use crate::commands::test_support::{RecordingGate, router_in};
-use crate::policy::{Approval, ApprovalGate, Approvals, IpcConfirmationGate};
-use crate::test_support::{AlwaysAllowGate, DenyAllGate};
+use crate::policy::{
+    Approval, ApprovalGate, Approvals, FileScope, IpcConfirmationGate, SharedDirs,
+};
+use crate::test_support::{AlwaysAllowGate, DenyAllGate, inert_sandbox};
+use crate::{Quarantine, TurnContext};
 
 /// First byte of a TLS handshake record, which opens every HTTPS connection.
 const TLS_HANDSHAKE: u8 = 0x16;
@@ -100,7 +102,7 @@ async fn fetch_in(cmd: &WebCommand, url: &str, turn: TurnContext) -> CommandOutp
         CommandInput {
             args: vec![Word::bare("fetch"), Word::bare(url)],
             stdin: None,
-            scope: crate::FileScope::Host,
+            scope: FileScope::Host,
             turn,
         },
     )
@@ -149,7 +151,7 @@ async fn fetch_from_a_new_host_asks_even_in_auto_mode() {
         CommandInput {
             args: vec![Word::bare("fetch"), Word::bare("https://127.0.0.1:9/")],
             stdin: None,
-            scope: crate::FileScope::Host,
+            scope: FileScope::Host,
             turn: TurnContext::answered_by(router),
         },
     )
@@ -185,7 +187,14 @@ async fn approved_host_asks_about_each_url_once_the_turn_has_read_this_machine()
     assert!(request.always_allow.is_empty());
     assert_eq!(request.unattended, Unattended::Never);
 
-    let quarantined = fetch_in(&cmd, url, turn.quarantined(None)).await;
+    let relays = tempfile::tempdir().unwrap();
+    let sandbox = inert_sandbox(SharedDirs::default());
+    let quarantine =
+        Quarantine::create(relays.path(), &sandbox, Vec::new(), &FileScope::Host, None)
+            .await
+            .unwrap();
+    let sub_agents = turn.quarantined(Arc::new(quarantine), None);
+    let quarantined = fetch_in(&cmd, url, sub_agents).await;
     assert_ne!(
         quarantined.exit_code,
         POLICY_DENIED_EXIT,
@@ -452,7 +461,7 @@ async fn fetch_page(content_type: &str, page: &[u8], flag_sets: &[&[&str]]) -> V
             CommandInput {
                 args,
                 stdin: None,
-                scope: crate::FileScope::Host,
+                scope: FileScope::Host,
                 turn: TurnContext::default(),
             },
         )

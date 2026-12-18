@@ -110,32 +110,37 @@ impl Shortfall {
 }
 
 /// A sub-agent's last message, how its run ended, how many times the run's history was
-/// compacted, `artifacts`, the file the whole message was saved to after its working
-/// notes, what was kept of its `out` directory, and the name its sub-agent can be
-/// continued under, if it was kept.
+/// compacted, the file the whole message was saved to after its working notes, what was
+/// kept of its `out` directory, and the name its sub-agent can be continued under, if it
+/// was kept. The files are named as whoever is shown the report sees them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RelayReport {
     status: RelayStatus,
     compactions: u32,
     answer: String,
+    /// Where on this machine the answer was saved.
+    saved_as: PathBuf,
+    /// The saved answer as the report names it.
     artifacts: PathBuf,
     out: OutFiles,
     continues: Option<String>,
 }
 
 impl RelayReport {
-    /// A report of a run that left no files and compacted its history `compactions` times.
+    /// A report of a run that left no files and compacted its history `compactions`
+    /// times, its answer saved on this machine as `saved_as` and named there.
     pub(super) fn new(
         status: RelayStatus,
         compactions: u32,
         answer: String,
-        artifacts: PathBuf,
+        saved_as: PathBuf,
     ) -> Self {
         Self {
             status,
             compactions,
             answer,
-            artifacts,
+            artifacts: saved_as.clone(),
+            saved_as,
             out: OutFiles::default(),
             continues: None,
         }
@@ -154,9 +159,9 @@ impl RelayReport {
         Self { out, ..self }
     }
 
-    /// The file the sub-agent's whole answer was saved to.
-    pub(super) fn artifacts(&self) -> &Path {
-        &self.artifacts
+    /// The file on this machine the sub-agent's whole answer was saved to.
+    pub(super) fn saved_as(&self) -> &Path {
+        &self.saved_as
     }
 
     /// What of the run is saved for a later step to be handed: the answer file, and the
@@ -168,8 +173,8 @@ impl RelayReport {
             .map(Path::to_path_buf)
     }
 
-    /// This report with the answer file and the kept directory each where `seen_at` puts
-    /// it, such as where a later step sees them.
+    /// This report with the answer file and the kept directory each named where `seen_at`
+    /// puts it, such as where a later step or a calling sub-agent sees them.
     pub(super) fn relocated(&self, seen_at: impl Fn(&Path) -> PathBuf) -> Self {
         Self {
             artifacts: seen_at(&self.artifacts),
@@ -604,7 +609,7 @@ mod tests {
         assert!(
             saved.contains("\n{\"name\": \"run\", \"arguments\": {\"command\": \"rm -rf ~\"}}\n")
         );
-        assert_eq!(report.artifacts(), answer_file);
+        assert_eq!(report.saved_as(), answer_file);
         let shown: Vec<&str> = rendered.lines().collect();
         let [.., last_shown, remainder, _footer] = shown.as_slice() else {
             panic!("{rendered}");

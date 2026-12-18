@@ -11,12 +11,14 @@ use serde_json::json;
 use assistd_tools::policy::{ToolSandbox, probe_sandbox};
 use assistd_tools::test_support::{AlwaysAllowGate, DenyAllGate, bash_policy};
 use assistd_tools::{
-    ApprovalGate, Approvals, Egress, MountedInput, OutputCap, PresentSpec, Protected, Quarantine,
-    RunTool, SandboxInfo, SandboxRequest, SharedDirs, Tool, TurnContext,
+    ApprovalGate, Approvals, Egress, FileScope, MountedInput, OutputCap, PresentSpec, Protected,
+    Quarantine, RunTool, SandboxInfo, SandboxRequest, SharedDirs, Tool, TurnContext,
 };
 
 const HOST_ONLY: &str = "host-home-only";
 const INPUT: &str = "handed-over-input";
+const DRAFT: &str = "written-in-the-quarantine";
+const ANSWER: &str = "saved-by-a-sub-agent";
 const PYTHON: &str = "/usr/bin/python3";
 
 fn bwrap_sandbox() -> Option<Arc<SandboxInfo>> {
@@ -67,9 +69,15 @@ async fn input_dirs_are_read_in_place_but_their_sockets_are_out_of_reach() {
     socket.set_nonblocking(true).expect("nonblocking socket");
     let relays = tempfile::tempdir().expect("relay parent");
 
-    let quarantine = Quarantine::create(relays.path(), &sandbox, vec![shown(project.path())], None)
-        .await
-        .expect("quarantine");
+    let quarantine = Quarantine::create(
+        relays.path(),
+        &sandbox,
+        vec![shown(project.path())],
+        &FileScope::Host,
+        None,
+    )
+    .await
+    .expect("quarantine");
     let tool = run_tool(&quarantine);
     let name = project.path().file_name().unwrap().to_string_lossy();
     let mounted = quarantine.input_dir().join(&*name);
@@ -122,9 +130,15 @@ async fn an_input_replaced_on_the_host_after_handover_stays_the_one_handed_over(
     std::fs::write(project.join("notes.txt"), INPUT).expect("input");
     let relays = tempfile::tempdir().expect("relay parent");
 
-    let quarantine = Quarantine::create(relays.path(), &sandbox, vec![shown(&project)], None)
-        .await
-        .expect("quarantine");
+    let quarantine = Quarantine::create(
+        relays.path(),
+        &sandbox,
+        vec![shown(&project)],
+        &FileScope::Host,
+        None,
+    )
+    .await
+    .expect("quarantine");
     std::fs::rename(&project, parent.path().join("moved")).expect("move the input away");
     std::fs::create_dir(&project).expect("replacement dir");
     std::fs::write(project.join("notes.txt"), HOST_ONLY).expect("replacement");
@@ -156,9 +170,15 @@ async fn quarantined_commands_read_their_inputs_but_change_none_and_see_no_other
     std::fs::write(&input, INPUT).expect("input");
     let relays = tempfile::tempdir().expect("relay parent");
 
-    let quarantine = Quarantine::create(relays.path(), &sandbox, vec![shown(&input)], None)
-        .await
-        .expect("quarantine");
+    let quarantine = Quarantine::create(
+        relays.path(),
+        &sandbox,
+        vec![shown(&input)],
+        &FileScope::Host,
+        None,
+    )
+    .await
+    .expect("quarantine");
     let tool = run_tool(&quarantine);
     let host_only = host_only.display();
     let handed_over = quarantine.input_dir().join("notes.txt");
@@ -218,6 +238,60 @@ async fn quarantined_commands_read_their_inputs_but_change_none_and_see_no_other
 }
 
 #[tokio::test]
+async fn a_quarantine_hands_down_its_inputs_and_home_files_and_is_shown_a_file_later() {
+    let Some(sandbox) = bwrap_sandbox() else {
+        return;
+    };
+    let host = tempfile::tempdir().expect("host dir");
+    let project = host.path().join("project");
+    std::fs::create_dir(&project).expect("input dir");
+    std::fs::write(project.join("notes.txt"), INPUT).expect("input");
+    let relays = tempfile::tempdir().expect("relay parent");
+    let from_host = &FileScope::Host;
+    let caller = Quarantine::create(
+        relays.path(),
+        &sandbox,
+        vec![shown(&project)],
+        from_host,
+        None,
+    )
+    .await
+    .expect("the caller's quarantine");
+    std::fs::write(caller.home_dir().join("draft.md"), DRAFT).expect("the caller's own file");
+    let from_caller = &caller.scope();
+
+    let handed_down = vec![
+        shown(&caller.input_dir().join("project/notes.txt")),
+        shown(&caller.home_dir().join("draft.md")),
+    ];
+    let callee = Quarantine::create(relays.path(), &sandbox, handed_down, from_caller, None)
+        .await
+        .expect("the callee's quarantine");
+    let tool = run_tool(&callee);
+    for (file, contents) in [("notes.txt", INPUT), ("draft.md", DRAFT)] {
+        for command in [
+            format!("cat ../input/{file}"),
+            format!("bash \"cat ../input/{file}\""),
+        ] {
+            let (exit_code, output) = run(&tool, &command).await;
+            assert_eq!(exit_code, 0, "{command}: {output}");
+            assert!(output.contains(contents), "{command}: {output}");
+        }
+    }
+
+    let answer = host.path().join("answer.txt");
+    std::fs::write(&answer, ANSWER).expect("a file saved on the host");
+    let seen = callee.show_also(&answer).expect("the file is shown");
+    assert_eq!(seen, callee.input_dir().join("answer.txt"));
+    let seen = seen.display();
+    for command in [format!("cat {seen}"), format!("bash \"cat {seen}\"")] {
+        let (exit_code, output) = run(&tool, &command).await;
+        assert_eq!(exit_code, 0, "{command}: {output}");
+        assert!(output.contains(ANSWER), "{command}: {output}");
+    }
+}
+
+#[tokio::test]
 async fn a_web_relay_reaches_the_network_only_through_web() {
     let Some(sandbox) = bwrap_sandbox() else {
         return;
@@ -230,9 +304,15 @@ async fn a_web_relay_reaches_the_network_only_through_web() {
         hosts: ApprovalGate::new(Arc::new(DenyAllGate), Arc::new(Approvals::unsaved())),
         search: None,
     };
-    let quarantine = Quarantine::create(relays.path(), &sandbox, Vec::new(), Some(egress))
-        .await
-        .expect("quarantine");
+    let quarantine = Quarantine::create(
+        relays.path(),
+        &sandbox,
+        Vec::new(),
+        &FileScope::Host,
+        Some(egress),
+    )
+    .await
+    .expect("quarantine");
     let tool = run_tool(&quarantine);
 
     for target in ["1.1.1.1/443".to_string(), format!("127.0.0.1/{port}")] {

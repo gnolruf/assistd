@@ -4,6 +4,8 @@
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
 
+use assistd_tools::{MountedInput, OpenedInput};
+
 /// Bytes of text per token in the estimate, as the history counts them.
 const BYTES_PER_TOKEN: u64 = 4;
 
@@ -12,6 +14,43 @@ const LARGEST_PARTS: usize = 8;
 
 /// Files and directories one measurement visits before it gives up counting.
 const MAX_ENTRIES: usize = 200_000;
+
+/// An input to measure: the name its parts are listed under, and a path that opens it.
+#[derive(Debug)]
+pub(super) struct Measured {
+    name: String,
+    path: PathBuf,
+}
+
+impl Measured {
+    /// `input` as `opened` holds it, measured there and named after the path it was
+    /// handed over as.
+    pub(super) fn held(input: &MountedInput, opened: &OpenedInput) -> Self {
+        let name = input.source.file_name().map_or_else(
+            || input.source.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        Self {
+            name,
+            path: opened.held_path(),
+        }
+    }
+
+    /// The entries of the input named under it when it is a directory, else the input
+    /// itself.
+    fn parts(&self) -> Vec<(String, PathBuf)> {
+        let Ok(entries) = fs::read_dir(&self.path) else {
+            return vec![(self.name.clone(), self.path.clone())];
+        };
+        entries
+            .flatten()
+            .map(|entry| {
+                let part = format!("{}/{}", self.name, entry.file_name().to_string_lossy());
+                (part, entry.path())
+            })
+            .collect()
+    }
+}
 
 /// An estimate of the tokens in an input; `capped` when counting stopped
 /// at the limit, so the input holds at least that many.
@@ -30,8 +69,9 @@ struct Tally {
 
 /// Refuse `inputs` when they hold more than `limit` tokens of files, with a
 /// message naming their largest parts so the caller can split them.
-pub(super) fn check_inputs(inputs: &[&Path], limit: u64, target: u64) -> Result<(), String> {
-    let total = estimate(inputs, limit);
+pub(super) fn check_inputs(inputs: &[Measured], limit: u64, target: u64) -> Result<(), String> {
+    let paths: Vec<&Path> = inputs.iter().map(|input| input.path.as_path()).collect();
+    let total = estimate(&paths, limit);
     if !total.capped && total.tokens <= limit {
         return Ok(());
     }
@@ -126,34 +166,15 @@ fn estimate(inputs: &[&Path], limit: u64) -> Estimate {
 
 /// Each input, or each entry of an input directory, with its estimate,
 /// largest first.
-fn largest_parts(inputs: &[&Path], limit: u64) -> Vec<(String, Estimate)> {
+fn largest_parts(inputs: &[Measured], limit: u64) -> Vec<(String, Estimate)> {
     let mut parts: Vec<(String, Estimate)> = inputs
         .iter()
-        .flat_map(|input| parts_of(input))
+        .flat_map(Measured::parts)
         .map(|(name, path)| (name, estimate(&[&path], limit)))
         .collect();
     parts.sort_by_key(|(_, size)| std::cmp::Reverse(size.tokens));
     parts.truncate(LARGEST_PARTS);
     parts
-}
-
-/// The entries of `input` named under it when it is a directory, else
-/// `input` itself.
-fn parts_of(input: &Path) -> Vec<(String, PathBuf)> {
-    let name = input.file_name().map_or_else(
-        || input.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
-    let Ok(entries) = fs::read_dir(input) else {
-        return vec![(name, input.to_path_buf())];
-    };
-    entries
-        .flatten()
-        .map(|entry| {
-            let part = format!("{name}/{}", entry.file_name().to_string_lossy());
-            (part, entry.path())
-        })
-        .collect()
 }
 
 /// `tokens` rounded to the nearest thousand, as `12k tokens`.

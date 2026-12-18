@@ -8,7 +8,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use assistd_config::AgentSpec;
-use assistd_tools::{HostReads, MountedInput, Quarantine};
+use assistd_tools::{HostReads, Quarantine};
 
 use super::Agent;
 
@@ -23,9 +23,7 @@ pub(crate) struct SubAgent {
     pub(crate) agent: Agent,
     /// The definition it was started from.
     pub(crate) spec: Arc<AgentSpec>,
-    pub(crate) quarantine: Quarantine,
-    /// The inputs shown in the quarantine.
-    pub(crate) inputs: Vec<MountedInput>,
+    pub(crate) quarantine: Arc<Quarantine>,
     /// Where its reads of this machine are recorded; `None` when it can make none.
     pub(crate) host_reads: Option<HostReads>,
 }

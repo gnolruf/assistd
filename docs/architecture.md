@@ -620,8 +620,9 @@ lives and dies with its answer file: `/undo`, task-run pruning and the
 start-up sweep delete both.
 
 Relays save under one of two directories. A relay holds nothing of this
-machine when the history that called it had read none of it and neither had
-the sub-agent, nor a step whose report reached it; it saves under
+machine when the history that called it had read none of it, nor any history
+further up a chain of callers, and neither had the sub-agent, nor a step whose
+report reached it; it saves under
 `~/.local/share/assistd/relays-host-free/`, and every other relay under
 `relays/`. Both are read-only to the model's own commands: `write` refuses
 them and the sandbox mounts them read-only, so only the runner puts files
@@ -659,6 +660,28 @@ the sandbox, such as gpg-agent's or the daemon's inside a bound input.
 around the rule, and the filter kills any system call from a foreign ABI
 (i386, x32), whose arguments it cannot read. Abstract sockets need no rule;
 they belong to the unshared network namespace.
+
+The `Orchestrator` also serves a call made from inside a quarantine, which no
+agent can make until a sub-agent may hold `relay`. `TurnContext::quarantined`
+gives a sub-agent's tool calls its `Quarantine`, and the call reads its paths
+there. `inputs` and file `attachments` are the caller's own paths, with `~`
+its `home/`, and `FileScope::open_input` opens each beneath the descriptor a
+mounted input was opened with at handover, or beneath `home/` under the relay
+directory; a host path, `input/` itself, `output/` and a symlink that leaves
+the relay directory are refused. The check that sizes a step's inputs walks those opened
+descriptors, and the new quarantine mounts the same files, so nothing is
+copied and the host's empty mount points are never read. When a sub-agent
+reports, `Quarantine::show_also` mounts its saved answer and its kept
+directory in the caller's `input/`, under their file names, for `cat`, `ls`
+and every command started from then on: a `ConfinedRoot` keeps the one list
+of mounts that the in-process readers resolve in and that each bwrap command
+binds when it starts. The report, the list a failed plan gives and what a
+later step is handed name those files where the caller sees them, while
+`agent_runs.answer_file` keeps the path on this machine. A sub-agent's
+`MountedInput::source` is its caller's path, so the accesses of a call are
+its caller's paths too, and each level maps them once more until the main
+agent's result lists host paths; a read of a file a caller made in its
+`home/` drops out on the way.
 
 The in-process file commands (`cat`, `ls`) and glob and `~` expansion go
 through the registry's `FileScope`. In a quarantine that scope cleans `..` lexically, then opens every
@@ -841,9 +864,9 @@ this machine:
 
 | Edge       | From, to                                        | Transform                                                                     | Budget                                                                | Taint                                                                                                                                        |
 |------------|-------------------------------------------------|-------------------------------------------------------------------------------|-----------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
-| Brief      | caller to a new sub-agent                       | `task` as its first message; `inputs` mounted read-only; `attachments`        | `inputs` refused past twice the history budget unless `search_only`   | A web step asks once when the caller has read this machine. Images start the sub-agent as having read it.                                    |
+| Brief      | caller to a new sub-agent                       | `task` as its first message; `inputs` mounted read-only; `attachments`        | `inputs` refused past twice the history budget unless `search_only`   | A web step asks once when the caller has read this machine. Images start the sub-agent as having read it, and so does an input from the `home/` of a caller that has. |
 | Handoff    | a step to a later step that names it in `after` | the rendered `RelayReport` under the task; its answer file and `out/` mounted | 25% of the budget, shared by need among the reports one step is handed | `Handoff::read_host` of any step it names starts the step as having read this machine.                                                       |
-| Result     | a sink to the caller                            | the rendered `RelayReport` as the tool result                                 | 25%, shared by need among the sinks                                   | The call is a host read when any step could reach host data. The answer saves under `relays-host-free/` only when neither side had read any. |
+| Result     | a sink to the caller                            | the rendered `RelayReport` as the tool result                                 | 25%, shared by need among the sinks                                   | The call is a host read when any step could reach host data. The answer saves under `relays-host-free/` only when neither the sub-agent nor any agent up the chain of callers had read any. |
 | Follow-up  | caller to a kept sub-agent                      | `task` as its next user message                                               | none                                                                  | as a brief                                                                                                                                   |
 | Fork       | caller to a fork                                | a copy of the history, then the brief                                         | the whole history                                                     | shares the caller's `HostReads`                                                                                                              |
 | Compaction | a history to itself                             | a summary in place of the folded messages                                     | trims to 40% of the room; the summary to `chat.summary_target_tokens` | The main branch's is recomputed from every saved row, summarized or not. A sub-agent's `HostReads` lives outside its history.                |

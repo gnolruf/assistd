@@ -15,6 +15,7 @@ use self::home::SandboxHome;
 use self::mounts::Mounts;
 use self::scope::CommandScope;
 use super::allowlist::SearchPath;
+use super::file_scope::ConfinedRoot;
 use super::on_blocking_pool;
 use super::path_class::{GuardRoots, PathGuards};
 use super::watched::{LockedPaths, WatchedPaths};
@@ -145,13 +146,13 @@ pub enum HomeAccess {
     Writable,
 }
 
-/// Only `/usr`, a few `/etc` entries, the shared directories and `inputs`,
-/// with `home` as `$HOME` and the working directory, no network, and no
-/// `AF_UNIX` sockets.
+/// Only `/usr`, a few `/etc` entries, the shared directories and what `root`
+/// has mounted when a command starts, with `home` as `$HOME` and the working
+/// directory, no network, and no `AF_UNIX` sockets.
 #[derive(Debug, Clone)]
 struct QuarantineProfile {
     home: PathBuf,
-    inputs: Vec<InputBind>,
+    root: Arc<ConfinedRoot>,
 }
 
 /// A host file or directory a quarantine sees read-only at `at`, over a mount
@@ -192,13 +193,13 @@ pub struct SharedDirs {
 impl SandboxInfo {
     /// A bwrap sandbox that sees none of the host but its programs, `home`
     /// (writable, and shared as the scratch directory), `read_only` and
-    /// `inputs`, with no network and no `AF_UNIX` sockets, so no Unix socket
-    /// made outside it is reachable.
+    /// `root`'s mounts, with no network and no `AF_UNIX` sockets, so no Unix
+    /// socket made outside it is reachable.
     pub(crate) fn quarantined(
         &self,
         home: PathBuf,
         read_only: Vec<PathBuf>,
-        inputs: Vec<InputBind>,
+        root: Arc<ConfinedRoot>,
     ) -> Self {
         Self {
             programs: self.programs.clone(),
@@ -213,7 +214,7 @@ impl SandboxInfo {
             host_path: self.host_path.clone(),
             unit_dirs: self.unit_dirs.clone(),
             confined: None,
-            profile: Profile::Quarantine(QuarantineProfile { home, inputs }),
+            profile: Profile::Quarantine(QuarantineProfile { home, root }),
         }
     }
 
@@ -341,7 +342,7 @@ impl SandboxInfo {
 
     /// What a command with `access` to `$HOME` gets mounted, `locked` read-only in a host
     /// profile. Reads `$HOME` and the command directories, so it blocks on the filesystem.
-    fn layout(&self, access: HomeAccess, locked: &LockedPaths) -> Layout<'_> {
+    fn layout(&self, access: HomeAccess, locked: &LockedPaths) -> Layout {
         match &self.profile {
             Profile::Host => Layout::host(self, std::env::var("HOME").ok(), access, locked),
             Profile::Quarantine(quarantine) => Layout::quarantine(self, quarantine),

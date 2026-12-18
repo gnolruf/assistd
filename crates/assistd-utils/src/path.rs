@@ -1,6 +1,6 @@
 //! Home-directory expansion, lexical cleaning and symlink resolution for user-supplied paths.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -39,6 +39,21 @@ pub fn is_plain_file_name(name: &OsStr) -> bool {
         (components.next(), components.next()),
         (Some(Component::Normal(only)), None) if only == name
     )
+}
+
+/// `preferred`, or the first of `preferred-2`, `preferred-3` and so on that is not `taken`.
+pub fn free_name(preferred: OsString, taken: impl Fn(&OsStr) -> bool) -> OsString {
+    if !taken(&preferred) {
+        return preferred;
+    }
+    (2u32..)
+        .map(|number| {
+            let mut numbered = preferred.clone();
+            numbered.push(format!("-{number}"));
+            numbered
+        })
+        .find(|numbered| !taken(numbered))
+        .unwrap_or(preferred)
 }
 
 /// Collapse `.` and `..` components without touching disk. A leading

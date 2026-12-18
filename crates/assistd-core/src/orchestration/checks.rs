@@ -2,8 +2,6 @@
 //! carries, that a plan's inputs can be handed over and fit a sub-agent, and that its web
 //! steps may go to the web.
 
-use std::path::Path;
-
 use assistd_config::AgentTool;
 use assistd_ipc::HostName;
 use assistd_tools::policy::on_blocking_pool;
@@ -13,7 +11,8 @@ use assistd_tools::{
 };
 
 use super::call::{Call, Plan};
-use super::{CallEnd, Orchestrator, WEB_RELAY_DECLINED, sizing};
+use super::sizing::{self, Measured};
+use super::{CallEnd, Orchestrator, WEB_RELAY_DECLINED};
 use crate::relay::RELAY;
 
 /// Why a relay to the web asks once the calling turn's history has read this machine.
@@ -59,7 +58,7 @@ impl Orchestrator {
         let Call::Plan(plan) = call else {
             return Ok(None);
         };
-        self.check_inputs(plan).await?;
+        self.check_inputs(plan, turn).await?;
         check_images(plan, turn).await?;
         if let Some(refusal) = self.unplanned_web(plan, turn) {
             return Ok(Some(CallEnd::refused(refusal)));
@@ -105,9 +104,9 @@ impl Orchestrator {
         self.policy.gate.confirm(turn, request).await != Approval::Deny
     }
 
-    /// Refuse a plan with a file step whose inputs cannot be handed over, or
-    /// hold more than one sub-agent could get through, before any step starts.
-    async fn check_inputs(&self, plan: &Plan) -> Result<(), ToolError> {
+    /// Refuse a plan with a file step whose inputs `turn`'s agent cannot hand over, or
+    /// that hold more than one sub-agent could get through, before any step starts.
+    async fn check_inputs(&self, plan: &Plan, turn: &TurnContext) -> Result<(), ToolError> {
         let reads: Vec<(usize, bool, Vec<MountedInput>)> = plan
             .steps()
             .enumerate()
@@ -115,17 +114,21 @@ impl Orchestrator {
             .map(|(index, step)| (index + 1, step.search_only, step.inputs.clone()))
             .collect();
         let (limit, target) = (self.input_limit_tokens(), self.input_target_tokens());
+        let scope = turn.file_scope();
         on_blocking_pool(move || {
             reads.iter().try_for_each(|(step, search_only, inputs)| {
-                Quarantine::check_inputs(inputs)
+                Quarantine::open_inputs(inputs, &scope)
                     .map_err(|error| error.to_string())
-                    .and_then(|()| {
+                    .and_then(|opened| {
                         if *search_only {
                             return Ok(());
                         }
-                        let sources: Vec<&Path> =
-                            inputs.iter().map(|input| input.source.as_path()).collect();
-                        sizing::check_inputs(&sources, limit, target)
+                        let measured: Vec<Measured> = inputs
+                            .iter()
+                            .zip(&opened)
+                            .map(|(input, opened)| Measured::held(input, opened))
+                            .collect();
+                        sizing::check_inputs(&measured, limit, target)
                     })
                     .map_err(|reason| format!("step {step}: {reason}"))
             })

@@ -19,6 +19,7 @@ use tracing::{Instrument, info, info_span};
 
 use assistd_ipc::{Access, AgentId, LlmEvent, RelayStepEnd};
 use assistd_llm::COMPACTION_TARGET_PERCENT;
+use assistd_tools::policy::on_blocking_pool;
 use assistd_tools::{
     Approval, ConfirmSource, ConfirmationGate, ConfirmationRequest, HostReads, MountedInput,
     Quarantine, QuarantineError, TurnContext,
@@ -212,9 +213,9 @@ impl Orchestrator {
         CallEnd::of(outcome, touched)
     }
 
-    /// Run `sub_agent` in `seat` on `task` as its next turn, streamed as `turn`'s
-    /// sub-agent `agent`, and report it: its answer saved, what it left in `out` kept
-    /// beside the answer, and what it touched outside its quarantine added to `touched`.
+    /// Run `sub_agent` in `seat` on `task` as its next turn, streamed as `turn`'s sub-agent
+    /// `agent`, and report it: its answer and what it left in `out` saved and shown to
+    /// `turn`'s agent, and what it touched outside its quarantine added to `touched`.
     pub(super) async fn report_from(
         &self,
         sub_agent: SubAgent,
@@ -224,26 +225,31 @@ impl Orchestrator {
         turn: &TurnContext,
         touched: &mut Vec<Access>,
     ) -> Result<StepRun, RunError> {
-        let quarantined = turn.quarantined(sub_agent.host_reads.clone());
+        let quarantined = turn.quarantined(
+            Arc::clone(&sub_agent.quarantine),
+            sub_agent.host_reads.clone(),
+        );
         let cancel = CancellationToken::new();
         let mut outcome = self
             .seated(&sub_agent.agent, seat, turn)
             .run_shown(task, cancel, &quarantined, agent)
             .await;
         let input_dir = sub_agent.quarantine.input_dir();
+        let inputs = sub_agent.quarantine.inputs();
         touched.extend(
             mem::take(&mut outcome.accesses)
                 .into_iter()
-                .filter_map(|access| outside_quarantine(access, &input_dir, &sub_agent.inputs)),
+                .filter_map(|access| outside_quarantine(access, &input_dir, &inputs)),
         );
         let read_host = sub_agent.host_reads.as_ref().is_some_and(HostReads::seen);
         let answered = matches!(outcome.end, AgentEnd::Answered | AgentEnd::ToolsWithdrawn);
-        let answer_file = self.answer_file(read_host || turn.has_read_host());
+        let answer_file = self.answer_file(read_host || turn.chain_has_read_host());
         let report = report_of(outcome, answer_file).await?;
         let out_dir = sub_agent.quarantine.out_dir();
-        let left = keep_out(out_dir, kept_out_dir(report.artifacts())).await;
+        let left = keep_out(out_dir, kept_out_dir(report.saved_as())).await;
         let mut report = report.leaving(left);
-        report.map_inputs(&input_dir, &sub_agent.inputs);
+        report.map_inputs(&input_dir, &inputs);
+        let report = shown_to_caller(report, turn).await?;
         Ok(StepRun {
             handoff: Handoff { report, read_host },
             sub_agent: answered.then_some(sub_agent),
@@ -383,7 +389,7 @@ impl Orchestrator {
             .web_access
             .then(|| self.egress(Arc::clone(&gate)));
         let host_reads =
-            subagent_host_reads(&permissions, &step.inputs, !images.is_empty(), handed);
+            subagent_host_reads(&permissions, &step.inputs, !images.is_empty(), handed, turn);
         let mut inputs = step.inputs;
         for saved in handed
             .iter()
@@ -391,12 +397,18 @@ impl Orchestrator {
         {
             show_also(&mut inputs, saved);
         }
-        let quarantine =
-            Quarantine::create(&self.deps.dir, &self.policy.sandbox, inputs.clone(), egress)
-                .await?;
+        let quarantine = Quarantine::create(
+            &self.deps.dir,
+            &self.policy.sandbox,
+            inputs,
+            &turn.file_scope(),
+            egress,
+        )
+        .await?;
+        let quarantine = Arc::new(quarantine);
+        let inputs = quarantine.inputs();
         let world = SubAgentWorld {
             quarantine: &quarantine,
-            inputs: &inputs,
             sites: &step.sites,
             host_reads: host_reads.as_ref(),
         };
@@ -422,7 +434,6 @@ impl Orchestrator {
             agent: child,
             spec: step.spec,
             quarantine,
-            inputs,
             host_reads,
         };
         self.report_from(sub_agent, task, agent, seat, turn, touched)
@@ -457,6 +468,30 @@ impl Orchestrator {
     }
 }
 
+/// `report` as `turn`'s agent is shown it. To an agent in a quarantine the saved answer
+/// and the kept directory are mounted among its inputs, and named where it sees them.
+async fn shown_to_caller(
+    report: RelayReport,
+    turn: &TurnContext,
+) -> Result<RelayReport, QuarantineError> {
+    let Some(caller) = turn.quarantine().cloned() else {
+        return Ok(report);
+    };
+    let saved: Vec<PathBuf> = report.saved_paths().collect();
+    let seen = on_blocking_pool(move || {
+        saved
+            .into_iter()
+            .map(|saved| Ok((caller.show_also(&saved)?, saved)))
+            .collect::<Result<Vec<_>, QuarantineError>>()
+    })
+    .await?;
+    Ok(report.relocated(|saved| {
+        seen.iter()
+            .find(|(_, on_host)| on_host == saved)
+            .map_or_else(|| saved.to_path_buf(), |(seen_at, _)| seen_at.clone())
+    }))
+}
+
 /// Run `run` under its own span as step `position` of a call of `turn`, handed to a new
 /// sub-agent of `turn` of the kind named `kind`, telling `turn` when it starts and how it
 /// ends.
@@ -488,7 +523,7 @@ where
     let outcome = Box::pin(run(agent)).instrument(span).await;
     let end = match &outcome {
         Ok(reported) => RelayStepEnd::Answered {
-            answer_file: reported.as_ref().artifacts().to_path_buf(),
+            answer_file: reported.as_ref().saved_as().to_path_buf(),
         },
         Err(error) => RelayStepEnd::Failed {
             message: error.to_string(),

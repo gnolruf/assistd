@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use assistd_ipc::attachment::load_image_attachment;
+use assistd_ipc::attachment::{LoadImageError, load_image_attachment};
 use assistd_ipc::{Access, Attachment, RelayStepPlan};
-use assistd_tools::{MountedInput, TurnContext};
-use assistd_utils::path::{expand_tilde_from_env, is_plain_file_name};
+use assistd_tools::policy::on_blocking_pool;
+use assistd_tools::{FileScope, MountedInput, TurnContext};
+use assistd_utils::path::{free_name, is_plain_file_name};
 
 /// Leads the `attachments` entry that names an image the user sent with the turn.
 pub(crate) const USER_IMAGE_PREFIX: &str = "user:";
@@ -45,12 +46,12 @@ struct RequestedInput {
 
 impl Brief {
     /// Refuses a blank `task` or `description`, and `attachments` that are not at most
-    /// [`MAX_BRIEF_IMAGES`] of `user:N` or an absolute or `~/` path.
-    pub(super) fn parse(args: &Value) -> Result<Self, String> {
+    /// [`MAX_BRIEF_IMAGES`] of `user:N` or an absolute or `~/` path as `scope` reads one.
+    pub(super) fn parse(args: &Value, scope: &FileScope) -> Result<Self, String> {
         Ok(Self {
             task: required_text(args, "task")?,
             description: required_text(args, "description")?,
-            images: parse_images(args)?,
+            images: parse_images(args, scope)?,
         })
     }
 
@@ -69,12 +70,14 @@ impl Brief {
         }
     }
 
-    /// The brief's images, read from `turn` and from disk, with each file read as an
-    /// access. Errors name the entry that is not an image the brief can carry.
+    /// The brief's images, read from `turn` and from the files its agent names, with
+    /// each file read as an access. Errors name the entry that is not an image the brief
+    /// can carry.
     pub(super) async fn load_images(
         &self,
         turn: &TurnContext,
     ) -> Result<(Vec<Attachment>, Vec<Access>), String> {
+        let scope = turn.file_scope();
         let mut images = Vec::with_capacity(self.images.len());
         let mut read = Vec::new();
         for source in &self.images {
@@ -91,7 +94,7 @@ impl Brief {
                     images.push(image.clone());
                 }
                 ImageSource::File(path) => {
-                    let (image, _bytes) = load_image_attachment(path)
+                    let image = load_image(path, &scope)
                         .await
                         .map_err(|error| format!("`attachments`: {}", error.user_message()))?;
                     images.push(image);
@@ -104,7 +107,7 @@ impl Brief {
 }
 
 impl RequestedInput {
-    fn parse(input: &Value) -> Result<Self, String> {
+    fn parse(input: &Value, scope: &FileScope) -> Result<Self, String> {
         let (raw, shown_as) = match input {
             Value::String(path) => (path.as_str(), None),
             Value::Object(fields) => {
@@ -116,10 +119,9 @@ impl RequestedInput {
             }
             _ => return Err("each input must be a path or a {\"path\", \"as\"} object".into()),
         };
-        let source = expand_tilde_from_env(raw);
-        if !source.is_absolute() {
-            return Err(format!("input {raw:?} must be an absolute or ~/ path"));
-        }
+        let source = scope
+            .absolute_path(raw)
+            .ok_or_else(|| format!("input {raw:?} must be an absolute or ~/ path"))?;
         let shown_as = shown_as
             .map(|name| {
                 name.as_str()
@@ -134,10 +136,10 @@ impl RequestedInput {
     }
 }
 
-/// The `inputs` of a step's `args`, each a path or a `{"path", "as"}` object, under names
-/// that differ: its `as`, else its file name, prefixed with its directory's name when
-/// another input has the same one.
-pub(super) fn parse_inputs(args: &Value) -> Result<Vec<MountedInput>, String> {
+/// The `inputs` of a step's `args`, each a path as `scope` reads one or a `{"path", "as"}`
+/// object, under names that differ: its `as`, else its file name, prefixed with its
+/// directory's name when another input has the same one.
+pub(super) fn parse_inputs(args: &Value, scope: &FileScope) -> Result<Vec<MountedInput>, String> {
     let Some(inputs) = args.get("inputs").filter(|inputs| !inputs.is_null()) else {
         return Ok(Vec::new());
     };
@@ -145,7 +147,7 @@ pub(super) fn parse_inputs(args: &Value) -> Result<Vec<MountedInput>, String> {
         .as_array()
         .ok_or("`inputs` must be an array of paths")?
         .iter()
-        .map(RequestedInput::parse)
+        .map(|input| RequestedInput::parse(input, scope))
         .collect::<Result<Vec<_>, _>>()?;
     named(requested)
 }
@@ -222,21 +224,6 @@ fn with_directory_name(source: &Path, file_name: &OsStr) -> OsString {
     name
 }
 
-/// `preferred`, or the first of `preferred-2`, `preferred-3` and so on that is not `taken`.
-fn free_name(preferred: OsString, taken: impl Fn(&OsStr) -> bool) -> OsString {
-    if !taken(&preferred) {
-        return preferred;
-    }
-    (2u32..)
-        .map(|number| {
-            let mut numbered = preferred.clone();
-            numbered.push(format!("-{number}"));
-            numbered
-        })
-        .find(|numbered| !taken(numbered))
-        .unwrap_or(preferred)
-}
-
 fn required_text(args: &Value, field: &str) -> Result<String, String> {
     args.get(field)
         .and_then(Value::as_str)
@@ -246,7 +233,7 @@ fn required_text(args: &Value, field: &str) -> Result<String, String> {
         .ok_or_else(|| format!("`{field}` (non-empty string) is required"))
 }
 
-fn parse_images(args: &Value) -> Result<Vec<ImageSource>, String> {
+fn parse_images(args: &Value, scope: &FileScope) -> Result<Vec<ImageSource>, String> {
     let Some(attachments) = args.get("attachments").filter(|images| !images.is_null()) else {
         return Ok(Vec::new());
     };
@@ -275,17 +262,33 @@ fn parse_images(args: &Value) -> Result<Vec<ImageSource>, String> {
                     )
                 });
             }
-            let path = expand_tilde_from_env(raw);
-            if path.is_absolute() {
-                Ok(ImageSource::File(path))
-            } else {
-                Err(format!(
-                    "attachment {raw:?} must be an absolute or ~/ path, or \
-                     \"{USER_IMAGE_PREFIX}N\""
-                ))
-            }
+            scope
+                .absolute_path(raw)
+                .map(ImageSource::File)
+                .ok_or_else(|| {
+                    format!(
+                        "attachment {raw:?} must be an absolute or ~/ path, or \
+                         \"{USER_IMAGE_PREFIX}N\""
+                    )
+                })
         })
         .collect()
+}
+
+/// The image `path` names for an agent whose paths resolve in `scope`.
+async fn load_image(path: &Path, scope: &FileScope) -> Result<Attachment, LoadImageError> {
+    let shown_path = || path.display().to_string();
+    let (scope, named) = (scope.clone(), path.to_path_buf());
+    let held = on_blocking_pool(move || scope.open_input(&named))
+        .await
+        .map_err(|source| LoadImageError::Io {
+            path: shown_path(),
+            source,
+        })?;
+    let (image, _bytes) = load_image_attachment(&held.held_path())
+        .await
+        .map_err(|error| error.at_path(shown_path()))?;
+    Ok(image)
 }
 
 #[cfg(test)]
@@ -312,7 +315,7 @@ mod tests {
             "/home/me/README.md",
         ]});
 
-        let inputs = parse_inputs(&args).unwrap();
+        let inputs = parse_inputs(&args, &FileScope::Host).unwrap();
 
         assert_eq!(
             names(&inputs),
@@ -332,12 +335,12 @@ mod tests {
     fn an_as_that_is_not_one_file_name_or_is_given_twice_is_refused() {
         for name in ["../up", "a/b", "..", ""] {
             let args = json!({"inputs": [{"path": "/home/me/a", "as": name}]});
-            assert!(parse_inputs(&args).is_err(), "{name:?}");
+            assert!(parse_inputs(&args, &FileScope::Host).is_err(), "{name:?}");
         }
         let twice = json!({"inputs": [
             {"path": "/home/me/a", "as": "x"},
             {"path": "/home/me/b", "as": "x"},
         ]});
-        assert!(parse_inputs(&twice).is_err());
+        assert!(parse_inputs(&twice, &FileScope::Host).is_err());
     }
 }

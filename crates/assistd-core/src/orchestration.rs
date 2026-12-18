@@ -16,7 +16,8 @@ use assistd_memory::SessionId;
 use assistd_search::SearxngClient;
 use assistd_tools::commands::{BashPolicyCfg, DocsCommand, SearchCommand};
 use assistd_tools::{
-    ApprovalGate, ConfirmationGate, SandboxInfo, ToolError, ToolOutput, TurnContext, VisionGate,
+    ApprovalGate, ConfirmationGate, FileScope, SandboxInfo, ToolError, ToolOutput, TurnContext,
+    VisionGate,
 };
 
 use crate::agent::AgentHost;
@@ -117,10 +118,10 @@ impl Orchestrator {
         u64::from(self.deps.subagent_context_tokens)
     }
 
-    /// The call `args` asks for. Errors name the argument that is missing, malformed or
-    /// not allowed with the others.
-    pub(crate) fn parse(&self, args: &Value) -> Result<Call, ToolError> {
-        Call::parse(args, &self.agents)
+    /// The call `args` asks for, its paths resolved in `scope`, the calling agent's. Errors
+    /// name the argument that is missing, malformed or not allowed with the others.
+    pub(crate) fn parse(&self, args: &Value, scope: &FileScope) -> Result<Call, ToolError> {
+        Call::parse(args, &self.agents, scope)
     }
 
     /// Run `call` as a tool call of `turn`: a plan's steps in order, a fork on the calling
@@ -155,8 +156,8 @@ impl Orchestrator {
         u32::try_from(share).unwrap_or(u32::MAX)
     }
 
-    /// A new file for a sub-agent's answer, in the active session's directory among the
-    /// relays that hold what was read from this machine when `holds_host_data`.
+    /// A new file on this machine for a sub-agent's answer, in the active session's
+    /// directory among the relays that hold what was read from it when `holds_host_data`.
     fn answer_file(&self, holds_host_data: bool) -> PathBuf {
         let session = *self.deps.session.borrow();
         self.deps.answers.new_answer_file(session, holds_host_data)

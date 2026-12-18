@@ -69,18 +69,18 @@ const DEVICE_BINDS: [&str; 2] = ["--dev-bind", "--dev-bind-try"];
 
 /// One command's sandbox: its bwrap flags in the order they take effect, and what they mount.
 #[derive(Debug)]
-pub(super) struct Layout<'info> {
+pub(super) struct Layout {
     /// The profile and everything mounted over it.
     flags: Vec<OsString>,
     /// Quarantine inputs, bound over `flags` from their descriptors.
-    inputs: &'info [InputBind],
+    inputs: Vec<InputBind>,
     /// What follows the seccomp filter so that it wins: `bwrap_extra_args`, then the
     /// working directory.
     late_flags: Vec<OsString>,
     pub(super) mounts: Mounts,
 }
 
-impl<'info> Layout<'info> {
+impl Layout {
     /// A host-profile command's sandbox with `home` as `$HOME`. Flag order is load-bearing: profile,
     /// ancestor self-binds, shared directories, read-only mounts over `home`'s command directories
     /// and protections, then past the seccomp filter `extra_args` and `locked`. Blocks on the filesystem.
@@ -110,25 +110,26 @@ impl<'info> Layout<'info> {
         }
         Self {
             flags,
-            inputs: &[],
+            inputs: Vec::new(),
             late_flags,
             mounts,
         }
     }
 
-    /// The quarantine profile, then the shared directories, which its home is one of, then its
-    /// inputs over their mount points in them; no `extra_args`, so the network stays unshared.
-    /// Reads the host's system links.
-    pub(super) fn quarantine(info: &SandboxInfo, quarantine: &'info QuarantineProfile) -> Self {
+    /// The quarantine profile, then the shared directories, which its home is one of, then
+    /// what its root has mounted by now over the mount points in them; no `extra_args`, so
+    /// the network stays unshared. Reads the host's system links.
+    pub(super) fn quarantine(info: &SandboxInfo, quarantine: &QuarantineProfile) -> Self {
         let mut flags = quarantine_flags(&quarantine.home);
         flags.extend(os_strings(shared_flags(&info.shared)));
         let mut mounts = Mounts::of(&as_os_strs(&flags));
-        for input in &quarantine.inputs {
+        let inputs = quarantine.root.binds();
+        for input in &inputs {
             mounts.mount_bind(&input.at);
         }
         Self {
             flags,
-            inputs: &quarantine.inputs,
+            inputs,
             late_flags: Vec::new(),
             mounts,
         }
@@ -140,7 +141,7 @@ impl<'info> Layout<'info> {
 /// the seccomp filter cannot be written or an input's descriptor cannot be duplicated.
 pub(super) fn sandboxed_command<I, S>(
     programs: &SandboxPrograms,
-    layout: &Layout<'_>,
+    layout: &Layout,
     program: &str,
     args: I,
 ) -> io::Result<ProcCommand>
@@ -150,7 +151,7 @@ where
 {
     let mut cmd = scoped_bwrap(programs);
     cmd.args(&layout.flags);
-    let mut fds = bind_inputs(&mut cmd, layout.inputs)?;
+    let mut fds = bind_inputs(&mut cmd, &layout.inputs)?;
     fds.push(load_seccomp_filter(&mut cmd)?);
     cmd.preserved_fds(fds);
     cmd.args(&layout.late_flags);
