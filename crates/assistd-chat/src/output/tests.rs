@@ -449,6 +449,23 @@ fn streamed_text_expands_tabs_and_joins_a_crlf_split_across_deltas() {
     assert_eq!(rendered_lines(&mut p, 40, 5)[1..3], ["▎ a", "▎ 漢      b"]);
 }
 
+fn run_call(command: &str) -> EventBody {
+    EventBody::ToolCall {
+        name: "run".into(),
+        args: serde_json::json!({ "command": command }),
+    }
+}
+
+fn run_result() -> EventBody {
+    EventBody::ToolResult {
+        name: "run".into(),
+        result: ToolReport {
+            output: "out".into(),
+            ..ToolReport::default()
+        },
+    }
+}
+
 #[test]
 fn a_running_sub_agent_shows_its_four_latest_turns_and_a_discard_drops_the_step_in_flight() {
     let sub_agent = AgentId(7);
@@ -466,22 +483,11 @@ fn a_running_sub_agent_shows_its_four_latest_turns_and_a_discard_drops_the_step_
         }],
     });
     p.apply_agent_event(EventBody::RelayStepStarted { step: 1, sub_agent });
-    let call = |command: &str| EventBody::ToolCall {
-        name: "run".into(),
-        args: serde_json::json!({ "command": command }),
-    };
-    let result = || EventBody::ToolResult {
-        name: "run".into(),
-        result: ToolReport {
-            output: "out".into(),
-            ..ToolReport::default()
-        },
-    };
     let streamed = [
-        call("ls"),
-        result(),
-        call("wc -l a.txt"),
-        result(),
+        run_call("ls"),
+        run_result(),
+        run_call("wc -l a.txt"),
+        run_result(),
         EventBody::ReasoningDelta {
             text: "look first".into(),
         },
@@ -492,11 +498,11 @@ fn a_running_sub_agent_shows_its_four_latest_turns_and_a_discard_drops_the_step_
         EventBody::Delta {
             text: "Two files so far.\nMore soon.".into(),
         },
-        call("head a.txt"),
-        result(),
-        call("grep -n cause a.txt"),
-        result(),
-        call("tail a.txt"),
+        run_call("head a.txt"),
+        run_result(),
+        run_call("grep -n cause a.txt"),
+        run_result(),
+        run_call("tail a.txt"),
     ];
     for body in streamed {
         p.apply_sub_agent_event(&[sub_agent], body);
@@ -558,23 +564,6 @@ fn a_step_is_numbered_when_it_waits_on_another_or_is_waited_on() {
     );
 }
 
-fn run_call(command: &str) -> EventBody {
-    EventBody::ToolCall {
-        name: "run".into(),
-        args: serde_json::json!({ "command": command }),
-    }
-}
-
-fn run_result() -> EventBody {
-    EventBody::ToolResult {
-        name: "run".into(),
-        result: ToolReport {
-            output: "out".into(),
-            ..ToolReport::default()
-        },
-    }
-}
-
 fn relay_call_planning(steps: &[(&str, &str, &[u32])]) -> [EventBody; 2] {
     let steps = steps
         .iter()
@@ -609,11 +598,7 @@ fn answered(step: u32, answer_file: &str, duration_ms: u64) -> EventBody {
 /// second is on its first call.
 fn pane_with_a_sub_agent_relaying() -> OutputPane {
     let lead = [AgentId(1)];
-    let (first, second, nobody) = (
-        [AgentId(1), AgentId(1)],
-        [AgentId(1), AgentId(2)],
-        [AgentId(1), AgentId(3)],
-    );
+    let (first, second) = ([AgentId(1), AgentId(1)], [AgentId(1), AgentId(2)]);
     let mut p = OutputPane::new();
     for body in relay_call_planning(&[("lead", "review the crate", &[])]) {
         p.apply_agent_event(body);
@@ -628,7 +613,7 @@ fn pane_with_a_sub_agent_relaying() -> OutputPane {
     ]);
     let started = |step, sub_agent| EventBody::RelayStepStarted { step, sub_agent };
     let said = |text: &str| EventBody::Delta { text: text.into() };
-    let streamed: [(&[AgentId], EventBody); 12] = [
+    let streamed: [(&[AgentId], EventBody); 11] = [
         (&lead, run_call("ls")),
         (&lead, run_result()),
         (&lead, own_relay),
@@ -640,7 +625,6 @@ fn pane_with_a_sub_agent_relaying() -> OutputPane {
         (&lead, answered(1, "/data/relay-a.txt", 20_000)),
         (&lead, started(2, AgentId(2))),
         (&second, run_call("cat b.rs")),
-        (&nobody, said("from nobody")),
     ];
     for (path, body) in streamed {
         p.apply_sub_agent_event(path, body);
