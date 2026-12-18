@@ -1,5 +1,5 @@
 //! A sub-agent in its quarantine: the definition it is started from, with the tools and
-//! the prompt that say what it reaches there, and how its paths map back to this machine's.
+//! the prompt that say what it reaches there, and how its paths map back to its caller's.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,12 +66,11 @@ const KEEP_NOTES: &str = " Keep notes of what you find in a file in your home di
      you go, and read them back before you answer, so that compaction and a run that is cut \
      off lose less.";
 
-/// What one sub-agent works in: its quarantine, the inputs shown there, the sites it was
-/// handed, and where its reads of this machine are recorded.
+/// What one sub-agent works in: its quarantine with the inputs shown there, the sites it
+/// was handed, and where its reads of this machine are recorded.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SubAgentWorld<'a> {
     pub(super) quarantine: &'a Quarantine,
-    pub(super) inputs: &'a [MountedInput],
     pub(super) sites: &'a [HostName],
     pub(super) host_reads: Option<&'a HostReads>,
 }
@@ -81,7 +80,8 @@ impl SubAgentWorld<'_> {
     /// each one's name there with the path it came from.
     fn files_note(&self, permissions: &Permissions) -> String {
         let input_dir = self.quarantine.input_dir();
-        if self.inputs.is_empty() {
+        let inputs = self.quarantine.inputs();
+        if inputs.is_empty() {
             let handed = if permissions.read {
                 "You were handed no files; any would be"
             } else {
@@ -89,8 +89,7 @@ impl SubAgentWorld<'_> {
             };
             return format!(" {handed} in {} (read-only).", input_dir.display());
         }
-        let shown: Vec<String> = self
-            .inputs
+        let shown: Vec<String> = inputs
             .iter()
             .map(|input| {
                 format!(
@@ -220,17 +219,19 @@ impl Orchestrator {
     }
 }
 
-/// Where a sub-agent's reads of this machine are recorded. A history sent images, or given
-/// in `handed` what any earlier step read of it, starts as having read it, and one whose
-/// quarantine holds nothing of this machine's records none, so reading its own notes never
-/// counts.
+/// Where the reads of this machine by a sub-agent that `turn`'s agent starts are recorded.
+/// A history sent images, given in `handed` what any earlier step read of it, or handed a
+/// file its caller made after reading it starts as having read it, and one whose quarantine
+/// holds nothing of this machine's records none, so reading its own notes never counts.
 pub(super) fn subagent_host_reads(
     permissions: &Permissions,
     inputs: &[MountedInput],
     sent_images: bool,
     handed: &[Handed],
+    turn: &TurnContext,
 ) -> Option<HostReads> {
-    if sent_images || handed.iter().any(|handed| handed.handoff.read_host) {
+    let handed_host_data = handed.iter().any(|handed| handed.handoff.read_host);
+    if sent_images || handed_host_data || carries_callers_reads(inputs, turn) {
         return Some(HostReads::known(true));
     }
     let holds_host_data =
@@ -238,8 +239,22 @@ pub(super) fn subagent_host_reads(
     holds_host_data.then(HostReads::default)
 }
 
-/// `access` as the host knows it: a read below `input_dir` names the one of `inputs`
-/// mounted there, and a file that exists only inside the quarantine is no access.
+/// Whether any of `inputs` is a file `turn`'s agent made in its quarantine, where it has
+/// read this machine, so that the file could hold what it read.
+fn carries_callers_reads(inputs: &[MountedInput], turn: &TurnContext) -> bool {
+    let Some(caller) = turn.quarantine() else {
+        return false;
+    };
+    let handed_to_caller = caller.input_dir();
+    turn.has_read_host()
+        && inputs
+            .iter()
+            .any(|input| !input.source.starts_with(&handed_to_caller))
+}
+
+/// `access` as the agent that started the sub-agent knows it: a read below `input_dir`
+/// names the one of `inputs` mounted there by the path it was handed over as, and a file
+/// that exists only inside the quarantine is no access.
 pub(super) fn outside_quarantine(
     access: Access,
     input_dir: &Path,
@@ -354,4 +369,52 @@ fn original_input(path: &Path, input_dir: &Path, inputs: &[MountedInput]) -> Opt
             input.source.join(below)
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use assistd_tools::test_support::inert_sandbox;
+    use assistd_tools::{FileScope, SharedDirs};
+
+    use super::*;
+
+    fn handed(source: PathBuf) -> [MountedInput; 1] {
+        let name = source.file_name().unwrap().into();
+        [MountedInput { source, name }]
+    }
+
+    #[tokio::test]
+    async fn a_file_its_caller_made_starts_a_sub_agent_as_having_read_what_the_caller_read() {
+        let relays = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let notes = project.path().join("notes.txt");
+        std::fs::write(&notes, "buy milk").unwrap();
+        let sandbox = inert_sandbox(SharedDirs::default());
+        let from_host = &FileScope::Host;
+        let caller = Quarantine::create(
+            relays.path(),
+            &sandbox,
+            handed(notes).into(),
+            from_host,
+            None,
+        )
+        .await
+        .unwrap();
+        let handed_on = handed(caller.input_dir().join("notes.txt"));
+        let made_there = handed(caller.home_dir().join("draft.md"));
+        let callers_reads = HostReads::default();
+        let turn =
+            TurnContext::default().quarantined(Arc::new(caller), Some(callers_reads.clone()));
+        let any_agent = &AgentSpec::built_ins()[0];
+        let permissions = Permissions::from(any_agent);
+        let starts_as_read = |inputs: &[MountedInput]| {
+            subagent_host_reads(&permissions, inputs, false, &[], &turn)
+                .is_some_and(|host_reads| host_reads.seen())
+        };
+
+        assert!(!starts_as_read(&made_there));
+        callers_reads.record();
+        assert!(starts_as_read(&made_there));
+        assert!(!starts_as_read(&handed_on));
+    }
 }

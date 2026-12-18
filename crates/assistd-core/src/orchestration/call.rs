@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use assistd_config::{AgentSpec, AgentTool, FORK_AGENT_NAME};
 use assistd_ipc::{HostName, RelayStepPlan};
-use assistd_tools::{MountedInput, ToolError};
+use assistd_tools::{FileScope, MountedInput, ToolError};
 
 use super::brief::{Brief, parse_inputs};
 use crate::agent::kept;
@@ -31,20 +31,25 @@ pub(crate) enum Call {
 
 impl Call {
     /// Takes a follow-up when the call names a sub-agent to `continue`, a fork's brief when
-    /// a single task names the fork as its `agent`, else a plan.
-    pub(super) fn parse(args: &Value, agents: &[Arc<AgentSpec>]) -> Result<Self, ToolError> {
+    /// a single task names the fork as its `agent`, else a plan. The paths it names are
+    /// read as `scope`, the calling agent's, reads them.
+    pub(super) fn parse(
+        args: &Value,
+        agents: &[Arc<AgentSpec>],
+        scope: &FileScope,
+    ) -> Result<Self, ToolError> {
         if has_field(args, "continue") {
-            return FollowUp::parse(args)
+            return FollowUp::parse(args, scope)
                 .map(Self::Continue)
                 .map_err(ToolError::InvalidArgs);
         }
         let forks = args.get("agent").and_then(Value::as_str) == Some(FORK_AGENT_NAME);
         if forks && !has_field(args, "steps") {
-            return fork_brief(args)
+            return fork_brief(args, scope)
                 .map(Self::Fork)
                 .map_err(ToolError::InvalidArgs);
         }
-        Plan::parse(args, agents).map(Self::Plan)
+        Plan::parse(args, agents, scope).map(Self::Plan)
     }
 
     pub(super) fn has_images(&self) -> bool {
@@ -82,15 +87,19 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// Takes either `steps` or a single step's `description`, `task`, `inputs` and `agent`.
-    fn parse(args: &Value, agents: &[Arc<AgentSpec>]) -> Result<Self, ToolError> {
+    fn parse(
+        args: &Value,
+        agents: &[Arc<AgentSpec>],
+        scope: &FileScope,
+    ) -> Result<Self, ToolError> {
         let steps = match args.get("steps").filter(|steps| !steps.is_null()) {
             Some(_) if has_field(args, "task") => {
                 return Err(ToolError::InvalidArgs(
                     "pass either `steps` or `task`, `inputs` and `agent`, not both".into(),
                 ));
             }
-            Some(steps) => parse_steps(steps, agents)?,
-            None => vec![Step::parse(args, agents, 1).map_err(ToolError::InvalidArgs)?],
+            Some(steps) => parse_steps(steps, agents, scope)?,
+            None => vec![Step::parse(args, agents, scope, 1).map_err(ToolError::InvalidArgs)?],
         };
         let mut steps = steps.into_iter();
         let first = steps
@@ -159,11 +168,17 @@ impl Step {
 
     /// The step `args` describes as step `number` of its plan, counted from 1. Refuses an
     /// `agent` that is not one of `agents`, inputs for one that may read no files, inputs
-    /// that are not absolute after `~` expansion, sites that are not host names or are
-    /// handed to one off the web, and an `after` that names a step that is not earlier.
-    fn parse(args: &Value, agents: &[Arc<AgentSpec>], number: usize) -> Result<Self, String> {
-        let brief = Brief::parse(args)?;
-        let inputs = parse_inputs(args)?;
+    /// that are not absolute after `~` expansion in `scope`, sites that are not host names
+    /// or are handed to one off the web, and an `after` that names a step that is not
+    /// earlier.
+    fn parse(
+        args: &Value,
+        agents: &[Arc<AgentSpec>],
+        scope: &FileScope,
+        number: usize,
+    ) -> Result<Self, String> {
+        let brief = Brief::parse(args, scope)?;
+        let inputs = parse_inputs(args, scope)?;
         let after = parse_after(args, number)?;
         let agent = args.get("agent").and_then(Value::as_str);
         if agent == Some(FORK_AGENT_NAME) {
@@ -241,7 +256,7 @@ pub(crate) struct FollowUp {
 impl FollowUp {
     /// Refuses a `continue` that is not a name, and anything beside `description`, `task`
     /// and `attachments` passed with it.
-    fn parse(args: &Value) -> Result<Self, String> {
+    fn parse(args: &Value, scope: &FileScope) -> Result<Self, String> {
         let name = args
             .get("continue")
             .and_then(Value::as_str)
@@ -259,7 +274,7 @@ impl FollowUp {
         }
         Ok(Self {
             name: name.to_string(),
-            brief: Brief::parse(args)?,
+            brief: Brief::parse(args, scope)?,
         })
     }
 
@@ -268,7 +283,11 @@ impl FollowUp {
     }
 }
 
-fn parse_steps(steps: &Value, agents: &[Arc<AgentSpec>]) -> Result<Vec<Step>, ToolError> {
+fn parse_steps(
+    steps: &Value,
+    agents: &[Arc<AgentSpec>],
+    scope: &FileScope,
+) -> Result<Vec<Step>, ToolError> {
     let steps = steps
         .as_array()
         .ok_or_else(|| ToolError::InvalidArgs("`steps` must be an array of steps".into()))?;
@@ -282,7 +301,7 @@ fn parse_steps(steps: &Value, agents: &[Arc<AgentSpec>]) -> Result<Vec<Step>, To
         .iter()
         .zip(1..)
         .map(|(step, number)| {
-            Step::parse(step, agents, number)
+            Step::parse(step, agents, scope, number)
                 .map_err(|message| ToolError::InvalidArgs(format!("step {number}: {message}")))
         })
         .collect()
@@ -340,7 +359,7 @@ fn hands_over(args: &Value, field: &str) -> bool {
 }
 
 /// The brief of a call that forks, which hands over nothing a fork does not hold already.
-fn fork_brief(args: &Value) -> Result<Brief, String> {
+fn fork_brief(args: &Value, scope: &FileScope) -> Result<Brief, String> {
     let handed_over = ["inputs", "sites"].into_iter().find(|field| {
         args.get(field)
             .and_then(Value::as_array)
@@ -351,7 +370,7 @@ fn fork_brief(args: &Value) -> Result<Brief, String> {
             "a fork gets no `{field}`: it reaches what you reach. Say in `task` where to look"
         ));
     }
-    Brief::parse(args)
+    Brief::parse(args, scope)
 }
 
 /// The `sites` of a step's `args` as host names; none when it has no `sites`.

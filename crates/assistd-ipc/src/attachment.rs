@@ -127,6 +127,18 @@ pub enum LoadImageError {
 }
 
 impl LoadImageError {
+    /// The same refusal naming the file as `path`.
+    pub fn at_path(mut self, path: String) -> Self {
+        match &mut self {
+            Self::Io { path: named, .. }
+            | Self::TooLarge { path: named, .. }
+            | Self::Unrecognized { path: named }
+            | Self::NotAnImage { path: named, .. }
+            | Self::UnsupportedFormat { path: named, .. } => *named = path,
+        }
+        self
+    }
+
     /// One-line, unprefixed, human-readable description of the failure.
     pub fn user_message(&self) -> String {
         match self {

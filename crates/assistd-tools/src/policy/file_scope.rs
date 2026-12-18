@@ -8,10 +8,13 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use parking_lot::RwLock;
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 use assistd_utils::path::lexical_clean;
+
+use super::sandbox::InputBind;
 
 /// The view of the filesystem a command's file arguments resolve in.
 /// Every method touches the filesystem, so call it on the blocking pool.
@@ -85,17 +88,61 @@ impl FileScope {
             Self::Confined(root) => assistd_utils::path::expand_tilde(raw, &root.home),
         }
     }
+
+    /// The absolute path `raw` names with `~` expanded, and when confined with `.` and
+    /// `..` resolved by name as an open resolves them; `None` when `raw` is relative.
+    pub fn absolute_path(&self, raw: &str) -> Option<PathBuf> {
+        let path = self.expand_tilde(raw);
+        path.is_absolute().then(|| match self {
+            Self::Host => path,
+            Self::Confined(_) => lexical_clean(&path),
+        })
+    }
+
+    /// Open what `path` names, through a symlink if it is one, for an agent here to hand
+    /// to another: anything on the host, and when confined only a mount or the root's
+    /// home, or a path beneath either. Fails for anything but a regular file or directory.
+    pub fn open_input(&self, path: &Path) -> io::Result<OpenedInput> {
+        let fd = match self {
+            Self::Host => rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?,
+            Self::Confined(root) => root.open_to_hand_on(path)?,
+        };
+        match FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode) {
+            FileType::Directory => Ok(OpenedInput { fd, is_dir: true }),
+            FileType::RegularFile => Ok(OpenedInput { fd, is_dir: false }),
+            _ => Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "not a regular file or directory",
+            )),
+        }
+    }
+}
+
+/// The regular file or directory an agent hands on, held open, so that what is checked
+/// and measured is what the agent it is handed to is shown.
+#[derive(Debug)]
+pub struct OpenedInput {
+    pub(crate) fd: OwnedFd,
+    pub(crate) is_dir: bool,
+}
+
+impl OpenedInput {
+    /// A path that opens the very file or directory held, for as long as it is held.
+    pub fn held_path(&self) -> PathBuf {
+        reopen_path(&self.fd)
+    }
 }
 
 /// A directory the kernel resolves paths beneath, refusing `..`, absolute
 /// symlinks and any other route out of it, with host files or directories
-/// mounted at paths inside it. Relative paths start at `home`.
+/// mounted at paths inside it, more of them as time goes on. Relative paths
+/// start at `home`.
 #[derive(Debug)]
 pub struct ConfinedRoot {
     dir: PathBuf,
     fd: OwnedFd,
     home: PathBuf,
-    mounts: Vec<Mount>,
+    mounts: RwLock<Vec<Mount>>,
 }
 
 /// A host file or directory, held open, that paths at and beneath `at`
@@ -103,7 +150,7 @@ pub struct ConfinedRoot {
 #[derive(Debug)]
 struct Mount {
     at: PathBuf,
-    fd: OwnedFd,
+    fd: Arc<OwnedFd>,
     is_dir: bool,
 }
 
@@ -120,17 +167,26 @@ impl ConfinedRoot {
             dir,
             fd,
             home,
-            mounts: Vec::new(),
+            mounts: RwLock::default(),
         })
     }
 
     /// Resolve `at`, a path beneath the root that no other mount covers, and
-    /// everything under it in the file or directory `fd` was opened on.
-    pub(crate) fn mount(&mut self, at: PathBuf, fd: OwnedFd) -> io::Result<()> {
-        let is_dir =
-            FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode) == FileType::Directory;
-        self.mounts.push(Mount { at, fd, is_dir });
-        Ok(())
+    /// everything under it in the file, or the directory when `is_dir`, that
+    /// `fd` was opened on.
+    pub(crate) fn mount(&self, at: PathBuf, fd: OwnedFd, is_dir: bool) {
+        let fd = Arc::new(fd);
+        self.mounts.write().push(Mount { at, fd, is_dir });
+    }
+
+    /// Every mount as a sandbox binds it, from the descriptor paths resolve in here.
+    pub(crate) fn binds(&self) -> Vec<InputBind> {
+        let mounts = self.mounts.read();
+        let bind = |mount: &Mount| InputBind {
+            fd: Arc::clone(&mount.fd),
+            at: mount.at.clone(),
+        };
+        mounts.iter().map(bind).collect()
     }
 
     /// An `O_PATH` descriptor for `path`, which must name a place beneath the
@@ -138,17 +194,43 @@ impl ConfinedRoot {
     /// lexically first, so a path climbs into or out of a mount by its name.
     fn open_beneath(&self, path: &Path, flags: OFlags) -> io::Result<OwnedFd> {
         let absolute = lexical_clean(&self.home.join(path));
-        let mounted = self.mounts.iter().find_map(|mount| {
-            let rest = absolute.strip_prefix(&mount.at).ok()?;
-            Some((mount, rest))
-        });
-        if let Some((mount, rest)) = mounted {
-            return mount.open(rest, flags, path);
+        if let Some(opened) = self.open_mounted(&absolute, flags, path) {
+            return opened;
         }
         let beneath = absolute
             .strip_prefix(&self.dir)
             .map_err(|_| outside_root(path))?;
         open_confined(&self.fd, beneath, flags, path)
+    }
+
+    /// An `O_PATH` descriptor for `path` as [`ConfinedRoot::open_beneath`] opens it,
+    /// refusing a place that is neither in a mount nor in the home.
+    fn open_to_hand_on(&self, path: &Path) -> io::Result<OwnedFd> {
+        let absolute = lexical_clean(&self.home.join(path));
+        if let Some(opened) = self.open_mounted(&absolute, OFlags::PATH, path) {
+            return opened;
+        }
+        if !absolute.starts_with(&self.home) {
+            return Err(not_to_hand_on(path));
+        }
+        let beneath = absolute
+            .strip_prefix(&self.dir)
+            .map_err(|_| outside_root(path))?;
+        open_confined(&self.fd, beneath, OFlags::PATH, path)
+    }
+
+    /// `absolute`, with `path` the way it was written, opened in the mount that covers
+    /// it; `None` when none does.
+    fn open_mounted(
+        &self,
+        absolute: &Path,
+        flags: OFlags,
+        path: &Path,
+    ) -> Option<io::Result<OwnedFd>> {
+        self.mounts.read().iter().find_map(|mount| {
+            let rest = absolute.strip_prefix(&mount.at).ok()?;
+            Some(mount.open(rest, flags, path))
+        })
     }
 }
 
@@ -190,6 +272,16 @@ fn outside_root(path: &Path) -> io::Error {
     io::Error::new(
         ErrorKind::PermissionDenied,
         format!("{} is outside the sandbox", path.display()),
+    )
+}
+
+fn not_to_hand_on(path: &Path) -> io::Error {
+    io::Error::new(
+        ErrorKind::PermissionDenied,
+        format!(
+            "{} is neither a file handed to you nor one in your home directory",
+            path.display()
+        ),
     )
 }
 

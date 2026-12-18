@@ -11,8 +11,8 @@ use tracing::warn;
 
 use assistd_ipc::{AgentId, Attachment, LlmEvent, TaskId};
 
-use crate::ToolRegistry;
-use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest};
+use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest, FileScope};
+use crate::{Quarantine, ToolRegistry};
 
 /// The model lane a task run's turn holds, which the user's interaction may ask for.
 #[async_trait]
@@ -79,9 +79,10 @@ struct CallStream {
 }
 
 /// The turn a tool call belongs to: who answers its prompts, its agent's event stream, the lane
-/// it may have to give up, where it gets lanes for sub-agents, and what its history has read
-/// from this machine. The default belongs to no turn: prompts are denied, events go nowhere,
-/// it holds no lane and gets no other, and its history is new.
+/// it may have to give up, where it gets lanes for sub-agents, the quarantine its agent works
+/// in, and what its history has read from this machine. The default belongs to no turn:
+/// prompts are denied, events go nowhere, it holds no lane and gets no other, its agent is on
+/// the host, and its history is new.
 #[derive(Debug, Clone)]
 pub struct TurnContext {
     router: Option<Arc<ConfirmRouter>>,
@@ -93,6 +94,10 @@ pub struct TurnContext {
     /// `None` in a quarantine that holds nothing of this machine's, whose reads are not
     /// recorded.
     host_reads: Option<HostReads>,
+    /// Where each agent that called down to this one records its reads, outermost first.
+    callers_host_reads: Vec<HostReads>,
+    /// What the turn's agent works in; `None` for an agent on the host.
+    quarantine: Option<Arc<Quarantine>>,
     /// The images the user sent with the turn, in the order sent.
     user_images: Arc<[Attachment]>,
 }
@@ -107,6 +112,8 @@ impl Default for TurnContext {
             lane: None,
             spare_lanes: None,
             host_reads: Some(HostReads::default()),
+            callers_host_reads: Vec::new(),
+            quarantine: None,
             user_images: Arc::default(),
         }
     }
@@ -146,12 +153,16 @@ impl TurnContext {
         self
     }
 
-    /// The same turn for a sub-agent in a quarantine, whose history is its own: its reads
-    /// are recorded in `host_reads`, and not at all when its quarantine holds nothing of
-    /// this machine's.
-    pub fn quarantined(&self, host_reads: Option<HostReads>) -> Self {
+    /// The same turn for a sub-agent that this turn's agent started in `quarantine`,
+    /// whose history is its own: its reads are recorded in `host_reads`, and not at all
+    /// when its quarantine holds nothing of this machine's.
+    pub fn quarantined(&self, quarantine: Arc<Quarantine>, host_reads: Option<HostReads>) -> Self {
+        let mut callers_host_reads = self.callers_host_reads.clone();
+        callers_host_reads.extend(self.host_reads.clone());
         Self {
             host_reads,
+            callers_host_reads,
+            quarantine: Some(quarantine),
             ..self.clone()
         }
     }
@@ -221,6 +232,24 @@ impl TurnContext {
     /// Whether a tool call has read this machine into the turn's history.
     pub fn has_read_host(&self) -> bool {
         self.host_reads.as_ref().is_some_and(HostReads::seen)
+    }
+
+    /// Whether this machine has been read into the turn's history or into the history of
+    /// an agent that called down to it, whose brief could carry what it read.
+    pub fn chain_has_read_host(&self) -> bool {
+        self.has_read_host() || self.callers_host_reads.iter().any(HostReads::seen)
+    }
+
+    /// The quarantine the turn's agent works in; `None` for an agent on the host.
+    pub fn quarantine(&self) -> Option<&Arc<Quarantine>> {
+        self.quarantine.as_ref()
+    }
+
+    /// Where the paths the turn's agent names resolve: its quarantine, else the host.
+    pub fn file_scope(&self) -> FileScope {
+        self.quarantine
+            .as_ref()
+            .map_or(FileScope::Host, |quarantine| quarantine.scope())
     }
 
     /// The images the user sent with the turn, in the order sent.

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use assistd_config::{AgentSpec, FORK_AGENT_NAME, McpServerName};
 use assistd_llm::ToolCall;
-use assistd_tools::{Tool, ToolError, ToolOutput, TurnContext};
+use assistd_tools::{FileScope, Tool, ToolError, ToolOutput, TurnContext};
 
 use crate::agent::{AcceptedHandoff, McpAccess, OfferedAgents, Permissions};
 use crate::orchestration::{
@@ -232,16 +232,17 @@ impl Tool for RelayTool {
         false
     }
 
+    /// Which data a call brings back does not depend on where its paths resolve.
     fn reads_host(&self, args: &Value) -> bool {
         self.orchestrator
-            .parse(args)
+            .parse(args, &FileScope::Host)
             .is_ok_and(|call| call.brings_host_data())
     }
 
     #[tracing::instrument(skip_all, fields(agents = tracing::field::Empty))]
     async fn invoke(&self, turn: &TurnContext, args: Value) -> Result<ToolOutput, ToolError> {
         let start = Instant::now();
-        let call = self.orchestrator.parse(&args)?;
+        let call = self.orchestrator.parse(&args, &turn.file_scope())?;
         let end = match self.orchestrator.check(&call, turn).await? {
             Some(refused) => refused,
             None => self.orchestrator.run(call, turn).await,
@@ -413,7 +414,8 @@ pub(crate) mod tests {
     use assistd_memory::{SessionId, SqliteHandle, SqliteTranscriptStore};
     use assistd_tools::test_support::{DenyAllGate, bash_policy, inert_sandbox};
     use assistd_tools::{
-        ApprovalGate, Approvals, SharedDirs, ToolRegistry, VisionGate, YieldableLane,
+        ApprovalGate, Approvals, HostReads, MountedInput, OutputCap, PresentSpec, Quarantine,
+        RunTool, SharedDirs, ToolRegistry, VisionGate, YieldableLane,
     };
 
     use super::*;
@@ -501,7 +503,9 @@ pub(crate) mod tests {
         };
 
         let reads = handoff_call(&handoff("file_review", &["~/notes"]), "sum these up", 2);
-        tool.orchestrator.parse(&reads.arguments).unwrap();
+        tool.orchestrator
+            .parse(&reads.arguments, &FileScope::Host)
+            .unwrap();
         assert_eq!(reads.arguments["attachments"], json!(["user:1", "user:2"]));
 
         let project = tempfile::tempdir().unwrap();
@@ -511,7 +515,10 @@ pub(crate) mod tests {
             ..handoff("file_review", &[&project.path().to_string_lossy()])
         };
         let searched = handoff_call(&directory, "find the bug", 0);
-        let call = tool.orchestrator.parse(&searched.arguments).unwrap();
+        let call = tool
+            .orchestrator
+            .parse(&searched.arguments, &FileScope::Host)
+            .unwrap();
         let refusal = tool
             .orchestrator
             .check(&call, &TurnContext::default())
@@ -520,7 +527,9 @@ pub(crate) mod tests {
 
         let long = format!("@web_research {}\nsecond line", "é".repeat(200));
         let web = handoff_call(&handoff("web_research", &[]), &long, 0);
-        tool.orchestrator.parse(&web.arguments).unwrap();
+        tool.orchestrator
+            .parse(&web.arguments, &FileScope::Host)
+            .unwrap();
         assert_eq!(web.arguments["task"], long);
         assert_eq!(
             web.arguments["description"]
@@ -1031,6 +1040,226 @@ pub(crate) mod tests {
             panic!("expected one result, got {outputs:?}");
         };
         assert!(read.contains("a,b"), "{read}");
+    }
+
+    /// A sub-agent's quarantine under `parent` showing `inputs`, and the turn its tool calls
+    /// run in when `started_by` is the turn of the agent that started it.
+    async fn quarantined_caller(
+        parent: &Path,
+        inputs: &[&Path],
+        started_by: &TurnContext,
+    ) -> (Arc<Quarantine>, TurnContext) {
+        let inputs = inputs
+            .iter()
+            .map(|input| MountedInput {
+                source: input.to_path_buf(),
+                name: input.file_name().unwrap().into(),
+            })
+            .collect();
+        let sandbox = inert_sandbox(SharedDirs::default());
+        let quarantine = Quarantine::create(parent, &sandbox, inputs, &FileScope::Host, None)
+            .await
+            .unwrap();
+        let quarantine = Arc::new(quarantine);
+        let turn = started_by.quarantined(Arc::clone(&quarantine), Some(HostReads::default()));
+        (quarantine, turn)
+    }
+
+    /// What `cat` prints of `file` for the agent in `quarantine`.
+    async fn read_in(quarantine: &Quarantine, file: &Path) -> String {
+        let commands = quarantine.commands(&bash_policy(), Arc::new(DenyAllGate));
+        let output_cap = Arc::new(OutputCap::new(PresentSpec {
+            overflow_dir: quarantine.output_dir(),
+            ..PresentSpec::default()
+        }));
+        let command = format!("cat {}", file.display());
+        RunTool::new(Arc::new(commands), output_cap)
+            .invoke(&TurnContext::default(), json!({ "command": command }))
+            .await
+            .unwrap()
+            .output
+    }
+
+    /// On the host the caller's `input/notes.txt` is an empty mount point and its answers
+    /// are under a directory its quarantine does not show.
+    #[tokio::test]
+    async fn a_relay_from_a_quarantine_hands_down_what_its_caller_sees_and_shows_it_what_comes_back()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let callers = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let notes = project.path().join("notes.txt");
+        std::fs::write(&notes, "buy milk").unwrap();
+        let main = TurnContext::default();
+        let (caller, turn) = quarantined_caller(callers.path(), &[&notes], &main).await;
+        let draft = caller.home_dir().join("draft.md");
+        std::fs::write(&draft, "and eggs").unwrap();
+        let handed_down = caller.input_dir().join("notes.txt");
+        let writing = Gate::new();
+        let read_both = json!({"command": "cat ../input/notes.txt ../input/draft.md"});
+        let sub_agent = Arc::new(ScriptedBackend::new([
+            Step::tool_calls([call("c-1", "run", read_both)]),
+            Step::reply("Milk and eggs.").waiting_at(&writing),
+        ]));
+        let handed_out = Arc::clone(&sub_agent) as Arc<dyn LlmBackend>;
+        let parent = Arc::new(ScriptedBackend::default().handing_out([handed_out]));
+        let relay = relay_tool(&parent, dir.path());
+        let step = json!({
+            "description": "test",
+            "task": "say what to buy",
+            "inputs": [handed_down, "~/draft.md"],
+            "agent": "file_review",
+        });
+
+        let (output, ()) = tokio::join!(
+            relay.invoke(&turn, step),
+            leave_in_out(dir.path(), &writing, &[("list.txt", "milk, eggs\n")])
+        );
+
+        let output = output.unwrap();
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        let outputs = command_outputs(&sub_agent);
+        let [read] = outputs.as_slice() else {
+            panic!("expected one result, got {outputs:?}");
+        };
+        assert!(
+            read.contains("buy milk") && read.contains("and eggs"),
+            "{read}"
+        );
+        assert_eq!(
+            output.accesses,
+            [Access::Read(handed_down), Access::Read(draft)]
+        );
+        let answer = output
+            .output
+            .lines()
+            .find_map(|line| line.strip_prefix("> artifacts: "))
+            .unwrap_or_else(|| panic!("{}", output.output));
+        let answer = PathBuf::from(answer);
+        let listed = files_listed(&output.output);
+        let [(list, "11B")] = listed.as_slice() else {
+            panic!("{}", output.output);
+        };
+        for shown in [&answer, list] {
+            assert!(shown.starts_with(caller.input_dir()), "{shown:?}");
+        }
+        let answer = read_in(&caller, &answer).await;
+        assert!(answer.contains("Milk and eggs."), "{answer}");
+        let list = read_in(&caller, list).await;
+        assert!(list.contains("milk, eggs"), "{list}");
+    }
+
+    #[tokio::test]
+    async fn a_plan_from_a_quarantine_hands_its_next_step_what_the_previous_step_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let callers = tempfile::tempdir().unwrap();
+        let writing = Gate::new();
+        let reader = sub_agent_running(&["cat ../input/*.out/table.csv"]);
+        let handed_out = [
+            sub_agent_stalled_at(&writing),
+            Arc::clone(&reader) as Arc<dyn LlmBackend>,
+        ];
+        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+        let relay = relay_tool(&parent, dir.path());
+        let main = TurnContext::default();
+        let (_caller, turn) = quarantined_caller(callers.path(), &[], &main).await;
+        let plan = json!({
+            "steps": [
+                {"description": "test", "task": "build the table", "inputs": [], "agent": "file_review"},
+                {"description": "test", "task": "say what the table holds", "inputs": [], "agent": "file_review"},
+            ],
+        });
+
+        let (output, ()) = tokio::join!(
+            relay.invoke(&turn, plan),
+            leave_in_out(dir.path(), &writing, &[("table.csv", "a,b\n")])
+        );
+
+        let output = output.unwrap();
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        let outputs = command_outputs(&reader);
+        let [read] = outputs.as_slice() else {
+            panic!("expected one result, got {outputs:?}");
+        };
+        assert!(read.contains("a,b"), "{read}");
+    }
+
+    #[tokio::test]
+    async fn a_relay_from_a_quarantine_is_refused_what_its_caller_does_not_hold_and_sized_by_what_it_does()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let callers = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let big = project.path().join("big.txt");
+        std::fs::write(&big, "x".repeat(12_000)).unwrap();
+        let host_only = project.path().join("host-only.txt");
+        std::fs::write(&host_only, "not handed over").unwrap();
+        let main = TurnContext::default();
+        let (caller, turn) = quarantined_caller(callers.path(), &[&big], &main).await;
+        let link = caller.home_dir().join("link");
+        symlink(&host_only, &link).unwrap();
+        let parent = Arc::new(ScriptedBackend::default());
+        let relay = relay_tool(&parent, dir.path());
+        let step = |input: &Path| {
+            json!({
+                "description": "test",
+                "task": "review this",
+                "inputs": [input],
+                "agent": "file_review",
+            })
+        };
+
+        for not_the_callers in [host_only, link, caller.input_dir(), caller.output_dir()] {
+            let refused = relay.invoke(&turn, step(&not_the_callers)).await;
+            assert!(
+                matches!(&refused, Err(ToolError::InvalidArgs(message))
+                    if message.starts_with("step 1: cannot hand over input ")),
+                "{}: {refused:?}",
+                not_the_callers.display()
+            );
+        }
+        let too_large = relay
+            .invoke(&turn, step(&caller.input_dir().join("big.txt")))
+            .await;
+        assert!(
+            matches!(&too_large, Err(ToolError::InvalidArgs(message))
+                if message.contains("big.txt over 3k tokens")),
+            "{too_large:?}"
+        );
+        assert_eq!(parent.seen().isolated_requests, 0);
+    }
+
+    #[tokio::test]
+    async fn a_relay_from_a_quarantine_saves_host_free_only_while_no_agent_above_it_has_read_this_machine()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let callers = tempfile::tempdir().unwrap();
+        let handed_out =
+            [(); 2].map(|()| Arc::new(ScriptedBackend::default()) as Arc<dyn LlmBackend>);
+        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+        let relay = relay_tool(&parent, dir.path());
+        let main = TurnContext::default();
+        let (caller, turn) = quarantined_caller(callers.path(), &[], &main).await;
+        let step =
+            json!({"description": "test", "task": "think", "inputs": [], "agent": "file_review"});
+
+        relay.invoke(&turn, step.clone()).await.unwrap();
+        main.record_host_read();
+        relay.invoke(&turn, step).await.unwrap();
+
+        let saved: Vec<PathBuf> = caller
+            .inputs()
+            .into_iter()
+            .map(|shown| shown.source)
+            .collect();
+        let [before, after] = saved.as_slice() else {
+            panic!("expected two answers, got {saved:?}");
+        };
+        assert!(
+            before.starts_with(dir.path().join("answers-host-free")),
+            "{before:?}"
+        );
+        assert!(after.starts_with(dir.path().join("answers")), "{after:?}");
     }
 
     /// What a client of the turn that makes `relay` run `step` as tool call `c-relay` is sent.

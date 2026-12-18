@@ -40,13 +40,13 @@ pub use policy::{
     Allowlist, AllowlistError, Answer, Approval, ApprovalGate, Approvals, CONFIRM_TIMEOUT,
     ConfirmRouter, ConfirmationGate, ConfirmationRequest, FileScope, HomeAccess,
     IpcConfirmationGate, JUDGE_TIMEOUT, JudgeContext, JudgeModel, JudgedClass, JudgedCommand,
-    LockedPaths, NoPendingConfirm, NoPendingQuestion, NoPendingReview, PinnedApprovalGate,
-    PinnedApprovals, PromptParking, Protected, ReaderProgram, ReaderSandbox, ReaderSandboxError,
-    Risk, SCRATCH_MARKER, SafetyJudge, SandboxError, SandboxInfo, SandboxPrograms, SandboxRequest,
-    SandboxedCommand, SandboxedServer, ScopeError, ScratchCap, SearchPath, ServerLocks,
-    ServerProcess, ServerSandbox, ServerSandboxError, SharedDirs, SpokenAnswer, Standing,
-    StandingApprovals, Summary, ToolSandbox, ToolsDisabled, Unattended, Verdict, VoiceGate,
-    WatchedPath, WatchedPaths, probe_sandbox,
+    LockedPaths, NoPendingConfirm, NoPendingQuestion, NoPendingReview, OpenedInput,
+    PinnedApprovalGate, PinnedApprovals, PromptParking, Protected, ReaderProgram, ReaderSandbox,
+    ReaderSandboxError, Risk, SCRATCH_MARKER, SafetyJudge, SandboxError, SandboxInfo,
+    SandboxPrograms, SandboxRequest, SandboxedCommand, SandboxedServer, ScopeError, ScratchCap,
+    SearchPath, ServerLocks, ServerProcess, ServerSandbox, ServerSandboxError, SharedDirs,
+    SpokenAnswer, Standing, StandingApprovals, Summary, ToolSandbox, ToolsDisabled, Unattended,
+    Verdict, VoiceGate, WatchedPath, WatchedPaths, probe_sandbox,
 };
 pub use presentation::{OutputCap, PresentSpec};
 pub use quarantine::{Egress, MountedInput, Quarantine, QuarantineError};
