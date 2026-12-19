@@ -108,13 +108,10 @@ pub(super) enum RunError {
     /// A map step's list could not be turned into its items.
     #[error("{0}")]
     Map(String),
-    /// None of the runs named, all it was to be handed, gave a report.
     #[error("not started: {} gave no report, and it is handed nothing else", .0.join(", "))]
     NothingHanded(Vec<String>),
-    /// The step whose file lists a map step's items gave no report.
     #[error("not started: step {0}, which lists its items, gave no report")]
     Unlisted(usize),
-    /// The model server failed this many runs of the call in a row, the last ones to end.
     #[error("not started: the model server failed the last {0} runs of this call")]
     ServerFailing(usize),
 }
@@ -227,8 +224,8 @@ impl Display for PlanFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(failures) = self;
         failures.fmt(f)?;
-        let listed = failures.steps.iter().chain(&failures.parts);
-        if listed.into_iter().any(|failed| !failed.saved.is_empty()) {
+        let mut failed = failures.steps.iter().chain(&failures.parts);
+        if failed.any(|failed| !failed.saved.is_empty()) {
             write!(f, "\n{SAVED_USE}")?;
         }
         Ok(())

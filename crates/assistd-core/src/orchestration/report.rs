@@ -310,28 +310,29 @@ pub(super) struct StepReport {
 #[derive(Debug)]
 pub(super) struct Returned {
     reports: Vec<StepReport>,
-    /// Follows the reports; empty when every run reported.
-    lacking: String,
+    /// Follows the reports when a run gave none.
+    lacking: Option<String>,
 }
 
 impl Returned {
     /// These reports followed by `lacking`, which names the runs that gave none.
     pub(super) fn lacking(self, lacking: String) -> Self {
-        Self { lacking, ..self }
+        Self {
+            lacking: Some(lacking),
+            ..self
+        }
     }
 
     /// The result as tool-result text: the reports within `budget_tokens`, one alone as
     /// it renders and several, or any beside runs that gave none, as [`render_sharing`]
     /// gives them; then what names those runs.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
-        match self.reports.as_slice() {
-            [only] if self.lacking.is_empty() => only.report.render(budget_tokens),
-            sinks if self.lacking.is_empty() => render_sharing(sinks, budget_tokens),
-            sinks => format!(
-                "{}\n\n{}",
-                render_sharing(sinks, budget_tokens),
-                self.lacking
-            ),
+        match (self.reports.as_slice(), &self.lacking) {
+            ([only], None) => only.report.render(budget_tokens),
+            (sinks, None) => render_sharing(sinks, budget_tokens),
+            (sinks, Some(lacking)) => {
+                format!("{}\n\n{lacking}", render_sharing(sinks, budget_tokens))
+            }
         }
     }
 }
@@ -349,7 +350,7 @@ impl FromIterator<StepReport> for Returned {
     fn from_iter<I: IntoIterator<Item = StepReport>>(reports: I) -> Self {
         Self {
             reports: reports.into_iter().collect(),
-            lacking: String::new(),
+            lacking: None,
         }
     }
 }

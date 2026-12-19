@@ -97,14 +97,11 @@ const DESCRIPTION_STEPS: &str = "For work that splits into stages, pass `steps` 
      []}, {\"description\": \"Match them up\", \"task\": \"...\", \"inputs\": [], \"agent\": \
      \"file_review\", \"after\": [1, 2]}]}\n\
      Step 2 fetches without asking, step 3 joins both reports with no network, and only \
-     step 3's report comes back. A step that fails does not end the others. A step the \
-     model server failed is started once more; a later step is told which of the steps \
-     it is handed gave no report and works from the rest, and is not started when none \
-     of them reported. The result then lists, under the reports that did come back, each \
-     step that gave none with its error and the files saved towards it, so relay only \
-     that work again. Once the model server has failed three steps in a row, the steps \
-     not yet started are not started, and are listed as such. The call is an error only \
-     when no report comes back.";
+     step 3's report comes back. A step that fails does not end the others: a later step \
+     is told which of the steps it is handed gave no report and works from the rest, and \
+     is not started when none of them reported. The result lists, under the reports that \
+     came back, each step that gave none with its error and the files saved towards it, \
+     so relay only that work again.";
 
 const DESCRIPTION_MAP: &str = "For the same work on every item of a list, write one step \
      that carries `over` and `join` beside its `task`, rather than a step per item. That \
@@ -2299,33 +2296,45 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_step_the_model_server_failed_is_started_once_more_and_no_report_at_all_fails_the_call()
-     {
+    async fn a_step_the_model_server_failed_is_started_once_more_and_none_after_three_in_a_row() {
         let dir = tempfile::tempdir().unwrap();
-        let server_went_away = || LlmError::ServerRestarting("the server went away".into());
-        let sub_agents = [
-            sub_agent_failing_with(server_went_away()),
+        let failing =
+            || sub_agent_failing_with(LlmError::ServerRestarting("the server went away".into()));
+        let mut sub_agents = vec![
+            failing(),
             Arc::new(ScriptedBackend::default().then_replying("the lock is never taken")),
-            sub_agent_failing_with(server_went_away()),
-            sub_agent_failing_with(server_went_away()),
-            Arc::new(ScriptedBackend::default().then_replying("never asked")),
         ];
+        sub_agents.extend((0..6).map(|_| failing()));
+        sub_agents.push(Arc::new(
+            ScriptedBackend::default().then_replying("never asked"),
+        ));
         let relay = relay_tool(&sub_agents_handed_out(&sub_agents), dir.path());
+        let mut steps = vec![json!({
+            "description": "cause", "task": "find the cause", "inputs": [], "agent": "file_review",
+        })];
+        steps.extend((1..=4).map(|fix| {
+            json!({
+                "description": format!("fix {fix}"),
+                "task": "propose a fix",
+                "inputs": [],
+                "agent": "file_review",
+                "after": [1],
+            })
+        }));
 
         let output = relay
-            .invoke(&TurnContext::default(), json!({
-                "steps": [
-                    {"description": "cause", "task": "find the cause", "inputs": [], "agent": "file_review"},
-                    {"description": "fix", "task": "propose a fix", "inputs": [], "agent": "file_review"},
-                ],
-            }))
+            .invoke(&TurnContext::default(), json!({ "steps": steps }))
             .await
             .unwrap();
 
         let result = &output.output;
         assert_ne!(output.exit_code, 0, "{result}");
-        assert!(
-            result.starts_with("[error] relay: step 2 of 2: sub-agent failed: "),
+        assert!(result.starts_with("[error] relay: step "), "{result}");
+        let ended_as = |reason: &str| result.lines().filter(|line| line.contains(reason)).count();
+        assert_eq!(ended_as(" of 5: sub-agent failed: "), 3, "{result}");
+        assert_eq!(
+            ended_as(" of 5: not started: the model server failed the last 3 runs"),
+            1,
             "{result}"
         );
         let saved = result
@@ -2338,52 +2347,7 @@ pub(crate) mod tests {
             .iter()
             .map(|sub_agent| sub_agent.seen().users.len())
             .collect();
-        assert_eq!(started_on, [1, 1, 1, 1, 0]);
-    }
-
-    #[tokio::test]
-    async fn steps_are_no_longer_started_once_the_model_server_has_failed_three_in_a_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut sub_agents: Vec<Arc<ScriptedBackend>> = (0..6)
-            .map(|_| {
-                sub_agent_failing_with(LlmError::ServerRestarting("the server went away".into()))
-            })
-            .collect();
-        sub_agents.push(Arc::new(
-            ScriptedBackend::default().then_replying("never asked"),
-        ));
-        let relay = relay_tool(&sub_agents_handed_out(&sub_agents), dir.path());
-        let steps: Vec<Value> = (1..=5)
-            .map(|part| {
-                json!({
-                    "description": format!("part {part}"),
-                    "task": "review the part",
-                    "inputs": [],
-                    "agent": "file_review",
-                    "after": [],
-                })
-            })
-            .collect();
-
-        let output = relay
-            .invoke(&TurnContext::default(), json!({ "steps": steps }))
-            .await
-            .unwrap();
-
-        let result = &output.output;
-        assert_ne!(output.exit_code, 0, "{result}");
-        let ended_as = |reason: &str| result.lines().filter(|line| line.contains(reason)).count();
-        assert_eq!(ended_as(" of 5: sub-agent failed: "), 3, "{result}");
-        assert_eq!(
-            ended_as(" of 5: not started: the model server failed the last 3 runs"),
-            2,
-            "{result}"
-        );
-        let started_on: Vec<usize> = sub_agents
-            .iter()
-            .map(|sub_agent| sub_agent.seen().users.len())
-            .collect();
-        assert_eq!(started_on, [1, 1, 1, 1, 1, 1, 0]);
+        assert_eq!(started_on, [1, 1, 1, 1, 1, 1, 1, 1, 0]);
     }
 
     #[tokio::test]

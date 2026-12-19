@@ -100,8 +100,7 @@ impl AgentRunsRecorder {
         }
     }
 
-    /// End run `step`, counted from 1, unless it has ended; one that never started ends
-    /// as failed without starting.
+    /// End run `step`, counted from 1, unless it has ended.
     fn end(&mut self, step: u32, end: &RelayStepEnd, duration_ms: u64) {
         let Some(run) = self.run_mut(step) else {
             return;

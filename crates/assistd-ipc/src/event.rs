@@ -345,7 +345,7 @@ pub enum EventBody {
     /// A step that ended as failed may start once more, with a new `sub_agent`.
     RelayStepStarted { step: u32, sub_agent: AgentId },
     /// Step `step` of that relay's plan ended, `duration_ms` after it started. One that
-    /// never started ends as failed, when the steps it waited on left it nothing to run on.
+    /// never started ends as failed.
     RelayStepEnded {
         step: u32,
         end: RelayStepEnd,

@@ -231,8 +231,7 @@ impl RelayStepTrace {
         }
     }
 
-    /// End it, unless it has ended; one that never started ends as failed without
-    /// starting.
+    /// End it, unless it has ended.
     fn finish(&mut self, outcome: RelayStepEnd, elapsed: Duration) {
         if matches!(self.state, StepState::Finished { .. }) {
             return;
