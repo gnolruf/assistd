@@ -5,17 +5,31 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// One step of a relay's plan, as announced before any step runs.
+/// One step of a relay's plan, as announced before any step runs, or one part of a map
+/// step, as announced once its list is known.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelayStepPlan {
     /// A few words naming the work, for a client to show.
     pub description: String,
+    /// For an item of a map, the item alone: its step holds the task they share.
     pub task: String,
     /// The name of the kind of sub-agent the step runs, such as `web_research`.
     pub agent: String,
     /// The numbers, counted from 1, of the earlier steps whose reports it is handed, in
     /// ascending order; empty for a step handed none.
     pub after: Vec<u32>,
+    /// Set on a step run once per item of a list, by a sub-agent each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<RelayMap>,
+}
+
+/// What a map step runs across, and how the reports of its items become one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelayMap {
+    /// The list as the call names it, for a client to show.
+    pub over: String,
+    /// The task of each sub-agent that joins reports.
+    pub join: String,
 }
 
 /// How a relay step ended.

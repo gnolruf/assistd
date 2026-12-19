@@ -42,7 +42,7 @@ pub use documents::{
     TranscriptionDeps, TranscriptionRun, document_indexing, remove_dropped_roots, system_prompt,
     transcribe_while_permitted,
 };
-pub use orchestration::{AnswerDirs, RelayDeps};
+pub use orchestration::{AnswerDirs, PlanLimits, RelayDeps};
 pub use recovery::{
     Component, StatusSeverity, drain_join_set, install_panic_hook, spawn_supervised,
 };

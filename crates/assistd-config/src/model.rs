@@ -92,7 +92,7 @@ impl Default for ModelConfig {
             name: "unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M"
                 .parse()
                 .expect("the default model name is not blank"),
-            context_length: nz32(8192),
+            context_length: nz32(32768),
             parallel: bounded(1),
             server_binary: "llama-server"
                 .parse()

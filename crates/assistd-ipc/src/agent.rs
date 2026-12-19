@@ -76,6 +76,12 @@ pub enum LlmEvent {
     /// The `relay` tool call in flight validated its plan; a single-task relay is a plan
     /// of one step.
     RelayPlanned { steps: Vec<RelayStepPlan> },
+    /// Map step `step` of the running relay's plan turned into `parts`, numbered on from
+    /// the last step or part announced: its items, then the sub-agents that join them.
+    RelayMapExpanded {
+        step: u32,
+        parts: Vec<RelayStepPlan>,
+    },
     /// Step `step` of the running relay's plan, counted from 1, handed its task to
     /// sub-agent `agent`.
     RelayStepStarted { step: u32, agent: AgentId },

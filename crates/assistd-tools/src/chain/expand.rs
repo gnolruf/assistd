@@ -41,6 +41,15 @@ enum Component {
     Glob(Pattern),
 }
 
+impl Component {
+    fn literal(&self) -> Option<&str> {
+        match self {
+            Self::Literal(name) => Some(name),
+            Self::Glob(_) => None,
+        }
+    }
+}
+
 /// A glob expanded one component at a time, counting every directory entry
 /// it reads against [`MAX_GLOB_ENTRIES`].
 struct GlobWalk<'a> {
@@ -113,6 +122,13 @@ pub async fn expand_args(words: &[Word], scope: &FileScope) -> Result<Vec<Word>,
     tokio::task::spawn_blocking(move || expand_words(&words, &scope)).await?
 }
 
+/// The paths the glob `pattern` names in `scope`, in name order: none when nothing
+/// matches it or it holds no wildcard. Reads directories, so call it on the blocking pool.
+pub fn glob_paths(pattern: &str, scope: &FileScope) -> Result<Vec<PathBuf>, ExpandError> {
+    let matched = expand_glob(pattern, scope)?.unwrap_or_default();
+    Ok(matched.into_iter().map(PathBuf::from).collect())
+}
+
 fn expand_words(words: &[Word], scope: &FileScope) -> Result<Vec<Word>, ExpandError> {
     let mut args = Vec::with_capacity(words.len());
     for word in words {
@@ -145,13 +161,9 @@ fn expand_glob(pattern: &str, scope: &FileScope) -> Result<Option<Vec<String>>, 
         scope,
         entries_read: 0,
     };
-    let root = if pattern.starts_with('/') {
-        PathBuf::from("/")
-    } else {
-        PathBuf::new()
-    };
-    let mut paths = vec![root];
-    for component in &components {
+    let (start, matched) = walk_start(pattern, &components);
+    let mut paths = vec![start];
+    for component in matched {
         paths = walk.descend(&paths, component)?;
     }
     if pattern.ends_with('/') {
@@ -167,6 +179,20 @@ fn expand_glob(pattern: &str, scope: &FileScope) -> Result<Option<Vec<String>>, 
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     Ok((!matches.is_empty()).then_some(matches))
+}
+
+/// Where the walk of `pattern` starts and the components it matches from there. The
+/// names before the first wildcard are joined unread: a confined scope holds the
+/// directory they name without holding the ones above it.
+fn walk_start<'a>(pattern: &str, components: &'a [Component]) -> (PathBuf, &'a [Component]) {
+    let named: Vec<&str> = components.iter().map_while(Component::literal).collect();
+    let mut start = if pattern.starts_with('/') {
+        PathBuf::from("/")
+    } else {
+        PathBuf::new()
+    };
+    start.extend(&named);
+    (start, &components[named.len()..])
 }
 
 fn parse_components(pattern: &str) -> Option<Vec<Component>> {
@@ -198,10 +224,12 @@ fn collapse_stars(piece: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::Arc;
 
     use tempfile::{TempDir, tempdir};
 
     use super::*;
+    use crate::policy::ConfinedRoot;
 
     fn fixture() -> TempDir {
         let dir = tempdir().expect("tempdir");
@@ -245,6 +273,22 @@ mod tests {
             expanded(Word::bare(joined(&dir, ".*.toml"))),
             [joined(&dir, ".hidden.toml")]
         );
+    }
+
+    #[test]
+    fn glob_written_from_the_root_expands_in_a_confined_scope() {
+        let dir = fixture();
+        let root = dir.path().canonicalize().expect("canonical root");
+        let confined = ConfinedRoot::open(root.clone(), root.join("sub")).expect("open root");
+        let scope = FileScope::Confined(Arc::new(confined));
+        let pattern = Word::bare(root.join("*.toml").to_string_lossy());
+        let matched: Vec<String> = expand_words(&[pattern], &scope)
+            .expect("expansion within budget")
+            .into_iter()
+            .map(|word| word.text)
+            .collect();
+        let named = |name: &str| root.join(name).to_string_lossy().into_owned();
+        assert_eq!(matched, [named("alpha.toml"), named("beta.toml")]);
     }
 
     #[test]

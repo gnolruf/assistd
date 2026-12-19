@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use assistd_config::{AgentName, AgentSpec, AgentTool, ToolsOutputConfig};
+use assistd_config::{AgentName, AgentSpec, AgentTool, AgentsConfig, ToolsOutputConfig};
 use assistd_ipc::Access;
 use assistd_llm::SlotStash;
 use assistd_memory::SessionId;
@@ -34,6 +34,7 @@ mod checks;
 mod follow_up;
 mod fork;
 mod lane;
+mod map;
 mod plan;
 mod quarantined;
 mod report;
@@ -44,7 +45,7 @@ pub(crate) mod test_lane;
 pub use answers::AnswerDirs;
 pub(crate) use answers::delete_answer_files;
 pub(crate) use brief::USER_IMAGE_PREFIX;
-pub(crate) use call::{MAX_PLAN_STEPS, MAX_RELAY_DEPTH};
+pub(crate) use call::MAX_RELAY_DEPTH;
 pub(crate) use sizing::text_tokens;
 
 /// The result of a call whose web steps the user declined.
@@ -54,6 +55,63 @@ pub(crate) const WEB_RELAY_DECLINED: &str =
 /// Share of the history budget, in percent, the answers a call returns may take together
 /// in the history they are returned to.
 const RESULT_PERCENT: u64 = 25;
+
+/// Share of the most steps a plan may have, in percent, that a plan for a small task
+/// keeps to, and the fewest that share comes to.
+const SMALL_PLAN_PERCENT: usize = 10;
+const SMALL_PLAN_FLOOR: usize = 3;
+
+/// The same for a plan for a medium task.
+const MEDIUM_PLAN_PERCENT: usize = 30;
+const MEDIUM_PLAN_FLOOR: usize = 6;
+
+/// How much one `relay` call may plan.
+#[derive(Debug, Clone, Copy)]
+pub struct PlanLimits {
+    max_steps: usize,
+    max_map_items: usize,
+}
+
+impl PlanLimits {
+    /// Most steps one plan may have.
+    pub(crate) fn max_steps(self) -> usize {
+        self.max_steps
+    }
+
+    /// Most items one map step may run over.
+    pub(crate) fn max_map_items(self) -> usize {
+        self.max_map_items
+    }
+
+    /// Most steps the model is told to plan for a small task.
+    pub(crate) fn small_plan_steps(self) -> usize {
+        self.share(SMALL_PLAN_PERCENT, SMALL_PLAN_FLOOR)
+    }
+
+    /// Most steps the model is told to plan for a medium task.
+    pub(crate) fn medium_plan_steps(self) -> usize {
+        self.share(MEDIUM_PLAN_PERCENT, MEDIUM_PLAN_FLOOR)
+    }
+
+    /// `percent` of the most steps, rounded up, no fewer than `floor` and no more than
+    /// the most.
+    fn share(self, percent: usize, floor: usize) -> usize {
+        (self.max_steps * percent)
+            .div_ceil(100)
+            .max(floor)
+            .min(self.max_steps)
+    }
+}
+
+impl From<&AgentsConfig> for PlanLimits {
+    fn from(config: &AgentsConfig) -> Self {
+        let count = |configured: u32| usize::try_from(configured).unwrap_or(usize::MAX);
+        Self {
+            max_steps: count(config.max_plan_steps.get()),
+            max_map_items: count(config.max_map_items.get()),
+        }
+    }
+}
 
 /// What a relay needs beyond the policy the main tools are built with.
 #[derive(Debug)]
@@ -71,6 +129,7 @@ pub struct RelayDeps {
     pub answers: AnswerDirs,
     /// The active session.
     pub session: watch::Receiver<SessionId>,
+    pub limits: PlanLimits,
 }
 
 /// The policy a relay's quarantine holds its commands to.
@@ -211,6 +270,11 @@ impl Orchestrator {
                 .any(|started| self.reaches_host_data(started))
     }
 
+    /// How much one call may plan.
+    pub(crate) fn limits(&self) -> PlanLimits {
+        self.deps.limits
+    }
+
     /// The history budget of each sub-agent, in tokens.
     pub(crate) fn subagent_context_tokens(&self) -> u64 {
         u64::from(self.deps.subagent_context_tokens)
@@ -220,7 +284,7 @@ impl Orchestrator {
     /// name the argument that is missing, malformed or not allowed with the others, and
     /// refuse a sub-agent a fork.
     pub(crate) fn parse(&self, args: &Value, scope: &FileScope) -> Result<Call, ToolError> {
-        match Call::parse(args, &self.agents, scope)? {
+        match Call::parse(args, &self.agents, scope, self.limits())? {
             Call::Fork(_) if !self.serves_main_agent() => Err(ToolError::InvalidArgs(
                 "a sub-agent cannot fork: `agent` must name one of the kinds this tool lists"
                     .into(),

@@ -173,7 +173,14 @@ pub(crate) const SECTIONS: &[Section] = &[
         &[],
         &[setting("mcp.servers")],
     ),
-    agent_list(Tab::Tools, "Sub-agents"),
+    agent_list(
+        Tab::Tools,
+        "Sub-agents",
+        &[
+            setting("agents.max_plan_steps"),
+            setting("agents.max_map_items"),
+        ],
+    ),
     section(Tab::General, "Memory", &[setting("memory.enabled")]),
     feature(
         Tab::General,
@@ -308,10 +315,10 @@ const fn section(tab: Tab, title: &'static str, settings: &'static [Setting]) ->
     }
 }
 
-const fn agent_list(tab: Tab, title: &'static str) -> Section {
+const fn agent_list(tab: Tab, title: &'static str, settings: &'static [Setting]) -> Section {
     Section {
         lists_agents: true,
-        ..section(tab, title, &[])
+        ..section(tab, title, settings)
     }
 }
 

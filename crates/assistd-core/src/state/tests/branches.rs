@@ -1,7 +1,10 @@
+use chrono::DateTime;
 use serde_json::{Value, json};
 
 use assistd_ipc::{RelayStepEnd, RelayStepPlan};
-use assistd_memory::{AgentRunRecord, PersistedAgentRun, RunMessage, ToolOutcome, ToolTrace};
+use assistd_memory::{
+    AgentRunRecord, PersistedAgentRun, RunKind, RunMessage, ToolOutcome, ToolTrace,
+};
 
 use super::*;
 use crate::relay::tests::{leave_in_out, relay_tool};
@@ -384,6 +387,7 @@ fn tool_calls(row: &HistoryRow) -> &[PersistedToolCall] {
 #[derive(Debug, PartialEq)]
 enum RelayShown {
     Planned(Vec<RelayStepPlan>),
+    Expanded(u32, Vec<RelayStepPlan>),
     Started(u32),
     Said(String),
     Ran {
@@ -402,6 +406,9 @@ fn relay_shown(events: &[Event]) -> Vec<RelayShown> {
         match (event.agent.as_slice(), &event.body) {
             ([], EventBody::RelayPlanned { steps }) => {
                 shown.push(RelayShown::Planned(steps.clone()));
+            }
+            ([], EventBody::RelayMapExpanded { step, parts }) => {
+                shown.push(RelayShown::Expanded(*step, parts.clone()));
             }
             ([], EventBody::RelayStepStarted { step, .. }) => {
                 shown.push(RelayShown::Started(*step));
@@ -523,6 +530,7 @@ fn answered_run(reply: &str, own: Vec<PersistedAgentRun>) -> PersistedAgentRun {
     };
     let message = |message, agent_runs| RunMessage {
         message,
+        created_at: DateTime::UNIX_EPOCH,
         trace: ToolTrace {
             agent_runs,
             ..ToolTrace::default()
@@ -538,6 +546,7 @@ fn answered_run(reply: &str, own: Vec<PersistedAgentRun>) -> PersistedAgentRun {
         Vec::new(),
     ));
     PersistedAgentRun {
+        kind: RunKind::Step,
         description: reply.into(),
         task: "the task".into(),
         agent: "file_review".into(),
@@ -660,5 +669,58 @@ async fn a_relay_with_a_join_replays_the_plan_it_streamed() {
     };
     let after: Vec<&[u32]> = plan.iter().map(|step| step.after.as_slice()).collect();
     assert_eq!(after, [&[][..], &[], &[1, 2]]);
+    assert_eq!(relay_shown(&replayed), shown);
+}
+
+#[tokio::test]
+async fn a_relay_with_a_map_replays_the_parts_it_streamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub_agents = ["One.", "Two.", "Three.", "One and two.", "All three."].map(|answer| {
+        Arc::new(ScriptedBackend::default().then_replying(answer)) as Arc<dyn LlmBackend>
+    });
+    let relay_call = ToolCall {
+        id: "c-relay".into(),
+        name: "relay".into(),
+        arguments: json!({
+            "description": "sum up",
+            "task": "summarise the chapter",
+            "agent": "file_review",
+            "over": ["chapter one", "chapter two", "chapter three"],
+            "join": "merge the summaries",
+        }),
+    };
+    let backend = Arc::new(
+        ScriptedBackend::new([Step::tool_calls([relay_call])])
+            .then_replying("Summed up.")
+            .handing_out(sub_agents),
+    );
+    let mut tools = ToolRegistry::default();
+    tools.register(relay_tool(&backend, dir.path()));
+    let (state, _conv, _session, _branch) = branch_state_with(backend, Arc::new(tools)).await;
+
+    let (res, streamed) = dispatch(&state, query("rq", "what is the book about?")).await;
+    res.unwrap();
+    state.transcript.drain_inflight().await;
+    let switch = RequestBody::Switch {
+        target: "main".into(),
+    };
+    let (res, replayed) = dispatch(&state, Request::new("rs", switch)).await;
+    res.unwrap();
+
+    let shown = relay_shown(&streamed);
+    let [
+        RelayShown::Planned(plan),
+        RelayShown::Expanded(1, parts),
+        ..,
+        RelayShown::Ended(1, RelayStepEnd::Answered { .. }),
+    ] = shown.as_slice()
+    else {
+        panic!("{shown:?}");
+    };
+    let [map] = plan.as_slice() else {
+        panic!("{plan:?}");
+    };
+    assert!(map.map.is_some(), "{map:?}");
+    assert_eq!(parts.len(), 5);
     assert_eq!(relay_shown(&replayed), shown);
 }

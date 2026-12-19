@@ -8,7 +8,7 @@ pub mod expand;
 pub mod parser;
 
 pub use executor::{OUTPUT_MAX, execute};
-pub use expand::expand_args;
+pub use expand::{expand_args, glob_paths};
 pub use parser::{MAX_OPERATORS, ParseError, Redirection, parse_chain};
 
 /// One argv entry as written, plus whether any part of it was quoted.

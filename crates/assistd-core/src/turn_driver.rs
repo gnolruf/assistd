@@ -153,6 +153,7 @@ impl TurnTranslator {
                     .await;
             }
             LlmEvent::RelayPlanned { .. }
+            | LlmEvent::RelayMapExpanded { .. }
             | LlmEvent::RelayStepStarted { .. }
             | LlmEvent::RelayStepEnded { .. }
             | LlmEvent::FromAgent { .. } => self.agent_runs.record(event),
@@ -428,6 +429,7 @@ fn wire_body(event: LlmEvent) -> Option<EventBody> {
             result: *result,
         },
         LlmEvent::RelayPlanned { steps } => EventBody::RelayPlanned { steps },
+        LlmEvent::RelayMapExpanded { step, parts } => EventBody::RelayMapExpanded { step, parts },
         LlmEvent::RelayStepStarted { step, agent } => EventBody::RelayStepStarted {
             step,
             sub_agent: agent,

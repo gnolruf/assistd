@@ -173,6 +173,7 @@ impl App {
             | EventBody::ToolCall { .. }
             | EventBody::ToolResult { .. }
             | EventBody::RelayPlanned { .. }
+            | EventBody::RelayMapExpanded { .. }
             | EventBody::RelayStepStarted { .. }
             | EventBody::RelayStepEnded { .. }
             | EventBody::ConfirmRequest { .. }
@@ -552,6 +553,7 @@ fn turn_scoped_id(ev: &Event) -> Option<&str> {
                 | EventBody::ToolCall { .. }
                 | EventBody::ToolResult { .. }
                 | EventBody::RelayPlanned { .. }
+                | EventBody::RelayMapExpanded { .. }
                 | EventBody::RelayStepStarted { .. }
                 | EventBody::RelayStepEnded { .. }
                 | EventBody::ConfirmRequest { .. }

@@ -538,13 +538,27 @@ What is the relay's own stays an event of its tool call, sent under the path
 of the agent that made the call: `RelayPlanned` with
 the plan, each step with the `after` it was parsed to, `RelayStepStarted`
 naming the sub-agent a step was handed to, and `RelayStepEnded` with the
-answer file or the failure and how long the step ran. The TUI reduces a
+answer file or the failure and how long the step ran. A map step is announced
+with its list and its join, never starts, and turns into parts with
+`RelayMapExpanded`, which names it and lists them in order: its items, each
+with the item as its task, then the joins, each with the parts it joins in
+`after`. A part is numbered on from the plan's last step or the last part
+announced before it, so the events that start and end a step carry a part
+unchanged, and the map step ends with an event of its own once its last part
+has. The TUI reduces a
 sub-agent's events with the code that reduces a turn's and draws the `relay`
 tool block from them: one line per sub-agent, numbered when its step waits on
 another or is waited on, with the steps it is handed (`after 1, 2`, or
 `after none`) unless that is just the step before it. A running sub-agent
 shows its latest turns beneath its line and a finished one how it ended;
 expanded, the block lists every turn and the file each report was saved to.
+A map step is one line that counts the items that have ended (`12 of 30`).
+While it runs its parts are listed beneath it, one line each, marked with
+their place in the map, items first; a running part alone has its latest
+turns under it. The list takes at most fifteen rows, kept around the part
+that is running, with a row for those cut above (`… 4 earlier`) and one for
+those cut below. Once the step ends the list goes, and expanding the block
+shows every part with its turns.
 A turn that is itself a relay is drawn as that relay's sub-agents, indented
 under the line of the sub-agent that called it and marked by the same rules,
 so a tree of agents shows as one: among a running sub-agent's latest turns,
@@ -554,12 +568,14 @@ so none of it reaches the main history. Each run
 is stored with the relay's tool result: a row in `agent_runs`, which keeps its
 `after`, and its history as messages of its own, drafted from its events by
 the code that drafts a turn's and written in the tool result's transaction.
+A map step's row holds its list and its join and has no history; its parts
+are rows after the plan's steps, each naming the map step it is a run of.
 They sit on no branch and are never embedded. The runs a sub-agent's own relay
 started are stored the same way with that relay's tool result, which is a
 message of the sub-agent's run, so the rows form the tree that ran. Branch
 replay sends them after
 the relay's `HistoryEntry` as the relay's own events again, the plan with each
-step's `after` as it was streamed, and each stored message as a `HistoryEntry`
+step's `after` as it was streamed, each map step's parts, and each stored message as a `HistoryEntry`
 that carries the path to its sub-agent, the stored step numbers standing in
 for the ids; the runs under a run's `relay` message follow that message.
 
@@ -736,15 +752,16 @@ call: a plan, a fork, a follow-up. Its files are the stages of a call:
 
 | In `run`            | In `orchestration/`                    | Holds                                                        |
 |---------------------|----------------------------------------|--------------------------------------------------------------|
-| `chain/parser.rs`   | `call.rs`, `brief.rs`                  | a call as parsed: a plan's steps, a fork's brief, a follow-up |
+| `chain/parser.rs`   | `call.rs`, `brief.rs`, `map.rs`        | a call as parsed: a plan's steps, a map's list and parts, a fork's brief, a follow-up |
 | `policy/`           | `checks.rs`, `sizing.rs`               | what is checked before a plan starts                         |
 | `chain/executor.rs` | `plan.rs`, `fork.rs`, `follow_up.rs`, `lane.rs` | running a plan, a fork and a follow-up              |
 | `commands/`         | `quarantined.rs`                       | a sub-agent in its quarantine: its tools and its prompt      |
 | `presentation`      | `report.rs`, `answers.rs`, `artifacts.rs` | the `RelayReport`, the saved answer and the kept files    |
 
 The model starts a sub-agent with the `relay` tool (`description`, `task`,
-`inputs`, `agent`, or `steps`: a plan of up to 16 such steps, each of which
-may name in `after` the earlier steps it is handed), registered in
+`inputs`, `agent`, or `steps`: a plan of such steps, at most
+`agents.max_plan_steps` of them, each of which may name in `after` the earlier
+steps it is handed and may be a map, with `over` and `join`), registered in
 `assistd-core` beside `run` whenever tools are. `agent` names an `AgentSpec`
 of `assistd-config`: its name, when the model should pick it, its own
 instructions, which follow the part of its system prompt the daemon writes,
@@ -880,6 +897,33 @@ The tool result is the rendered `RelayReport` of each sink, the steps no later
 step names in `after`: one for a chain, and several in step order, each under
 a line naming its step. The model joins a fan-out itself by leaving several
 sinks, or has a sub-agent join it with a step whose `after` names several.
+
+A step with `over` is a map: the daemon runs its `task` once per item of a
+list, each on a sub-agent of the step's kind, and joins their reports with
+sub-agents started on its `join`. The list is written in the call, as paths,
+globs matched within one file name, or lines of text; or it is a file an
+earlier step leaves in its `out`, one item a line, which the map then waits
+for. A line of such a file is a file only when it names one that step was
+handed or left, opened so that no `..` or symlink leads out of it, and any
+other line is text: a sub-agent's list cannot hand its caller's other files
+on. A path item is an input of its sub-agent, beside the step's own `inputs`,
+and each item's inputs are held to the size one sub-agent reads through. A
+list of more than `agents.max_map_items` is refused: a written one before
+anything starts, with a glob counted by what it matches, and a step's when it
+is read. An item is handed what the step's `after` names; a join is handed
+the reports of the parts it joins, as many as each still get a usable share
+of what handed reports take, and joins join in turn until one report is left,
+which is the step's. The parts run through the loop that orders a plan's
+steps, on the plan's seats, and a part that fails ends the step and the plan
+as a failed step does, its error naming what the parts before it saved.
+
+`PlanLimits` carries the two `[agents]` settings to the parser and into the
+tool's description, which gives the model three sizes to plan within: a small
+task a tenth of `max_plan_steps` and at least 3, a medium one three tenths and
+at least 6, a large one all of it, with what to count to tell them apart and
+medium as the size to take when it cannot. The sizes are advice and the
+maximum is the only one enforced, on each plan of a tree by itself.
+
 A quarantine is removed once its step has reported, unless the step is a
 sink. A failed step ends
 the plan as a failed tool result, not a failed turn. The answers of the steps
@@ -953,8 +997,9 @@ a brief.
 sub-agent at the fourth is not offered `relay`, and its prompt says it cannot
 hand work on, so an agent that names itself knows from its first step that it
 is a leaf. The number of runs under one call of the main agent is not capped:
-a tree is bounded by the depth, the 16 steps of a plan and the tool steps of
-each run, and ends early only when the turn or the task run is cancelled,
+a tree is bounded by the depth, the steps of a plan, the items of a map and
+the tool steps of each run, and ends early only when the turn or the task run
+is cancelled,
 which drops every level's futures with the main agent's tool call.
 
 The taint rules are those of the edges above, with the calling sub-agent's

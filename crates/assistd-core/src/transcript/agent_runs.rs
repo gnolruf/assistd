@@ -4,9 +4,12 @@
 use std::mem;
 use std::time::Instant;
 
+use chrono::Utc;
+
 use assistd_ipc::{AgentId, LlmEvent, RelayStepEnd, RelayStepPlan};
 use assistd_memory::{
-    AgentRunRecord, BranchSummary, PersistedAgentRun, PersistedMessage, RunMessage, Seq, ToolTrace,
+    AgentRunRecord, BranchSummary, PersistedAgentRun, PersistedMessage, RunKind, RunMessage, Seq,
+    ToolTrace,
 };
 use assistd_utils::time::saturating_millis;
 
@@ -16,14 +19,16 @@ use super::seq_ledger::{RowRole, SeqLedger};
 /// How a run still going when its tool call ended is stored.
 const STOPPED_MESSAGE: &str = "stopped before it reported";
 
-/// The runs an agent's tool call in flight planned and what each has done so far; none
-/// until the call announces its plan.
+/// The runs an agent's tool call in flight planned and what each has done so far: its
+/// plan's steps, then the parts of each map step as it turned into them; none until the
+/// call announces its plan.
 #[derive(Default)]
 pub(crate) struct AgentRunsRecorder {
     runs: Vec<RunRecorder>,
 }
 
 struct RunRecorder {
+    kind: RunKind,
     description: String,
     task: String,
     agent: String,
@@ -46,6 +51,10 @@ enum RunProgress {
         agent: AgentId,
         started_at: Instant,
     },
+    /// A map step whose parts are under way.
+    Expanded {
+        started_at: Instant,
+    },
     Ended {
         end: RelayStepEnd,
         duration_ms: u64,
@@ -58,7 +67,19 @@ impl AgentRunsRecorder {
     pub(crate) fn record(&mut self, event: &LlmEvent) {
         match event {
             LlmEvent::RelayPlanned { steps } => {
-                self.runs = steps.iter().map(RunRecorder::pending).collect();
+                self.runs = steps.iter().map(RunRecorder::planned).collect();
+            }
+            LlmEvent::RelayMapExpanded { step, parts } => {
+                if let Some(map) = self.run_mut(*step) {
+                    map.progress = RunProgress::Expanded {
+                        started_at: Instant::now(),
+                    };
+                }
+                let of = *step;
+                let parts = parts
+                    .iter()
+                    .map(|part| RunRecorder::pending(part, RunKind::Part { of }));
+                self.runs.extend(parts);
             }
             LlmEvent::RelayStepStarted { step, agent } => {
                 if let Some(run) = self.run_mut(*step) {
@@ -87,7 +108,7 @@ impl AgentRunsRecorder {
         let Some(run) = self.run_mut(step) else {
             return;
         };
-        if let RunProgress::Running { .. } = run.progress {
+        if let RunProgress::Running { .. } | RunProgress::Expanded { .. } = run.progress {
             run.progress = RunProgress::Ended {
                 end: end.clone(),
                 duration_ms,
@@ -118,8 +139,15 @@ impl AgentRunsRecorder {
 }
 
 impl RunRecorder {
-    fn pending(plan: &RelayStepPlan) -> Self {
+    /// A step of a plan as announced.
+    fn planned(plan: &RelayStepPlan) -> Self {
+        let kind = plan.map.clone().map_or(RunKind::Step, RunKind::Map);
+        Self::pending(plan, kind)
+    }
+
+    fn pending(plan: &RelayStepPlan, kind: RunKind) -> Self {
         Self {
+            kind,
             description: plan.description.clone(),
             task: plan.task.clone(),
             agent: plan.agent.clone(),
@@ -178,6 +206,7 @@ impl RunRecorder {
                 }
             }
             LlmEvent::RelayPlanned { .. }
+            | LlmEvent::RelayMapExpanded { .. }
             | LlmEvent::RelayStepStarted { .. }
             | LlmEvent::RelayStepEnded { .. }
             | LlmEvent::FromAgent { .. } => self.agent_runs.record(event),
@@ -193,21 +222,28 @@ impl RunRecorder {
     fn push_leaving(&mut self, message: PersistedMessage, trace: ToolTrace) {
         let seq = Seq(i64::try_from(self.messages.len()).unwrap_or(i64::MAX));
         self.ledger.record(RowRole::of(&message), Some(seq));
-        self.messages.push(RunMessage { message, trace });
+        self.messages.push(RunMessage {
+            message,
+            created_at: Utc::now(),
+            trace,
+        });
     }
 
     fn finish(self) -> PersistedAgentRun {
         let ended = match self.progress {
             RunProgress::Pending => None,
-            RunProgress::Running { started_at, .. } => Some((
-                RelayStepEnd::Failed {
-                    message: STOPPED_MESSAGE.into(),
-                },
-                saturating_millis(started_at.elapsed()),
-            )),
+            RunProgress::Running { started_at, .. } | RunProgress::Expanded { started_at } => {
+                Some((
+                    RelayStepEnd::Failed {
+                        message: STOPPED_MESSAGE.into(),
+                    },
+                    saturating_millis(started_at.elapsed()),
+                ))
+            }
             RunProgress::Ended { end, duration_ms } => Some((end, duration_ms)),
         };
         PersistedAgentRun {
+            kind: self.kind,
             description: self.description,
             task: self.task,
             agent: self.agent,
@@ -242,6 +278,7 @@ mod tests {
                 task: (*task).into(),
                 agent: "file_review".into(),
                 after: Vec::new(),
+                map: None,
             })
             .collect();
         LlmEvent::RelayPlanned { steps }

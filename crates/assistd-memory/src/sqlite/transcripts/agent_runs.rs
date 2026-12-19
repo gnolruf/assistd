@@ -9,16 +9,16 @@ use std::path::PathBuf;
 use rusqlite::types::{FromSqlError, Type};
 use rusqlite::{Connection, Row, Transaction};
 
-use assistd_ipc::{Access, RelayStepEnd};
+use assistd_ipc::{Access, RelayMap, RelayStepEnd};
 
 use crate::{
-    AgentRunRecord, BranchId, BranchSummary, MessageId, PersistedAgentRun, RunMessage, SessionId,
-    ToolTrace, TurnId,
+    AgentRunRecord, BranchId, BranchSummary, MessageId, PersistedAgentRun, RunKind, RunMessage,
+    SessionId, ToolTrace, TurnId,
 };
 
 use super::{
     MESSAGE_COLUMN_COUNT, MESSAGE_COLUMNS, MessageRow, insert_accesses, insert_message,
-    stored_message, summary_at,
+    stored_message, summary_at, timestamp_at,
 };
 
 const OUTCOME_ANSWERED: i64 = 0;
@@ -42,7 +42,6 @@ pub(super) struct RunOwner {
     pub(super) message: MessageId,
     pub(super) session_rowid: i64,
     pub(super) turn: TurnId,
-    pub(super) created_at: i64,
 }
 
 /// The `agent_runs` columns that say how a run ended, `NULL` where it has none.
@@ -78,6 +77,31 @@ impl<'a> EndColumns<'a> {
     }
 }
 
+/// The `agent_runs` columns that say what a run is in its plan, `NULL` for a plain step.
+#[derive(Default)]
+struct KindColumns<'a> {
+    map_step: Option<u32>,
+    map_over: Option<&'a str>,
+    map_join: Option<&'a str>,
+}
+
+impl<'a> KindColumns<'a> {
+    fn of(kind: &'a RunKind) -> Self {
+        match kind {
+            RunKind::Step => Self::default(),
+            RunKind::Map(map) => Self {
+                map_over: Some(&map.over),
+                map_join: Some(&map.join),
+                ..Self::default()
+            },
+            RunKind::Part { of } => Self {
+                map_step: Some(*of),
+                ..Self::default()
+            },
+        }
+    }
+}
+
 /// The rows of the runs on a branch, before each run is given its history and each of
 /// its messages the runs stored with it.
 struct RunRows {
@@ -100,7 +124,8 @@ impl RunRows {
         };
         let mut select = tx.prepare_cached(&format!(
             "{} SELECT r.message_id, r.id, r.task, r.agent, r.outcome, r.failure, r.duration_ms,
-                       r.tokens, r.answer_file, r.description, r.after, t.nested
+                       r.tokens, r.answer_file, r.description, r.after, t.nested,
+                       r.map_step, r.map_over, r.map_join
              FROM tree_runs t JOIN agent_runs r ON r.id = t.id
              ORDER BY r.message_id, r.step",
             tree_runs(RUNS_ON_BRANCH)
@@ -145,8 +170,9 @@ impl RunRows {
     }
 }
 
-/// Store `runs` under `owner`'s tool result, numbering them from 1 in plan order, each
-/// with its summary and its history, under whose tool results go the runs they started.
+/// Store `runs` under `owner`'s tool result, numbering them from 1 in the order given,
+/// each with its summary and its history, under whose tool results go the runs they
+/// started.
 pub(super) fn insert_agent_runs(
     tx: &Transaction<'_>,
     owner: RunOwner,
@@ -154,12 +180,13 @@ pub(super) fn insert_agent_runs(
 ) -> rusqlite::Result<()> {
     for (index, run) in runs.into_iter().enumerate() {
         let columns = EndColumns::of(run.record.as_ref());
+        let kind = KindColumns::of(&run.kind);
         let run_id: i64 = tx
             .prepare_cached(
                 "INSERT INTO agent_runs
                     (message_id, step, task, agent, outcome, failure, duration_ms, tokens,
-                     answer_file, description, after)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     answer_file, description, after, map_step, map_over, map_join)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  RETURNING id",
             )?
             .query_row(
@@ -175,6 +202,9 @@ pub(super) fn insert_agent_runs(
                     columns.answer_file,
                     run.description,
                     after_json(&run.after)?,
+                    kind.map_step,
+                    kind.map_over,
+                    kind.map_join,
                 ],
                 |r| r.get(0),
             )?;
@@ -192,8 +222,13 @@ fn insert_history(
     run_id: i64,
     messages: Vec<RunMessage>,
 ) -> rusqlite::Result<()> {
-    for RunMessage { message, trace } in messages {
-        let row = MessageRow::new(message, owner.created_at);
+    for run_message in messages {
+        let RunMessage {
+            message,
+            created_at,
+            trace,
+        } = run_message;
+        let row = MessageRow::new(message, created_at.timestamp_millis());
         let message = insert_message(tx, owner.session_rowid, owner.turn, Some(run_id), &row)?;
         insert_accesses(tx, message, &trace.accesses)?;
         insert_agent_runs(tx, RunOwner { message, ..owner }, trace.agent_runs)?;
@@ -264,7 +299,7 @@ fn run_histories(
     let mut accesses = run_accesses(tx, branch)?;
     let mut histories: HashMap<i64, Vec<(MessageId, RunMessage)>> = HashMap::new();
     let mut select = tx.prepare_cached(&format!(
-        "{} SELECT {MESSAGE_COLUMNS}, m.run_id
+        "{} SELECT {MESSAGE_COLUMNS}, m.run_id, m.created_at
          FROM tree_runs t JOIN messages m ON m.run_id = t.id
          ORDER BY m.id",
         tree_runs(RUNS_ON_BRANCH)
@@ -272,19 +307,22 @@ fn run_histories(
     let rows = select.query_map(rusqlite::params![branch], |row| {
         Ok((
             row.get::<_, i64>(MESSAGE_COLUMN_COUNT)?,
+            timestamp_at(row, MESSAGE_COLUMN_COUNT + 1)?,
             stored_message(row)?,
         ))
     })?;
     for row in rows {
-        let (run_id, (id, message)) = row?;
+        let (run_id, created_at, (id, message)) = row?;
         let trace = ToolTrace {
             accesses: accesses.remove(&id).unwrap_or_default(),
             agent_runs: Vec::new(),
         };
-        histories
-            .entry(run_id)
-            .or_default()
-            .push((id, RunMessage { message, trace }));
+        let run_message = RunMessage {
+            message,
+            created_at,
+            trace,
+        };
+        histories.entry(run_id).or_default().push((id, run_message));
     }
     Ok(histories)
 }
@@ -353,7 +391,13 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<(MessageId, i64, PersistedAgentRun
             })
         })
         .transpose()?;
+    let kind = match (row.get(12)?, row.get(13)?, row.get(14)?) {
+        (Some(of), _, _) => RunKind::Part { of },
+        (None, Some(over), Some(join)) => RunKind::Map(RelayMap { over, join }),
+        (None, _, _) => RunKind::Step,
+    };
     let run = PersistedAgentRun {
+        kind,
         description: row.get(9)?,
         task: row.get(2)?,
         agent: row.get(3)?,

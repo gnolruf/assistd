@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use assistd_utils::path::{canonical_existing, lexical_clean};
 use serde::{Deserialize, Serialize};
 
+use crate::agents::AgentsConfig;
 use crate::chat::ChatConfig;
 use crate::compositor::CompositorConfig;
 use crate::defaults::CONFIRMATION_PROMPT_SECS;
@@ -51,6 +52,7 @@ pub struct Config {
     pub timeouts: TimeoutsConfig,
     pub notifications: NotificationsConfig,
     pub tasks: TasksConfig,
+    pub agents: AgentsConfig,
 }
 
 impl DescribeSettings for Config {
@@ -69,6 +71,7 @@ impl DescribeSettings for Config {
         timeouts => skip,
         notifications => nested,
         tasks => nested,
+        agents => nested,
     }
 }
 

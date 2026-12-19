@@ -116,6 +116,21 @@ impl FileScope {
             )),
         }
     }
+
+    /// Whether `below` names something inside the directory `dir` with every symlink and
+    /// `..` on the way resolved there: on the host inside `dir` itself, and when confined
+    /// inside the mount or home that holds it.
+    pub fn resolves_beneath(&self, dir: &Path, below: &Path) -> bool {
+        match self {
+            Self::Host => rustix::fs::open(
+                dir,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .is_ok_and(|held| open_confined(&held, below, OFlags::PATH, below).is_ok()),
+            Self::Confined(root) => root.open_to_hand_on(&dir.join(below)).is_ok(),
+        }
+    }
 }
 
 /// The regular file or directory an agent hands on, held open, so that what is checked

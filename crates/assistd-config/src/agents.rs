@@ -12,9 +12,12 @@ use serde::{Deserialize, Serialize};
 use assistd_utils::fs::{open_regular, replace_private_file};
 use assistd_utils::net::normalized_host_name;
 
+use crate::defaults::bounded;
 use crate::errors::{AgentFileError, AgentFileIssue};
 use crate::mcp::McpServerName;
+use crate::settings::{DescribeSettings, describe_fields};
 use crate::top::{CONFIG_DIR_MODE, Config};
+use crate::values::Bounded;
 
 /// Most tool-calling steps one turn of any agent may take.
 pub const MAX_TOOL_STEPS: u32 = 200;
@@ -32,6 +35,42 @@ const AGENTS_DIR: &str = "agents";
 /// Put before an identifier that would otherwise start with a digit.
 const LEADING_DIGIT_PREFIX: &str = "agent_";
 const AGENT_FILE_EXTENSION: &str = "toml";
+
+/// How much work one `relay` call may plan.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AgentsConfig {
+    /// Most steps one plan may have, `1..=200`. The model is told to plan within a tenth
+    /// of it for a small task (at least 3) and three tenths for a medium one (at least
+    /// 6), neither above this number; `1` leaves only single-step relays.
+    pub max_plan_steps: Bounded<1, 200>,
+    /// Most items one map step may run over, `1..=1000`, each a sub-agent run of its
+    /// own. A map over more is refused before any of it starts; `1` runs a map as one
+    /// step.
+    pub max_map_items: Bounded<1, 1000>,
+}
+
+impl DescribeSettings for AgentsConfig {
+    describe_fields! {
+        max_plan_steps => (
+            "most steps in a plan",
+            "Largest plan one relay may run; small and medium plans scale down from it"
+        ),
+        max_map_items => (
+            "most items in a map step",
+            "A step run over a longer list is refused; each item is a sub-agent run"
+        ),
+    }
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        Self {
+            max_plan_steps: bounded(50),
+            max_map_items: bounded(100),
+        }
+    }
+}
 
 /// What a relay's `agent` names: a lowercase ASCII letter, then lowercase letters, digits
 /// or `_`, at most [`MAX_AGENT_NAME_BYTES`] in all.

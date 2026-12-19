@@ -118,10 +118,13 @@ CREATE TABLE accesses (
 CREATE INDEX idx_accesses_message ON accesses(message_id);
 CREATE INDEX idx_accesses_target ON accesses(target);
 
--- One sub-agent run a `relay` tool result's call planned, in plan order. `outcome` is
--- 0 answered, 1 failed, NULL for a run that never started; `answer_file` is where the
--- whole answer was saved; `after` is the JSON array of the `step`s whose reports it was
--- handed. Its messages are the `messages` rows that name it.
+-- One sub-agent run a `relay` tool result's call planned: the plan's steps in order,
+-- then the parts its map steps turned into. `outcome` is 0 answered, 1 failed, NULL for
+-- a run that never started; `answer_file` is where the whole answer was saved; `after`
+-- is the JSON array of the `step`s whose reports it was handed. A map step holds its
+-- list as the call named it in `map_over` and the task that joins the reports in
+-- `map_join`; a part holds in `map_step` the `step` of the map it is one run of. Its
+-- messages are the `messages` rows that name it.
 CREATE TABLE agent_runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -135,7 +138,12 @@ CREATE TABLE agent_runs (
     answer_file BLOB CHECK (length(answer_file) > 0),
     duration_ms INTEGER CHECK (duration_ms >= 0),
     tokens      INTEGER CHECK (tokens >= 0),
+    map_over    TEXT,
+    map_join    TEXT,
+    map_step    INTEGER CHECK (map_step >= 1),
     UNIQUE (message_id, step),
+    CHECK ((map_over IS NULL) = (map_join IS NULL)),
+    CHECK (map_step IS NULL OR map_over IS NULL),
     CHECK ((outcome IS 1) = (failure IS NOT NULL)),
     CHECK ((outcome IS 0) = (answer_file IS NOT NULL)),
     CHECK ((outcome IS NULL) = (duration_ms IS NULL)),

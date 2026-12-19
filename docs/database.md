@@ -160,6 +160,9 @@ erDiagram
         text task
         text agent "the kind of sub-agent, as web_research"
         text after "JSON array of the steps whose reports it was handed"
+        text map_over "a map step's list, as its call named it"
+        text map_join "a map step's task for joining the reports"
+        int map_step "on a part, the step of its map"
         int outcome "0 answered, 1 failed, NULL never ran"
         text failure
         blob answer_file "the saved answer, set when answered"
@@ -281,7 +284,12 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   call named the work with and, in `after`, the `step` numbers of the
   runs whose reports it was handed: none for a fork, a follow-up and a
   step that starts from its task alone, so a plan is stored as the
-  graph it ran as. A run's history is `messages`
+  graph it ran as. A map step's row holds its list and the task that
+  joins the reports in `map_over` and `map_join`, and has no history.
+  The parts it turned into follow the plan's steps, numbered on from
+  them in `step`: each names its map in `map_step`, an item with its
+  item as the task and an empty `after`, a join with the `step`s of the
+  parts it joined. A run's history is `messages`
   rows of its own, the ones whose `run_id` names it: the task as it
   was handed over as a user message, each step as an assistant message
   with its reasoning and tool calls, each result as a tool message
@@ -830,11 +838,11 @@ chunks have no ceiling.
 - The data directory is created `0700` and each database and its
   `-wal`, `-shm`, and `-journal` files are kept `0600`.
 - The schema of `memory.db` is a list of `rusqlite_migration` steps,
-  counted in `PRAGMA user_version`. Version 1 creates every table, and
-  a schema change is a new migration appended after the last: version 2
-  adds `agent_runs.after`, giving each run already stored the step
-  before its own, which is what every step was handed until then.
-  Opening the file applies the steps it has not had.
+  counted in `PRAGMA user_version`. Version 1 creates every table and
+  is the only step. A change made to it in place does not reach a file
+  created before the change, which is deleted for a new one or given
+  the new objects by hand. Opening the file applies the steps it has
+  not had.
 - The daemon refuses to start when `memory.db` cannot be opened or
   migrated, including one whose `user_version` is above the binary's:
   one written by a newer `assistd`, or by a release from before the

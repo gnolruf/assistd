@@ -6,11 +6,12 @@ use assistd_config::AgentTool;
 use assistd_ipc::HostName;
 use assistd_tools::policy::on_blocking_pool;
 use assistd_tools::{
-    Approval, ConfirmSource, ConfirmationRequest, MountedInput, Quarantine, Risk, Summary,
-    ToolError, TurnContext, Unattended,
+    Approval, ConfirmSource, ConfirmationRequest, FileScope, MountedInput, Quarantine, Risk,
+    Summary, ToolError, TurnContext, Unattended,
 };
 
 use super::call::{Call, Plan};
+use super::map::{Written, check_items};
 use super::sizing::{self, Measured};
 use super::{CallEnd, Orchestrator, WEB_RELAY_DECLINED};
 use crate::relay::RELAY;
@@ -41,6 +42,38 @@ const REFUSAL_BUDGETS: u64 = 2;
 /// Share of a sub-agent's context budget, in percent, a relay is sized to,
 /// leaving the rest for its reasoning and report.
 const TARGET_PERCENT: u64 = 50;
+
+/// How much text the inputs of one sub-agent may hold, in tokens: `limit` before they are
+/// refused, and the `target` a refusal says to split them to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct InputFit {
+    limit: u64,
+    target: u64,
+}
+
+/// What one file step of a plan hands its sub-agents: its inputs, and the list it is run
+/// across when the call writes one.
+struct HandedFiles {
+    /// The step's number, counted from 1.
+    step: usize,
+    search_only: bool,
+    inputs: Vec<MountedInput>,
+    written: Option<Written>,
+}
+
+impl HandedFiles {
+    /// Refuse inputs that cannot be handed over as `scope` opens them or hold more than
+    /// `fit` allows, and a written list that comes to no item, to more than `max_items`,
+    /// or to an item that cannot be handed over or is too large beside the inputs.
+    fn check(&self, scope: &FileScope, fit: InputFit, max_items: usize) -> Result<(), String> {
+        check_handed(&self.inputs, self.search_only, scope, fit)?;
+        let Some(written) = &self.written else {
+            return Ok(());
+        };
+        let items = written.items(scope, max_items)?;
+        check_items(&items, &self.inputs, self.search_only, scope, fit)
+    }
+}
 
 impl Orchestrator {
     /// How `call` ends when it may not start: it carries images the model cannot see, or
@@ -105,33 +138,36 @@ impl Orchestrator {
         self.gate().confirm(turn, request).await != Approval::Deny
     }
 
-    /// Refuse a plan with a file step whose inputs `turn`'s agent cannot hand over, or
-    /// that hold more than one sub-agent could get through, before any step starts.
+    /// How much text one sub-agent's inputs may hold.
+    pub(super) fn input_fit(&self) -> InputFit {
+        InputFit {
+            limit: self.input_limit_tokens(),
+            target: self.input_target_tokens(),
+        }
+    }
+
+    /// Refuse a plan with a file step whose inputs, or the items of a list it writes,
+    /// `turn`'s agent cannot hand over, or that hold more than one sub-agent could get
+    /// through, before any step starts.
     async fn check_inputs(&self, plan: &Plan, turn: &TurnContext) -> Result<(), ToolError> {
-        let reads: Vec<(usize, bool, Vec<MountedInput>)> = plan
+        let reads: Vec<HandedFiles> = plan
             .steps()
-            .enumerate()
-            .filter(|(_, step)| step.spec.tools.reads_files())
-            .map(|(index, step)| (index + 1, step.search_only, step.inputs.clone()))
+            .zip(1..)
+            .filter(|(step, _)| step.spec.tools.reads_files())
+            .map(|(step, number)| HandedFiles {
+                step: number,
+                search_only: step.search_only,
+                inputs: step.inputs.clone(),
+                written: step.map.as_ref().and_then(|map| map.written().cloned()),
+            })
             .collect();
-        let (limit, target) = (self.input_limit_tokens(), self.input_target_tokens());
+        let (fit, max_items) = (self.input_fit(), self.limits().max_map_items());
         let scope = turn.file_scope();
         on_blocking_pool(move || {
-            reads.iter().try_for_each(|(step, search_only, inputs)| {
-                Quarantine::open_inputs(inputs, &scope)
-                    .map_err(|error| error.to_string())
-                    .and_then(|opened| {
-                        if *search_only {
-                            return Ok(());
-                        }
-                        let measured: Vec<Measured> = inputs
-                            .iter()
-                            .zip(&opened)
-                            .map(|(input, opened)| Measured::held(input, opened))
-                            .collect();
-                        sizing::check_inputs(&measured, limit, target)
-                    })
-                    .map_err(|reason| format!("step {step}: {reason}"))
+            reads.iter().try_for_each(|handed| {
+                handed
+                    .check(&scope, fit, max_items)
+                    .map_err(|reason| format!("step {}: {reason}", handed.step))
             })
         })
         .await
@@ -171,6 +207,27 @@ impl Orchestrator {
             )
         })
     }
+}
+
+/// Refuse `inputs` that cannot be handed over as `scope` opens them, or that hold more
+/// than `fit` lets one sub-agent read through unless the task is `search_only`. Touches
+/// the filesystem, so call it on the blocking pool.
+pub(super) fn check_handed(
+    inputs: &[MountedInput],
+    search_only: bool,
+    scope: &FileScope,
+    fit: InputFit,
+) -> Result<(), String> {
+    let opened = Quarantine::open_inputs(inputs, scope).map_err(|error| error.to_string())?;
+    if search_only {
+        return Ok(());
+    }
+    let measured: Vec<Measured> = inputs
+        .iter()
+        .zip(&opened)
+        .map(|(input, opened)| Measured::held(input, opened))
+        .collect();
+    sizing::check_inputs(&measured, fit.limit, fit.target)
 }
 
 /// Refuse a plan with a step whose images cannot be loaded, before any step starts.
