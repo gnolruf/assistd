@@ -1,6 +1,7 @@
 //! Running a plan: each step a sub-agent started in a new quarantine once the earlier
-//! steps it names have reported, handed their reports, as many at once as have a lane. A
-//! map step is a sub-agent per item of its list, then those that join their reports.
+//! steps it names have ended, handed their reports, as many at once as have a lane, and
+//! one that fails leaving the others going. A map step is a sub-agent per item of its
+//! list, then those that join their reports.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Write as _};
@@ -8,6 +9,7 @@ use std::future::Future;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -70,12 +72,29 @@ const _: () = assert!(HANDOFF_PERCENT < COMPACTION_TARGET_PERCENT);
 /// length sub-agents are asked for takes under its header lines.
 const JOINED_REPORT_TOKENS: u32 = 800;
 
-/// Follows a failed step's error when steps before it had reported, ahead of their files.
-const SAVED_BEFORE_FAILURE: &str = "\nThe steps below reported before it, and what they \
-     saved is kept. Use: these files, and relay only the work that is missing:";
+/// Follows the reports a run is handed, ahead of a line for each run that gave it none.
+const MISSING_INTRO: &str = "The runs named below were to give you a report as well and \
+     failed, each for the reason on its line. Do your task with the reports you have, and \
+     say in your answer what is missing because of them:";
 
-/// The handoff of each run that reported and is handed on, by the run's number.
-type Handoffs = BTreeMap<usize, Arc<Handoff>>;
+/// Heads the runs that gave no report, under the reports a call returns.
+const NO_REPORT_HEADING: &str = "[no report from the runs below. Each line is the daemon's \
+     own: the run, then why it failed. Use: the reports above and the files saved, and \
+     relay only the work that is missing]";
+
+/// Ends the failures of a call no report came back from, when a run had saved files.
+const SAVED_USE: &str = "Use: the files saved, and relay only the work that is missing";
+
+/// Most failed parts of map steps that one call's result lists.
+const MAX_PARTS_LISTED: usize = 12;
+
+/// Runs in a row the model server must fail, each started once more, before the runs of
+/// their call not yet started are no longer started.
+const SERVER_FAILURES_TO_STOP: usize = 3;
+
+/// How each run that is handed on ended, by the run's number: with its handoff, or with
+/// what a run handed it is told of why there is none.
+type Handoffs = BTreeMap<usize, Result<Arc<Handoff>, &'static str>>;
 
 /// Why an agent's run gave no report.
 #[derive(Debug, Error)]
@@ -89,9 +108,37 @@ pub(super) enum RunError {
     /// A map step's list could not be turned into its items.
     #[error("{0}")]
     Map(String),
+    #[error("not started: {} gave no report, and it is handed nothing else", .0.join(", "))]
+    NothingHanded(Vec<String>),
+    #[error("not started: step {0}, which lists its items, gave no report")]
+    Unlisted(usize),
+    #[error("not started: the model server failed the last {0} runs of this call")]
+    ServerFailing(usize),
 }
 
-/// A step that ended without a report, which ends its whole call.
+impl RunError {
+    /// Whether the model server or the connection to it failed the run, so that a fresh
+    /// one may report.
+    fn failed_by_server(&self) -> bool {
+        matches!(self, Self::SubAgent(error) if error.failed_by_server())
+    }
+
+    /// Why there is no report, as a run that was to be handed it is told: the kind of
+    /// failure alone, since the error's text can hold what the failed run was shown.
+    fn told(&self) -> &'static str {
+        match self {
+            Self::SubAgent(_) => "its sub-agent failed before it wrote an answer",
+            Self::Quarantine(_) | Self::Images(_) => "its sub-agent could not be started",
+            Self::Map(_) => "its list of items could not be run over",
+            Self::NothingHanded(_) | Self::Unlisted(_) => {
+                "it was not started, as the runs it waited on gave no report"
+            }
+            Self::ServerFailing(_) => "it was not started, as the model server kept failing",
+        }
+    }
+}
+
+/// A step or a part that ended without a report.
 #[derive(Debug, Error)]
 #[error("{}{source}", .position.failure_lead())]
 pub(super) struct StepFailed {
@@ -99,27 +146,87 @@ pub(super) struct StepFailed {
     source: RunError,
 }
 
-/// A plan ended by a failed step, with the answer file and kept directory of each step
-/// that had reported by then; under a failed map step, those of its parts.
+/// A run that gave no report, with the answer file and kept directory of each run it was
+/// handed that had reported, under what names that run.
 #[derive(Debug)]
-pub(super) struct PlanFailed {
+pub(super) struct FailedRun {
     failed: StepFailed,
-    saved: BTreeMap<usize, Vec<PathBuf>>,
+    saved: Vec<(String, Vec<PathBuf>)>,
 }
 
-impl Display for PlanFailed {
+impl FailedRun {
+    /// The failure of a run with `links`. An item is handed what its step is, so it
+    /// lists nothing of its own.
+    fn of(failed: StepFailed, links: &StepLinks) -> Self {
+        let saved = match failed.position.part {
+            Some(PartPosition {
+                kind: PartKind::Item { .. },
+                ..
+            }) => Vec::new(),
+            Some(_) | None => links.saved(),
+        };
+        Self { failed, saved }
+    }
+}
+
+impl Display for FailedRun {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.failed.fmt(f)?;
-        if self.saved.is_empty() {
-            return Ok(());
-        }
-        f.write_str(SAVED_BEFORE_FAILURE)?;
-        for (step, paths) in &self.saved {
+        for (named, paths) in &self.saved {
             let paths: Vec<String> = paths
                 .iter()
                 .map(|path| path.display().to_string())
                 .collect();
-            write!(f, "\n  step {step}: {}", paths.join(", "))?;
+            write!(f, "\n  saved by {named}: {}", paths.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
+/// The runs of a plan that gave no report: its steps, then the parts of its map steps.
+/// Shown, it lists every step and the first [`MAX_PARTS_LISTED`] parts.
+#[derive(Debug)]
+pub(super) struct Failures {
+    steps: Vec<FailedRun>,
+    parts: Vec<FailedRun>,
+}
+
+impl Failures {
+    fn count(&self) -> usize {
+        self.steps.len() + self.parts.len()
+    }
+}
+
+impl Display for Failures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let listed = self
+            .steps
+            .iter()
+            .chain(self.parts.iter().take(MAX_PARTS_LISTED));
+        for (place, failed) in listed.enumerate() {
+            if place > 0 {
+                f.write_str("\n")?;
+            }
+            failed.fmt(f)?;
+        }
+        match self.parts.len().saturating_sub(MAX_PARTS_LISTED) {
+            0 => Ok(()),
+            unlisted => write!(f, "\nand {unlisted} more items or joins of a map step"),
+        }
+    }
+}
+
+/// A plan none of whose sinks reported.
+#[derive(Debug)]
+pub(super) struct PlanFailed(Failures);
+
+impl Display for PlanFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(failures) = self;
+        failures.fmt(f)?;
+        let mut failed = failures.steps.iter().chain(&failures.parts);
+        if failed.any(|failed| !failed.saved.is_empty()) {
+            write!(f, "\n{SAVED_USE}")?;
         }
         Ok(())
     }
@@ -141,15 +248,46 @@ struct Handed {
     handoff: Arc<Handoff>,
 }
 
-/// A step's ties to the rest of its plan: the reports it is handed under `intro`, whether
-/// they or the list it is run across carry what a step read of this machine, and the
-/// tokens of its own report sure to be shown where that goes.
+/// A run that was to hand a step its report and gave none, with what names it and what
+/// the step is told of why.
+#[derive(Debug, Clone)]
+struct Missing {
+    named: String,
+    why: &'static str,
+}
+
+/// A step's ties to the rest of its plan: the reports it is handed under `intro`, the
+/// runs that gave it none, whether what it is handed or its list carries what a step read
+/// of this machine, and the tokens of its own report sure to be shown where that goes.
 #[derive(Debug)]
 struct StepLinks {
     handed: Vec<Handed>,
+    missing: Vec<Missing>,
     intro: &'static str,
     host_data: bool,
     report_tokens: u32,
+}
+
+impl StepLinks {
+    /// Why a run with these links is not started: it was to be handed reports, and none
+    /// came.
+    fn nothing_handed(&self) -> Option<RunError> {
+        (self.handed.is_empty() && !self.missing.is_empty()).then(|| {
+            let named = self.missing.iter().map(|missing| missing.named.clone());
+            RunError::NothingHanded(named.collect())
+        })
+    }
+
+    /// What each run handed here saved, under what names that run.
+    fn saved(&self) -> Vec<(String, Vec<PathBuf>)> {
+        self.handed
+            .iter()
+            .map(|handed| {
+                let saved = handed.handoff.report.saved_paths().collect();
+                (handed.named.clone(), saved)
+            })
+            .collect()
+    }
 }
 
 /// Where a step stands in its plan, counted from 1, and a part of a map step in its step.
@@ -236,14 +374,27 @@ impl AsRef<RelayReport> for StepRun {
     }
 }
 
-/// How a step's or a part's run ended, what its sub-agents touched outside their
-/// quarantines, and what the parts of a failed map step had saved.
+/// How a step's or a part's run ended, and what its sub-agents touched outside their
+/// quarantines.
 #[derive(Debug)]
 struct StepEnded {
     number: usize,
     touched: Vec<Access>,
-    saved: Vec<PathBuf>,
-    outcome: Result<StepRun, StepFailed>,
+    outcome: Result<StepRun, FailedRun>,
+    /// Under a map step, each part that gave no report, but the one whose failure is the
+    /// step's own.
+    failed_parts: Vec<FailedRun>,
+}
+
+/// How the runs of a plan, or the parts of a map step, ended.
+#[derive(Debug, Default)]
+struct RunsEnded {
+    /// The runs that reported and are not handed on, by number.
+    reported: BTreeMap<usize, StepRun>,
+    /// The runs that gave no report, by number.
+    failed: BTreeMap<usize, FailedRun>,
+    /// The parts that gave no report under the map steps among the runs.
+    failed_parts: Vec<FailedRun>,
 }
 
 /// Puts the step's task before those a prompt from its sub-agent, or from one below it,
@@ -297,21 +448,24 @@ struct MapRun {
 }
 
 impl MapRun {
-    /// `map` of a step that is `search_only` or not, its list taken from `reported` when
-    /// a step left it.
-    fn of(map: Map, search_only: bool, reported: &Handoffs) -> Self {
+    /// `map` of a step that is `search_only` or not, its list taken from `ended` when a
+    /// step was to leave it. Errors when that step gave no report.
+    fn of(map: Map, search_only: bool, ended: &Handoffs) -> Result<Self, RunError> {
         let items = match map.over {
             Over::Written(written) => ItemList::Written(written),
-            Over::Listed(list) => ItemList::Listed {
-                listing: Arc::clone(&reported[&list.step]),
-                list,
+            Over::Listed(list) => match &ended[&list.step] {
+                Ok(listing) => ItemList::Listed {
+                    listing: Arc::clone(listing),
+                    list,
+                },
+                Err(_) => return Err(RunError::Unlisted(list.step)),
             },
         };
-        Self {
+        Ok(Self {
             join: map.join,
             search_only,
             items,
-        }
+        })
     }
 
     /// Whether the items come from a step that read this machine.
@@ -346,13 +500,13 @@ struct Expansion<'step> {
 
 impl Expansion<'_> {
     /// Where part `number` stands and what it is handed: an item what the step is, a
-    /// part that `joins` others their reports out of `reported`. Its own report is sure
-    /// of the room the join it goes to leaves each, or of the step's when it is the last.
+    /// part that `joins` others their reports out of `ended`. Its own report is sure of
+    /// the room the join it goes to leaves each, or of the step's when it is the last.
     fn part(
         &self,
         number: usize,
         joins: &[usize],
-        reported: &Handoffs,
+        ended: &Handoffs,
         orchestrator: &Orchestrator,
     ) -> (StepPosition, StepLinks) {
         let place = number - self.first;
@@ -360,29 +514,28 @@ impl Expansion<'_> {
             0 => self.links.report_tokens,
             beside => orchestrator.handoff_tokens(beside),
         };
-        let handed: Vec<Handed> = joins
-            .iter()
-            .map(|joined| Handed {
-                named: self.named[*joined].clone(),
-                handoff: Arc::clone(&reported[&(self.first + joined)]),
-            })
-            .collect();
-        let (kind, links) = if handed.is_empty() {
+        let (kind, links) = if joins.is_empty() {
             let item = PartKind::Item {
                 item: place + 1,
                 items: self.items,
             };
             let links = StepLinks {
                 handed: self.links.handed.clone(),
+                missing: self.links.missing.clone(),
                 intro: self.links.intro,
                 host_data: self.links.host_data,
                 report_tokens,
             };
             (item, links)
         } else {
+            let joined = joins
+                .iter()
+                .map(|joined| (self.first + joined, self.named[*joined].clone()));
+            let (handed, missing) = handed_from(joined, ended);
             let links = StepLinks {
                 host_data: handed.iter().any(|handed| handed.handoff.read_host),
                 handed,
+                missing,
                 intro: JOIN_INTRO,
                 report_tokens,
             };
@@ -400,7 +553,7 @@ impl Expansion<'_> {
 struct Waiting<Work> {
     /// The number events give it.
     number: usize,
-    /// The numbers of the runs that must have reported before it starts.
+    /// The numbers of the runs that must have ended before it starts.
     waits_on: Vec<usize>,
     work: Work,
 }
@@ -412,26 +565,74 @@ struct PlanRun<'call> {
     seats: Seats,
     /// The number of the last step or part announced.
     announced: Mutex<usize>,
+    /// How many runs in a row, the last to end, the model server failed.
+    server_failures: AtomicUsize,
 }
 
 impl PlanRun<'_> {
     /// Run the step at `position` with `links` to the rest of its plan: one sub-agent on
-    /// `template`, or as `mapped` says one per item and those that join them.
+    /// `template`, or as `mapped` says one per item and those that join them. It is not
+    /// started when `mapped` is why it has no list, or when no report it names came.
     async fn run_step(
         &self,
         template: Assignment,
-        mapped: Option<MapRun>,
+        mapped: Result<Option<MapRun>, RunError>,
         position: StepPosition,
         links: StepLinks,
     ) -> StepEnded {
-        match mapped {
-            Some(mapped) => self.run_map(template, mapped, position, links).await,
-            None => self.run_seated(template, position, links).await,
+        match links.nothing_handed().map_or(mapped, Err) {
+            Ok(Some(mapped)) => self.run_map(template, mapped, position, links).await,
+            Ok(None) => self.run_seated(template, position, links).await,
+            Err(unmet) => self.not_started(position, unmet, &links).await,
+        }
+    }
+
+    /// Run `work` as the part at `position` of a map step, unless it joins reports and
+    /// none came.
+    async fn run_part(
+        &self,
+        work: Assignment,
+        position: StepPosition,
+        links: StepLinks,
+    ) -> StepEnded {
+        match links.nothing_handed() {
+            Some(unmet) => self.not_started(position, unmet, &links).await,
+            None => self.run_seated(work, position, links).await,
+        }
+    }
+
+    /// End the run at `position` as failed by `unmet` without starting it, and tell the
+    /// turn.
+    async fn not_started(
+        &self,
+        position: StepPosition,
+        unmet: RunError,
+        links: &StepLinks,
+    ) -> StepEnded {
+        let failed = StepFailed {
+            position,
+            source: unmet,
+        };
+        info!(target: "assistd::relay", error = %failed, "run not started");
+        self.turn
+            .emit(LlmEvent::RelayStepEnded {
+                step: wire_number(position.number()),
+                end: RelayStepEnd::Failed {
+                    message: failed.to_string(),
+                },
+                duration_ms: 0,
+            })
+            .await;
+        StepEnded {
+            number: position.number(),
+            touched: Vec::new(),
+            outcome: Err(FailedRun::of(failed, links)),
+            failed_parts: Vec::new(),
         }
     }
 
     /// Run the map step at `position` and tell the turn how it ended: with its last
-    /// part's report, or as its first part to fail did.
+    /// part's report, or as that part failed.
     async fn run_map(
         &self,
         template: Assignment,
@@ -441,10 +642,28 @@ impl PlanRun<'_> {
     ) -> StepEnded {
         let started_at = Instant::now();
         let mut touched = Vec::new();
-        let outcome = self
+        let not_expanded = |reason: String| {
+            let source = RunError::Map(reason);
+            FailedRun::of(StepFailed { position, source }, &links)
+        };
+        let (outcome, failed_parts) = match self
             .run_parts(&template, mapped, position, &links, &mut touched)
-            .await;
-        let end = step_end(outcome.as_ref().map_err(|plan| &plan.failed));
+            .await
+        {
+            Ok((last, mut parts)) => {
+                let outcome = match (parts.reported.remove(&last), parts.failed.remove(&last)) {
+                    (Some(run), _) => Ok(run),
+                    (None, Some(mut failed)) => {
+                        failed.saved.extend(links.saved());
+                        Err(failed)
+                    }
+                    (None, None) => Err(not_expanded("its list came to no item".to_string())),
+                };
+                (outcome, parts.failed.into_values().collect())
+            }
+            Err(reason) => (Err(not_expanded(reason)), Vec::new()),
+        };
+        let end = step_end(outcome.as_ref().map_err(|failed| &failed.failed));
         self.turn
             .emit(LlmEvent::RelayStepEnded {
                 step: wire_number(position.step),
@@ -452,23 +671,17 @@ impl PlanRun<'_> {
                 duration_ms: saturating_millis(started_at.elapsed()),
             })
             .await;
-        let (saved, outcome) = match outcome {
-            Ok(run) => (Vec::new(), Ok(run)),
-            Err(PlanFailed { failed, saved }) => {
-                (saved.into_values().flatten().collect(), Err(failed))
-            }
-        };
         StepEnded {
             number: position.step,
             touched,
-            saved,
             outcome,
+            failed_parts,
         }
     }
 
     /// Turn the map step at `position` into its parts and run them: each item on
-    /// `template` with what `links` hands the step, then the joins. Returns the last
-    /// part's run, whose report is sure of the room `links` gives the step's.
+    /// `template` with what `links` hands the step, then the joins. Returns how they ended
+    /// and the number of the last, whose report is the step's; errors with why none ran.
     async fn run_parts(
         &self,
         template: &Assignment,
@@ -476,23 +689,13 @@ impl PlanRun<'_> {
         position: StepPosition,
         links: &StepLinks,
         touched: &mut Vec<Access>,
-    ) -> Result<StepRun, PlanFailed> {
-        let not_expanded = |reason: String| PlanFailed {
-            failed: StepFailed {
-                position,
-                source: RunError::Map(reason),
-            },
-            saved: BTreeMap::new(),
-        };
+    ) -> Result<(usize, RunsEnded), String> {
         let MapRun {
             join,
             search_only,
             items,
         } = mapped;
-        let items = self
-            .items(items, template, search_only)
-            .await
-            .map_err(not_expanded)?;
+        let items = self.items(items, template, search_only).await?;
         let item_count = items.len();
         let parts = map::parts(template, &join, items, self.orchestrator.join_fan_in());
         let first = self.announce(position.step, item_count, &parts).await;
@@ -513,15 +716,13 @@ impl PlanRun<'_> {
                 work: part,
             })
             .collect();
-        let start = |number: usize, part: Part, reported: &Handoffs| {
+        let start = |number: usize, part: Part, ended: &Handoffs| {
             let (part_position, part_links) =
-                expansion.part(number, &part.joins, reported, self.orchestrator);
-            self.run_seated(part.work, part_position, part_links)
+                expansion.part(number, &part.joins, ended, self.orchestrator);
+            self.run_part(part.work, part_position, part_links)
         };
-        let mut last_run = run_in_order(waiting, |number| number != last, start, touched).await?;
-        last_run
-            .remove(&last)
-            .ok_or_else(|| not_expanded("its list came to no item".to_string()))
+        let ended = run_in_order(waiting, |number| number != last, start, touched).await;
+        Ok((last, ended))
     }
 
     /// The items of `list` as the calling agent's paths name them. One a step listed is
@@ -570,7 +771,8 @@ impl PlanRun<'_> {
     }
 
     /// Start a sub-agent on `work` as the run at `position` with `links` to the rest of
-    /// its plan, once one of the plan's seats is free for it.
+    /// its plan, once one of the plan's seats is free for it. A run the model server
+    /// failed is started once more; after [`SERVER_FAILURES_TO_STOP`] such runs, none is.
     async fn run_seated(
         &self,
         work: Assignment,
@@ -578,31 +780,71 @@ impl PlanRun<'_> {
         links: StepLinks,
     ) -> StepEnded {
         let seat = self.seats.seat(self.turn).await;
-        let spec = Arc::clone(&work.spec);
+        let failing = self.server_failures.load(Ordering::Relaxed);
+        if failing >= SERVER_FAILURES_TO_STOP {
+            let unmet = RunError::ServerFailing(failing);
+            return self.not_started(position, unmet, &links).await;
+        }
         let mut touched = Vec::new();
-        let outcome = run_as_step(position, spec.name.as_str(), self.turn, |agent| {
-            self.orchestrator
-                .run_subagent(work, &links, agent, &seat, self.turn, &mut touched)
-        })
-        .await;
+        let mut outcome = self
+            .run_once(&work, position, &links, &seat, &mut touched)
+            .await;
+        if let Err(failed) = &outcome
+            && failed.source.failed_by_server()
+        {
+            info!(target: "assistd::relay", error = %failed, "run failed by the model server; starting it once more");
+            outcome = self
+                .run_once(&work, position, &links, &seat, &mut touched)
+                .await;
+        }
+        self.count_server_failure(&outcome);
         StepEnded {
             number: position.number(),
             touched,
-            saved: Vec::new(),
-            outcome,
+            outcome: outcome.map_err(|failed| FailedRun::of(failed, &links)),
+            failed_parts: Vec::new(),
         }
+    }
+
+    /// Count a run that ended with `outcome` among those in a row the model server
+    /// failed: a report ends the row, and a failure of the run's own leaves it.
+    fn count_server_failure(&self, outcome: &Result<StepRun, StepFailed>) {
+        match outcome {
+            Ok(_) => self.server_failures.store(0, Ordering::Relaxed),
+            Err(failed) if failed.source.failed_by_server() => {
+                self.server_failures.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Run a new sub-agent on `work` in `seat` as the run at `position`.
+    async fn run_once(
+        &self,
+        work: &Assignment,
+        position: StepPosition,
+        links: &StepLinks,
+        seat: &Seat<'_>,
+        touched: &mut Vec<Access>,
+    ) -> Result<StepRun, StepFailed> {
+        run_as_step(position, work.spec.name.as_str(), self.turn, |agent| {
+            self.orchestrator
+                .run_subagent(work, links, agent, seat, self.turn, touched)
+        })
+        .await
     }
 }
 
 impl Orchestrator {
-    /// Run every step of `plan` and end with the reports of its sinks.
+    /// Run every step of `plan` and end with the reports of its sinks, or as failed when
+    /// none reported.
     pub(super) async fn run_plan(&self, plan: Plan, turn: &TurnContext) -> CallEnd {
         tracing::Span::current().record("agents", plan.agents());
         info!(target: "assistd::relay", "relay started");
         let mut touched = Vec::new();
         let outcome = self.run_steps(plan, turn, &mut touched).await;
         if let Err(error) = &outcome {
-            info!(target: "assistd::relay", error = %error.failed, "relay ended without a report");
+            info!(target: "assistd::relay", %error, "relay ended without a report");
         }
         CallEnd::of(outcome, touched)
     }
@@ -659,11 +901,9 @@ impl Orchestrator {
         })
     }
 
-    /// Runs each step once the steps it names have reported, handed what they came back
-    /// with, and returns the sinks' reports. A quarantine is removed once its step has
-    /// reported, except a sink's, whose sub-agent is kept for its report to name; what the
-    /// sub-agents touched is added to `touched`. The first step to fail ends the others,
-    /// and the error names what the steps that had reported saved.
+    /// Runs each step once the steps it names have ended, and returns the sinks' reports
+    /// with each run that gave none listed under them; errors with those runs when no sink
+    /// reported. A sink's sub-agent is kept, and what the sub-agents touched joins `touched`.
     async fn run_steps(
         &self,
         plan: Plan,
@@ -682,6 +922,7 @@ impl Orchestrator {
             turn,
             seats: Seats::default(),
             announced: Mutex::new(steps),
+            server_failures: AtomicUsize::new(0),
         };
         let waiting = (1..)
             .zip(plan.into_steps())
@@ -691,22 +932,20 @@ impl Orchestrator {
                 work: step,
             })
             .collect();
-        let start = |step: usize, planned: Step, reported: &Handoffs| {
-            let handed: Vec<Handed> = planned
-                .after
-                .iter()
-                .map(|earlier| Handed {
-                    named: step_named(*earlier),
-                    handoff: Arc::clone(&reported[earlier]),
-                })
-                .collect();
+        let start = |step: usize, planned: Step, ended: &Handoffs| {
+            let after = planned.after.iter();
+            let (handed, missing) =
+                handed_from(after.map(|earlier| (*earlier, step_named(*earlier))), ended);
             let search_only = planned.search_only;
             let (template, map) = planned.into_assignment();
-            let mapped = map.map(|map| MapRun::of(map, search_only, reported));
+            let mapped = map
+                .map(|map| MapRun::of(map, search_only, ended))
+                .transpose();
+            let lists_host_data = matches!(&mapped, Ok(Some(mapped)) if mapped.lists_host_data());
             let links = StepLinks {
-                host_data: handed.iter().any(|handed| handed.handoff.read_host)
-                    || mapped.as_ref().is_some_and(MapRun::lists_host_data),
+                host_data: handed.iter().any(|handed| handed.handoff.read_host) || lists_host_data,
                 handed,
+                missing,
                 intro: HANDOFF_INTRO,
                 report_tokens: self.report_tokens(handed_beside.get(&step), sink_count),
             };
@@ -718,14 +957,29 @@ impl Orchestrator {
             run.run_step(template, mapped, position, links)
         };
         let handed_on = |step: usize| handed_beside.contains_key(&step);
-        let sinks = run_in_order(waiting, handed_on, start, touched).await?;
-        Ok(sinks
+        let ended = run_in_order(waiting, handed_on, start, touched).await;
+        let failures = Failures {
+            steps: ended.failed.into_values().collect(),
+            parts: ended.failed_parts,
+        };
+        if ended.reported.is_empty() {
+            return Err(PlanFailed(failures));
+        }
+        let sinks: Returned = ended
+            .reported
             .into_iter()
             .map(|(step, run)| StepReport {
                 named: step_named(step),
                 report: run.into_report(None),
             })
-            .collect())
+            .collect();
+        match failures.count() {
+            0 => Ok(sinks),
+            failed => {
+                info!(target: "assistd::relay", failed, "relay ended with runs that gave no report");
+                Ok(sinks.lacking(format!("{NO_REPORT_HEADING}\n{failures}")))
+            }
+        }
     }
 
     /// The tokens of a step's report sure to be shown where it goes. For a step handed on,
@@ -756,7 +1010,7 @@ impl Orchestrator {
     /// `seat`, handed what `links` holds, and report its run.
     async fn run_subagent(
         &self,
-        work: Assignment,
+        work: &Assignment,
         links: &StepLinks,
         agent: AgentId,
         seat: &Seat<'_>,
@@ -787,7 +1041,7 @@ impl Orchestrator {
             self.reported_host_data(&work.spec),
             turn,
         );
-        let mut inputs = work.inputs;
+        let mut inputs = work.inputs.clone();
         for saved in handed
             .iter()
             .flat_map(|handed| handed.handoff.report.saved_paths())
@@ -822,7 +1076,7 @@ impl Orchestrator {
             inputs: &inputs,
         };
         let task = AgentTask {
-            text: self.first_message(work.brief.task, work.item.as_ref(), links, shown),
+            text: self.first_message(&work.brief.task, work.item.as_ref(), links, shown),
             attachments: images,
             handoff: None,
         };
@@ -834,7 +1088,7 @@ impl Orchestrator {
         let sub_agent = SubAgent {
             agent: child,
             slot: self.deps.slot_stash.sub_agent(),
-            spec: work.spec,
+            spec: Arc::clone(&work.spec),
             quarantine,
             host_reads,
         };
@@ -842,17 +1096,17 @@ impl Orchestrator {
             .await
     }
 
-    /// What a sub-agent starts on: `task`, then the `item` of a map step it is run on,
-    /// then the reports `links` hands it, each cut to an equal part of the share handed
-    /// reports take. Files are named where `shown` puts them.
+    /// What a sub-agent starts on: `task`, the `item` of a map step it is run on, the
+    /// reports `links` hands it, each cut to an equal part of the share handed reports
+    /// take, and a line for each run that gave it none. Files are named as `shown` has them.
     fn first_message(
         &self,
-        task: String,
+        task: &str,
         item: Option<&Item>,
         links: &StepLinks,
         shown: Shown<'_>,
     ) -> String {
-        let mut message = task;
+        let mut message = task.to_owned();
         if let Some(item) = item {
             let named = item.input.as_deref().map_or_else(
                 || item.text.clone(),
@@ -876,6 +1130,13 @@ impl Orchestrator {
             .collect();
         let handed = render_sharing(&reports, self.history_share(HANDOFF_PERCENT));
         let _ = write!(message, "\n\n{}\n{handed}", links.intro);
+        if links.missing.is_empty() {
+            return message;
+        }
+        let _ = write!(message, "\n\n{MISSING_INTRO}");
+        for Missing { named, why } in &links.missing {
+            let _ = write!(message, "\n[no report of {named}: {why}]");
+        }
         message
     }
 }
@@ -894,52 +1155,71 @@ impl Shown<'_> {
     }
 }
 
-/// Starts each of `waiting` once the runs it waits on have reported and returns, by
-/// number, the runs not `handed_on`; one handed on gives up its sub-agent and quarantine.
-/// The first to fail ends the others, and the error names what the rest had saved.
+/// Starts each of `waiting` once the runs it waits on have ended and returns how they all
+/// ended. A run that reported and is `handed_on` gives up its sub-agent and quarantine;
+/// one that failed leaves the others going.
 async fn run_in_order<Work, Started>(
     mut waiting: Vec<Waiting<Work>>,
     handed_on: impl Fn(usize) -> bool,
     mut start: impl FnMut(usize, Work, &Handoffs) -> Started,
     touched: &mut Vec<Access>,
-) -> Result<BTreeMap<usize, StepRun>, PlanFailed>
+) -> RunsEnded
 where
     Started: Future<Output = StepEnded>,
 {
-    let mut reported = Handoffs::new();
-    let mut kept = BTreeMap::new();
-    let mut saved: BTreeMap<usize, Vec<PathBuf>> = BTreeMap::new();
+    let mut handed = Handoffs::new();
+    let mut ended = RunsEnded::default();
     let mut running = FuturesUnordered::new();
     loop {
         let ready = waiting.extract_if(.., |run| {
             run.waits_on
                 .iter()
-                .all(|earlier| reported.contains_key(earlier))
+                .all(|earlier| handed.contains_key(earlier))
         });
         for run in ready {
-            running.push(start(run.number, run.work, &reported));
+            running.push(start(run.number, run.work, &handed));
         }
-        let Some(ended) = running.next().await else {
+        let Some(run) = running.next().await else {
             break;
         };
-        touched.extend(ended.touched);
-        let run = match ended.outcome {
-            Ok(run) => run,
-            Err(failed) => {
-                if !ended.saved.is_empty() {
-                    saved.insert(ended.number, ended.saved);
-                }
-                return Err(PlanFailed { failed, saved });
+        touched.extend(run.touched);
+        ended.failed_parts.extend(run.failed_parts);
+        match run.outcome {
+            Ok(reported) if handed_on(run.number) => {
+                handed.insert(run.number, Ok(Arc::new(reported.handoff)));
             }
-        };
-        saved.insert(ended.number, run.handoff.report.saved_paths().collect());
-        if handed_on(ended.number) {
-            reported.insert(ended.number, Arc::new(run.handoff));
-        } else {
-            kept.insert(ended.number, run);
+            Ok(reported) => {
+                ended.reported.insert(run.number, reported);
+            }
+            Err(failed) => {
+                if handed_on(run.number) {
+                    handed.insert(run.number, Err(failed.failed.source.told()));
+                }
+                ended.failed.insert(run.number, failed);
+            }
         }
     }
-    Ok(kept)
+    ended
+}
+
+/// Each of `named`, a run's number with what names its report, as a run is handed it out
+/// of `ended`: its handoff, or that it gave none.
+fn handed_from(
+    named: impl IntoIterator<Item = (usize, String)>,
+    ended: &Handoffs,
+) -> (Vec<Handed>, Vec<Missing>) {
+    let mut handed = Vec::new();
+    let mut missing = Vec::new();
+    for (number, named) in named {
+        match &ended[&number] {
+            Ok(handoff) => handed.push(Handed {
+                named,
+                handoff: Arc::clone(handoff),
+            }),
+            Err(why) => missing.push(Missing { named, why }),
+        }
+    }
+    (handed, missing)
 }
 
 /// For each of `parts`, how many reports the join it is handed to takes; 0 for the last,

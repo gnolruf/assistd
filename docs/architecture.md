@@ -538,7 +538,9 @@ What is the relay's own stays an event of its tool call, sent under the path
 of the agent that made the call: `RelayPlanned` with
 the plan, each step with the `after` it was parsed to, `RelayStepStarted`
 naming the sub-agent a step was handed to, and `RelayStepEnded` with the
-answer file or the failure and how long the step ran. A map step is announced
+answer file or the failure and how long the step ran. A step that is started
+once more starts again with a new sub-agent after it ended as failed, and one
+that is never started ends as failed alone. A map step is announced
 with its list and its join, never starts, and turns into parts with
 `RelayMapExpanded`, which names it and lists them in order: its items, each
 with the item as its task, then the joins, each with the parts it joins in
@@ -868,12 +870,12 @@ time on the lane it is seated on, which `TurnContext::seated_on` records for
 a sub-agent on a spare lane. A tree never waits on a lane one of its own
 agents holds.
 
-A step starts once every step its `after` names has reported and it has a
+A step starts once every step its `after` names has ended and it has a
 seat, so steps with no path between them run at the same time on a server
 with `model.parallel` above 1, as many as have a lane, and one at a time
 on the calling turn's lane otherwise. The steps are futures of the relay's
 own tool call, polled together and never spawned, so cancelling the turn
-drops them all, and the first step to fail ends the others. The chat shows
+drops them all. A step that fails leaves the others going. The chat shows
 one prompt at a time, so the sub-agents of a plan ask theirs under one
 lock: a second prompt waits until the first is answered. A sub-agent's
 prompts go through its `StepGate` to the gate of the agent that called it, so
@@ -914,8 +916,9 @@ is read. An item is handed what the step's `after` names; a join is handed
 the reports of the parts it joins, as many as each still get a usable share
 of what handed reports take, and joins join in turn until one report is left,
 which is the step's. The parts run through the loop that orders a plan's
-steps, on the plan's seats, and a part that fails ends the step and the plan
-as a failed step does, its error naming what the parts before it saved.
+steps, on the plan's seats, and fail as steps do: a join is told which of its
+parts gave no report and is not started when none did, and the step fails
+only when its last part gives no report.
 
 `PlanLimits` carries the two `[agents]` settings to the parser and into the
 tool's description, which gives the model three sizes to plan within: a small
@@ -925,11 +928,24 @@ medium as the size to take when it cannot. The sizes are advice and the
 maximum is the only one enforced, on each plan of a tree by itself.
 
 A quarantine is removed once its step has reported, unless the step is a
-sink. A failed step ends
-the plan as a failed tool result, not a failed turn. The answers of the steps
-that had reported stay saved, so the result lists each one's answer file and
-kept directory under the failed step's error for the model to read instead of
-relaying that work again. A relay starts without confirmation, unless it has a
+sink. A run that ends without a report is failed, and one failed by the model
+server or the connection to it (`SubAgentError::failed_by_server`) is started once
+more in the seat it holds, on a new sub-agent in a new quarantine; a run cut
+short after it wrote text reports that text as partial and is not. A step is
+handed the reports of the steps it names that reported and one line for each
+that did not, which gives the kind of failure and never the error's text, since
+that can hold what the failed run was shown. It is failed without starting when
+none did, as is a map step
+whose list a failed step was to leave. The result is the sinks that reported,
+then every failed step and at most twelve failed parts of map steps, each with
+its error and the answer file and kept directory of each run it was handed,
+for the model to read instead of relaying that work again. Only a plan with no
+sink that reported is a failed tool result, and never a failed turn. A call
+counts the runs in a row, steps and parts alike, that the server failed after
+their second start; at three (`SERVER_FAILURES_TO_STOP`) a run that gets its
+seat is failed without starting, and a run that reports sets the count back to
+none. A relay
+starts without confirmation, unless it has a
 web step and the calling agent's history has read this machine; commands
 inside it ask the same `ConfirmationGate` as the main agent's, with the
 prompt marked `ConfirmSource::Relay` and the step's task so the user can tell

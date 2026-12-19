@@ -83,9 +83,10 @@ pub enum LlmEvent {
         parts: Vec<RelayStepPlan>,
     },
     /// Step `step` of the running relay's plan, counted from 1, handed its task to
-    /// sub-agent `agent`.
+    /// sub-agent `agent`. A step that ended as failed may start once more, with a new one.
     RelayStepStarted { step: u32, agent: AgentId },
-    /// Step `step` of the running relay's plan ended, `duration_ms` after it started.
+    /// Step `step` of the running relay's plan ended, `duration_ms` after it started. One
+    /// that never started ends as failed.
     RelayStepEnded {
         step: u32,
         end: RelayStepEnd,

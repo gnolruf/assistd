@@ -88,7 +88,7 @@ impl RelayRun {
         }
     }
 
-    /// End step `step`, counted from 1, after it ran for `took`, if it is running.
+    /// End step `step`, counted from 1, after it ran for `took`, unless it has ended.
     pub(super) fn end_step(&mut self, step: u32, end: RelayStepEnd, took: Duration) {
         if let Some(trace) = self.step_mut(step) {
             trace.finish(end, took);
@@ -204,7 +204,13 @@ impl RelayStepTrace {
         }
     }
 
+    /// Hand it to sub-agent `agent`. One started before starts over, and what its earlier
+    /// sub-agent did is dropped.
     fn start(&mut self, agent: AgentId) {
+        if !matches!(self.state, StepState::Pending) {
+            self.tokens = None;
+            self.transcript = OutputPane::new();
+        }
         self.state = StepState::Running {
             agent,
             started_at: Instant::now(),
@@ -225,14 +231,9 @@ impl RelayStepTrace {
         }
     }
 
-    /// End it, unless it has ended or is a step of one run that never started.
+    /// End it, unless it has ended.
     fn finish(&mut self, outcome: RelayStepEnd, elapsed: Duration) {
-        let ends = match self.state {
-            StepState::Running { .. } | StepState::Expanded { .. } => true,
-            StepState::Pending => self.over.is_some(),
-            StepState::Finished { .. } => false,
-        };
-        if !ends {
+        if matches!(self.state, StepState::Finished { .. }) {
             return;
         }
         self.transcript.abandon_running_tool();

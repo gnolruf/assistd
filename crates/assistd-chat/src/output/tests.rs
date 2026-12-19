@@ -899,6 +899,45 @@ fn stored(role: Role, content: &str, command: Option<&str>) -> EventBody {
 }
 
 #[test]
+fn a_step_started_again_shows_its_new_sub_agent_alone_and_one_never_started_shows_why() {
+    let mut p = OutputPane::new();
+    let plan = [
+        ("file_review", "find it", &[][..]),
+        ("file_review", "fix it", &[1]),
+    ];
+    for body in relay_call_planning(&plan) {
+        p.apply_agent_event(body);
+    }
+    let started = |sub_agent| EventBody::RelayStepStarted { step: 1, sub_agent };
+    let failed = |step, message: &str, duration_ms| EventBody::RelayStepEnded {
+        step,
+        end: RelayStepEnd::Failed {
+            message: message.into(),
+        },
+        duration_ms,
+    };
+
+    p.apply_agent_event(started(AgentId(1)));
+    p.apply_sub_agent_event(&[AgentId(1)], run_call("ls"));
+    p.apply_sub_agent_event(&[AgentId(1)], run_result());
+    p.apply_agent_event(failed(1, "the server went away", 1_000));
+    p.apply_agent_event(started(AgentId(2)));
+    p.apply_agent_event(failed(1, "the server is still away", 2_000));
+    p.apply_agent_event(failed(2, "not started: step 1 gave no report", 0));
+
+    assert_eq!(
+        rendered_lines(&mut p, 70, 10),
+        [
+            "1. file_review · find it",
+            "   Failed: the server is still away (0 tool uses · 2s)",
+            "2. file_review · fix it",
+            "   Failed: not started: step 1 gave no report (0 tool uses · 0s)",
+            "",
+        ]
+    );
+}
+
+#[test]
 fn a_finished_sub_agent_shows_how_it_ended_and_its_turns_only_when_expanded() {
     let mut p = OutputPane::new();
     p.push_history_entry(stored(Role::Tool, "the whole report", Some("relay it")));

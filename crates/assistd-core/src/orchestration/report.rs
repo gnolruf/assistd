@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use tracing::warn;
 
-use assistd_llm::LlmError;
+use assistd_llm::{LlamaClientError, LlmError};
 use assistd_tools::MountedInput;
 use assistd_tools::policy::on_blocking_pool;
 use assistd_utils::text::{human_size, is_format, is_line_separator, neutralise_template_tokens};
@@ -50,6 +50,30 @@ pub(super) enum SubAgentError {
         #[source]
         source: io::Error,
     },
+}
+
+impl SubAgentError {
+    /// Whether the model server or the connection to it failed the run, and not the
+    /// run's own task, model output or files.
+    pub(super) fn failed_by_server(&self) -> bool {
+        match self {
+            Self::Llm(LlmError::ServerRestarting(_)) => true,
+            Self::Llm(LlmError::Client(error)) => match error {
+                LlamaClientError::Http(_)
+                | LlamaClientError::Sse(_)
+                | LlamaClientError::Json(_)
+                | LlamaClientError::NotReady
+                | LlamaClientError::Restarted => true,
+                LlamaClientError::Server { status, .. } => *status >= 500,
+                LlamaClientError::Summarize(_) | LlamaClientError::ContextOverflow { .. } => false,
+            },
+            Self::Llm(
+                LlmError::Unavailable(_) | LlmError::ToolCallParse(_) | LlmError::OutputLimit(_),
+            )
+            | Self::Cancelled
+            | Self::Save { .. } => false,
+        }
+    }
 }
 
 /// How a sub-agent run that reported ended.
@@ -282,24 +306,40 @@ pub(super) struct StepReport {
 }
 
 /// What a call returns to its caller: the report of its one run, or of each sink of a
-/// plan in step order.
+/// plan in step order, and what says which of the plan's runs gave none.
 #[derive(Debug)]
-pub(super) struct Returned(Vec<StepReport>);
+pub(super) struct Returned {
+    reports: Vec<StepReport>,
+    /// Follows the reports when a run gave none.
+    lacking: Option<String>,
+}
 
 impl Returned {
-    /// The result as tool-result text within `budget_tokens`: one report as it renders,
-    /// several as [`render_sharing`] gives them.
+    /// These reports followed by `lacking`, which names the runs that gave none.
+    pub(super) fn lacking(self, lacking: String) -> Self {
+        Self {
+            lacking: Some(lacking),
+            ..self
+        }
+    }
+
+    /// The result as tool-result text: the reports within `budget_tokens`, one alone as
+    /// it renders and several, or any beside runs that gave none, as [`render_sharing`]
+    /// gives them; then what names those runs.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
-        match self.0.as_slice() {
-            [only] => only.report.render(budget_tokens),
-            sinks => render_sharing(sinks, budget_tokens),
+        match (self.reports.as_slice(), &self.lacking) {
+            ([only], None) => only.report.render(budget_tokens),
+            (sinks, None) => render_sharing(sinks, budget_tokens),
+            (sinks, Some(lacking)) => {
+                format!("{}\n\n{lacking}", render_sharing(sinks, budget_tokens))
+            }
         }
     }
 }
 
 impl From<RelayReport> for Returned {
     fn from(report: RelayReport) -> Self {
-        Self(vec![StepReport {
+        Self::from_iter([StepReport {
             named: step_named(1),
             report,
         }])
@@ -308,7 +348,10 @@ impl From<RelayReport> for Returned {
 
 impl FromIterator<StepReport> for Returned {
     fn from_iter<I: IntoIterator<Item = StepReport>>(reports: I) -> Self {
-        Self(reports.into_iter().collect())
+        Self {
+            reports: reports.into_iter().collect(),
+            lacking: None,
+        }
     }
 }
 
