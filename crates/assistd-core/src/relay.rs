@@ -81,7 +81,7 @@ const DESCRIPTION_STEPS: &str = "For work that splits into stages, pass `steps` 
      a fresh sub-agent. A step is handed the report, whole answer and files \
      of the step before it, or of the steps its `after` lists by number, counted from 1; \
      `\"after\": []` hands it nothing. A step starts once the steps it is handed have \
-     reported, so steps that wait on no other may run at the same time. What comes back is the report of each step no later \
+     ended, so steps that wait on no other may run at the same time. What comes back is the report of each step no later \
      step is handed: one for a chain, and several under their steps' numbers, which share \
      the space of one. A short report leaves its room to the longer ones, and each \
      sub-agent is told how much room its report has, so the more reports come back the \
@@ -97,7 +97,14 @@ const DESCRIPTION_STEPS: &str = "For work that splits into stages, pass `steps` 
      []}, {\"description\": \"Match them up\", \"task\": \"...\", \"inputs\": [], \"agent\": \
      \"file_review\", \"after\": [1, 2]}]}\n\
      Step 2 fetches without asking, step 3 joins both reports with no network, and only \
-     step 3's report comes back.";
+     step 3's report comes back. A step that fails does not end the others. A step the \
+     model server failed is started once more; a later step is told which of the steps \
+     it is handed gave no report and works from the rest, and is not started when none \
+     of them reported. The result then lists, under the reports that did come back, each \
+     step that gave none with its error and the files saved towards it, so relay only \
+     that work again. Once the model server has failed three steps in a row, the steps \
+     not yet started are not started, and are listed as such. The call is an error only \
+     when no report comes back.";
 
 const DESCRIPTION_MAP: &str = "For the same work on every item of a list, write one step \
      that carries `over` and `join` beside its `task`, rather than a step per item. That \
@@ -112,7 +119,8 @@ const DESCRIPTION_MAP: &str = "For the same work on every item of a list, write 
      it is one: write `task` for a single item, without naming any. `join` is the task of \
      the sub-agents that combine the reports, a group at a time until one is left, which is \
      the step's report. They see only `join` and the reports, so say in it what each item \
-     was asked and what shape the combined answer takes. Each item is checked for size on \
+     was asked and what shape the combined answer takes. An item that fails is named to \
+     its join in place of a report and listed in the result, and the rest are joined. Each item is checked for size on \
      its own. Name `join` and `over` before `task`, as here:\n\
      {\"agent\": \"file_review\", \"description\": \"Review each module\", \"inputs\": [], \
      \"join\": \"...\", \"over\": [\"~/app/src/*.rs\"], \"task\": \"...\"}\n\
@@ -269,7 +277,10 @@ impl RelayTool {
              lists by number, counted from 1; `\"after\": []` hands it nothing, and steps \
              that wait on no other may run at the same time. The reports of the steps no \
              later step is handed come back and share the space of one, so end a wide plan \
-             with one step that joins the others.\n{SUB_AGENT_MAP}\n{}\n{SUB_AGENT_CONTINUE}\nGive each \
+             with one step that joins the others. A step that fails does not end the \
+             others: a later step is told which of its steps gave no report, and the \
+             result lists each such step with its error under the reports that came \
+             back.\n{SUB_AGENT_MAP}\n{}\n{SUB_AGENT_CONTINUE}\nGive each \
              sub-agent about {}k tokens to read at most, and split larger work along its \
              natural parts. A step whose files hold more than about {}k tokens is refused \
              with a list of their largest parts, unless it sets \"search_only\": true \
@@ -2218,41 +2229,212 @@ pub(crate) mod tests {
         assert!(on_item("/etc/hostname").ends_with("> /etc/hostname"));
     }
 
+    fn sub_agent_failing_with(error: LlmError) -> Arc<ScriptedBackend> {
+        Arc::new(ScriptedBackend::new([Step::error(error)]))
+    }
+
+    fn sub_agents_handed_out(sub_agents: &[Arc<ScriptedBackend>]) -> Arc<ScriptedBackend> {
+        let handed_out = sub_agents
+            .iter()
+            .map(|sub_agent| Arc::clone(sub_agent) as Arc<dyn LlmBackend>);
+        Arc::new(ScriptedBackend::default().handing_out(handed_out))
+    }
+
     #[tokio::test]
-    async fn a_plan_ended_by_a_failed_step_names_the_answer_the_step_before_it_saved() {
+    async fn a_failed_step_is_named_to_the_step_handed_it_and_listed_under_the_reports_that_came_back()
+     {
         let dir = tempfile::tempdir().unwrap();
-        let handed_out = [
+        let sub_agents = [
             Arc::new(ScriptedBackend::default().then_replying("the lock is never taken")),
-            Arc::new(ScriptedBackend::new([Step::error(LlmError::Unavailable(
-                "the server went away".into(),
-            ))])),
-        ]
-        .map(|sub_agent| sub_agent as Arc<dyn LlmBackend>);
-        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
-        let relay = relay_tool(&parent, dir.path());
+            sub_agent_failing_with(LlmError::Unavailable("the server went away".into())),
+            Arc::new(ScriptedBackend::default().then_replying("take the lock in flush")),
+        ];
+        let relay = relay_tool(&sub_agents_handed_out(&sub_agents), dir.path());
 
         let output = relay
             .invoke(&TurnContext::default(), json!({
                 "steps": [
-                    {"description": "test", "task": "find the cause", "inputs": [], "agent": "file_review"},
-                    {"description": "test", "task": "propose a fix", "inputs": [], "agent": "file_review"},
+                    {"description": "cause", "task": "find the cause", "inputs": [], "agent": "file_review"},
+                    {"description": "history", "task": "find when it broke", "inputs": [], "agent": "file_review"},
+                    {"description": "fix", "task": "propose a fix", "inputs": [], "agent": "file_review", "after": [1, 2]},
+                    {"description": "blame", "task": "name the change", "inputs": [], "agent": "file_review", "after": [2]},
                 ],
             }))
             .await
             .unwrap();
 
-        assert_ne!(output.exit_code, 0, "{}", output.output);
-        assert!(
-            output.output.starts_with("[error] relay: step 2 of 2: "),
-            "{}",
-            output.output
-        );
-        let saved = output
-            .output
+        let result = &output.output;
+        assert_eq!(output.exit_code, 0, "{result}");
+        assert!(result.starts_with("[report of step 3]\n"), "{result}");
+        assert!(result.contains("> take the lock in flush\n"), "{result}");
+        let failed: Vec<&str> = result
             .lines()
-            .find_map(|line| line.strip_prefix("  step 1: "))
-            .unwrap_or_else(|| panic!("{}", output.output));
+            .filter(|line| line.starts_with("step "))
+            .collect();
+        let [history, blame] = failed.as_slice() else {
+            panic!("{result}");
+        };
+        assert!(
+            history.starts_with("step 2 of 4: sub-agent failed: ")
+                && history.contains("the server went away"),
+            "{result}"
+        );
+        assert!(
+            blame.starts_with("step 4 of 4: not started: step 2 gave no report"),
+            "{result}"
+        );
+        let saved = result
+            .lines()
+            .find_map(|line| line.strip_prefix("  saved by step 1: "))
+            .unwrap_or_else(|| panic!("{result}"));
         let answer = std::fs::read_to_string(saved).unwrap();
         assert!(answer.contains("the lock is never taken"), "{answer}");
+        let fix_task = sub_agents[2].seen().users.concat();
+        assert!(fix_task.contains("[report of step 1]"), "{fix_task}");
+        assert!(
+            fix_task.contains("\n[no report of step 2: its sub-agent failed")
+                && !fix_task.contains("the server went away"),
+            "{fix_task}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_step_the_model_server_failed_is_started_once_more_and_no_report_at_all_fails_the_call()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let server_went_away = || LlmError::ServerRestarting("the server went away".into());
+        let sub_agents = [
+            sub_agent_failing_with(server_went_away()),
+            Arc::new(ScriptedBackend::default().then_replying("the lock is never taken")),
+            sub_agent_failing_with(server_went_away()),
+            sub_agent_failing_with(server_went_away()),
+            Arc::new(ScriptedBackend::default().then_replying("never asked")),
+        ];
+        let relay = relay_tool(&sub_agents_handed_out(&sub_agents), dir.path());
+
+        let output = relay
+            .invoke(&TurnContext::default(), json!({
+                "steps": [
+                    {"description": "cause", "task": "find the cause", "inputs": [], "agent": "file_review"},
+                    {"description": "fix", "task": "propose a fix", "inputs": [], "agent": "file_review"},
+                ],
+            }))
+            .await
+            .unwrap();
+
+        let result = &output.output;
+        assert_ne!(output.exit_code, 0, "{result}");
+        assert!(
+            result.starts_with("[error] relay: step 2 of 2: sub-agent failed: "),
+            "{result}"
+        );
+        let saved = result
+            .lines()
+            .find_map(|line| line.strip_prefix("  saved by step 1: "))
+            .unwrap_or_else(|| panic!("{result}"));
+        let answer = std::fs::read_to_string(saved).unwrap();
+        assert!(answer.contains("the lock is never taken"), "{answer}");
+        let started_on: Vec<usize> = sub_agents
+            .iter()
+            .map(|sub_agent| sub_agent.seen().users.len())
+            .collect();
+        assert_eq!(started_on, [1, 1, 1, 1, 0]);
+    }
+
+    #[tokio::test]
+    async fn steps_are_no_longer_started_once_the_model_server_has_failed_three_in_a_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sub_agents: Vec<Arc<ScriptedBackend>> = (0..6)
+            .map(|_| {
+                sub_agent_failing_with(LlmError::ServerRestarting("the server went away".into()))
+            })
+            .collect();
+        sub_agents.push(Arc::new(
+            ScriptedBackend::default().then_replying("never asked"),
+        ));
+        let relay = relay_tool(&sub_agents_handed_out(&sub_agents), dir.path());
+        let steps: Vec<Value> = (1..=5)
+            .map(|part| {
+                json!({
+                    "description": format!("part {part}"),
+                    "task": "review the part",
+                    "inputs": [],
+                    "agent": "file_review",
+                    "after": [],
+                })
+            })
+            .collect();
+
+        let output = relay
+            .invoke(&TurnContext::default(), json!({ "steps": steps }))
+            .await
+            .unwrap();
+
+        let result = &output.output;
+        assert_ne!(output.exit_code, 0, "{result}");
+        let ended_as = |reason: &str| result.lines().filter(|line| line.contains(reason)).count();
+        assert_eq!(ended_as(" of 5: sub-agent failed: "), 3, "{result}");
+        assert_eq!(
+            ended_as(" of 5: not started: the model server failed the last 3 runs"),
+            2,
+            "{result}"
+        );
+        let started_on: Vec<usize> = sub_agents
+            .iter()
+            .map(|sub_agent| sub_agent.seen().users.len())
+            .collect();
+        assert_eq!(started_on, [1, 1, 1, 1, 1, 1, 0]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_item_of_a_map_step_is_named_to_its_join_and_the_rest_are_joined() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub_agents = [
+            Arc::new(ScriptedBackend::default().then_replying("a summary")),
+            sub_agent_failing_with(LlmError::Unavailable("the server went away".into())),
+            Arc::new(ScriptedBackend::default().then_replying("both chapters, one missing")),
+        ];
+        let relay = relay_tool(&sub_agents_handed_out(&sub_agents), dir.path());
+
+        let output = relay
+            .invoke(
+                &TurnContext::default(),
+                json!({
+                    "description": "sum up",
+                    "task": "summarise the chapter",
+                    "agent": "file_review",
+                    "over": ["chapter one", "chapter two"],
+                    "join": "merge the summaries",
+                }),
+            )
+            .await
+            .unwrap();
+
+        let result = &output.output;
+        assert_eq!(output.exit_code, 0, "{result}");
+        assert!(
+            result.contains("> both chapters, one missing\n"),
+            "{result}"
+        );
+        let failed: Vec<&str> = result
+            .lines()
+            .filter(|line| line.contains(" of 2: sub-agent failed: "))
+            .collect();
+        assert!(
+            matches!(failed.as_slice(), [item] if item.starts_with("item ")),
+            "{result}"
+        );
+        let join_task = sub_agents[2].seen().users.concat();
+        assert!(join_task.starts_with("merge the summaries"), "{join_task}");
+        assert_eq!(
+            join_task.matches("[report of item ").count(),
+            1,
+            "{join_task}"
+        );
+        assert_eq!(
+            join_task.matches("\n[no report of item ").count(),
+            1,
+            "{join_task}"
+        );
     }
 }

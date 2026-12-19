@@ -83,10 +83,7 @@ impl AgentRunsRecorder {
             }
             LlmEvent::RelayStepStarted { step, agent } => {
                 if let Some(run) = self.run_mut(*step) {
-                    run.progress = RunProgress::Running {
-                        agent: *agent,
-                        started_at: Instant::now(),
-                    };
+                    run.start(*agent);
                 }
             }
             LlmEvent::RelayStepEnded {
@@ -103,12 +100,13 @@ impl AgentRunsRecorder {
         }
     }
 
-    /// End run `step`, counted from 1, if it is going.
+    /// End run `step`, counted from 1, unless it has ended; one that never started ends
+    /// as failed without starting.
     fn end(&mut self, step: u32, end: &RelayStepEnd, duration_ms: u64) {
         let Some(run) = self.run_mut(step) else {
             return;
         };
-        if let RunProgress::Running { .. } | RunProgress::Expanded { .. } = run.progress {
+        if !matches!(run.progress, RunProgress::Ended { .. }) {
             run.progress = RunProgress::Ended {
                 end: end.clone(),
                 duration_ms,
@@ -160,6 +158,23 @@ impl RunRecorder {
             summary: None,
             agent_runs: AgentRunsRecorder::default(),
         }
+    }
+
+    /// Hand the run to sub-agent `agent`. One started before starts over, and what its
+    /// earlier sub-agent did is dropped.
+    fn start(&mut self, agent: AgentId) {
+        if !matches!(self.progress, RunProgress::Pending) {
+            self.tokens = None;
+            self.step = StepDraft::default();
+            self.messages.clear();
+            self.ledger = SeqLedger::default();
+            self.summary = None;
+            self.agent_runs = AgentRunsRecorder::default();
+        }
+        self.progress = RunProgress::Running {
+            agent,
+            started_at: Instant::now(),
+        };
     }
 
     fn record(&mut self, event: &LlmEvent) {

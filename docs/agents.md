@@ -201,8 +201,18 @@ A web step handed the report of a step that read this machine, directly or
 through the steps between, asks before each page it fetches. One with no such
 step behind it fetches unasked, whatever else the plan read.
 
-A step that fails ends the plan. The steps that had reported keep their saved
-answers and files, and the error the model gets lists them.
+A step that fails does not end the plan. One the model server failed, with a
+timeout or a dropped connection, is started once more on a new sub-agent. A
+later step is told which of the steps it is handed gave no report and works
+from the others; when none of them reported it is not started. The model gets
+the reports that did come back and, under them, each failed step with its
+error and the answers and files saved towards it. The call fails only when no
+report comes back. Stopping the turn still stops every step.
+
+When the model server has failed three steps in a row, each after its second
+try, the steps that had not started yet are not started: a server that is down
+or hung ends the plan quickly instead of failing every step in turn. A step
+that reports in between starts the count again.
 
 The model is told to size a plan to its task: a small task gets a few steps, a
 medium one more, and only a large one, such as a whole codebase, as many as a
@@ -241,8 +251,8 @@ A map is one step of its plan. The chat window draws it as one line that
 counts the items done, such as `12 of 30`. While the map runs, its runs are
 listed beneath that line, numbered by their place in the list, at most fifteen
 rows at a time around the one under way; only that one shows its tool calls.
-Expand the block to see every run. An item that fails ends the map and
-the plan, as a failed step does.
+Expand the block to see every run. An item that fails is named to its join in
+place of a report and listed in the result, and the others are joined.
 
 ## Sub-agents that relay
 
