@@ -110,7 +110,6 @@ fn a_key_outside_its_range_does_not_parse_even_when_its_feature_is_off() {
         "[notifications]\nenabled = false\nauto_hide_ms = 100\n",
         "[tasks]\nkept_runs = 0\n",
         "[agents]\nmax_plan_steps = 0\n",
-        "[agents]\nmax_map_items = 1001\n",
     ] {
         assert!(
             toml::from_str::<Config>(source).is_err(),

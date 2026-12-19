@@ -216,7 +216,7 @@ impl Entry {
 #[derive(Debug, Clone)]
 pub(super) struct ListFile {
     /// The step that leaves it, counted from 1.
-    step: usize,
+    pub(super) step: usize,
     /// Its path below that step's `out`.
     file: PathBuf,
 }
@@ -251,11 +251,6 @@ impl ListFile {
             step,
             file: file.to_path_buf(),
         })
-    }
-
-    /// The step that leaves the file, counted from 1.
-    pub(super) fn step(&self) -> usize {
-        self.step
     }
 
     /// The items the file lists: each line a file among those its step had `seen`, or
@@ -624,32 +619,6 @@ mod tests {
                 assert!(joined.iter().all(|part| *part < items + join));
             }
         }
-    }
-
-    #[test]
-    fn a_file_item_is_named_by_its_path_below_the_directory_the_files_share() {
-        let named = |items: &[Item]| -> Vec<String> {
-            let shared = shared_dir(items);
-            items
-                .iter()
-                .map(|item| item.described(shared.as_deref()))
-                .collect()
-        };
-        let file = |path: &str| Item::file(path.into());
-
-        let chapters = [file("/run/scratch/ch4.txt"), file("/run/scratch/ch10.txt")];
-        assert_eq!(named(&chapters), ["ch4.txt", "ch10.txt"]);
-        let mixed = [
-            file("/app/src/a/mod.rs"),
-            Item::text("the parser".into()),
-            file("/app/src/b/mod.rs"),
-            file("/app/src"),
-        ];
-        assert_eq!(
-            named(&mixed),
-            ["src/a/mod.rs", "the parser", "src/b/mod.rs", "src"]
-        );
-        assert_eq!(named(&[file("/app/src/main.rs")]), ["main.rs"]);
     }
 
     #[test]

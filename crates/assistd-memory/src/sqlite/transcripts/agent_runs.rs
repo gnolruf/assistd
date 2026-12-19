@@ -54,6 +54,29 @@ struct EndColumns<'a> {
     tokens: Option<u32>,
 }
 
+impl<'a> EndColumns<'a> {
+    fn of(record: Option<&'a AgentRunRecord>) -> Self {
+        let Some(record) = record else {
+            return Self::default();
+        };
+        let (outcome, failure, answer_file) = match &record.end {
+            RelayStepEnd::Answered { answer_file } => (
+                OUTCOME_ANSWERED,
+                None,
+                Some(answer_file.as_os_str().as_bytes()),
+            ),
+            RelayStepEnd::Failed { message } => (OUTCOME_FAILED, Some(message.as_str()), None),
+        };
+        Self {
+            outcome: Some(outcome),
+            failure,
+            answer_file,
+            duration_ms: Some(record.duration_ms),
+            tokens: record.tokens,
+        }
+    }
+}
+
 /// The `agent_runs` columns that say what a run is in its plan, `NULL` for a plain step.
 #[derive(Default)]
 struct KindColumns<'a> {
@@ -75,29 +98,6 @@ impl<'a> KindColumns<'a> {
                 map_step: Some(*of),
                 ..Self::default()
             },
-        }
-    }
-}
-
-impl<'a> EndColumns<'a> {
-    fn of(record: Option<&'a AgentRunRecord>) -> Self {
-        let Some(record) = record else {
-            return Self::default();
-        };
-        let (outcome, failure, answer_file) = match &record.end {
-            RelayStepEnd::Answered { answer_file } => (
-                OUTCOME_ANSWERED,
-                None,
-                Some(answer_file.as_os_str().as_bytes()),
-            ),
-            RelayStepEnd::Failed { message } => (OUTCOME_FAILED, Some(message.as_str()), None),
-        };
-        Self {
-            outcome: Some(outcome),
-            failure,
-            answer_file,
-            duration_ms: Some(record.duration_ms),
-            tokens: record.tokens,
         }
     }
 }

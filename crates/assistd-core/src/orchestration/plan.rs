@@ -303,7 +303,7 @@ impl MapRun {
         let items = match map.over {
             Over::Written(written) => ItemList::Written(written),
             Over::Listed(list) => ItemList::Listed {
-                listing: Arc::clone(&reported[&list.step()]),
+                listing: Arc::clone(&reported[&list.step]),
                 list,
             },
         };

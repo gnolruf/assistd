@@ -149,8 +149,7 @@ impl Plan {
                 *most = step.after.len().max(*most);
             }
             if let Some(listing) = step.listing_step() {
-                let most: &mut usize = beside.entry(listing).or_default();
-                *most = 1.max(*most);
+                beside.entry(listing).or_insert(1);
             }
         }
         beside
@@ -184,10 +183,9 @@ pub(super) struct Step {
 }
 
 impl Step {
-    /// The step `args` describes as step `number` of its plan, counted from 1. Refuses an
-    /// `agent` not among `agents`, files for one that reads none, a path that is not
-    /// absolute, a site it may not take, an `after` not earlier, and an `over` that is no
-    /// list a map within `limits` runs across.
+    /// Step `number` of its plan, counted from 1, as `args` describe it. Refuses an `agent`
+    /// not among `agents`, files for one that reads none, a path that is not absolute, a
+    /// site it may not take, an `after` not earlier, and an `over` no map within `limits` takes.
     fn parse(
         args: &Value,
         agents: &[Arc<AgentSpec>],

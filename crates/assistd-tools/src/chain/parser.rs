@@ -210,10 +210,9 @@ fn redirection_kind(tokens: &[Token], bytes: &[u8], i: usize) -> Redirection {
     }
 }
 
-/// Read one word starting at `start`, returning it with quotes resolved and
-/// the offset just past it. Single quotes are fully literal; in double quotes
-/// `\` escapes `"`, `\`, `$` and a backtick, as in bash; unquoted, `\` escapes
-/// a quote or a `;`, is refused before a space, and is literal anywhere else.
+/// Read the word at `start`, returning it with quotes resolved and the offset past it.
+/// Single quotes are literal; in double quotes `\` escapes `"`, `\`, `$` and a backtick,
+/// as in bash; unquoted it escapes a quote or `;`, is refused before a space, else literal.
 fn read_word(input: &str, start: usize) -> Result<(Word, usize), ParseError> {
     let bytes = input.as_bytes();
     let mut text = String::new();

@@ -334,9 +334,8 @@ pub enum EventBody {
     /// history the one whose `HistoryEntry` that agent sent last.
     RelayPlanned { steps: Vec<RelayStepPlan> },
     /// Map step `step` of that relay's plan turned into `parts`, which start and end as
-    /// steps do, numbered on from the last step or part announced. Its items come first,
-    /// each handed no report; a part with an `after` joins the parts that numbers. The
-    /// step ends with its last part and never starts itself.
+    /// steps do, numbered on from the last step or part announced: its items, then joins
+    /// of the parts their `after` numbers. The step never starts; it ends with the last.
     RelayMapExpanded {
         step: u32,
         parts: Vec<RelayStepPlan>,

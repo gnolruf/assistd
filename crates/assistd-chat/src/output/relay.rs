@@ -112,41 +112,33 @@ impl RelayRun {
         self.steps.get_mut(index)
     }
 
-    /// The steps of the plan itself, in order.
-    fn planned_steps(&self) -> Vec<&RelayStepTrace> {
-        self.parts_where(|step| step.part.is_none())
-    }
-
-    /// The parts of map step `step`, in order.
-    fn parts_of(&self, step: u32) -> Vec<&RelayStepTrace> {
-        self.parts_where(|part| part.part.is_some_and(|part| part.of == step))
-    }
-
-    fn parts_where(&self, wanted: impl Fn(&RelayStepTrace) -> bool) -> Vec<&RelayStepTrace> {
-        self.steps.iter().filter(|step| wanted(step)).collect()
+    fn parts_of(&self, step: u32) -> impl Iterator<Item = &RelayStepTrace> {
+        self.steps
+            .iter()
+            .filter(move |part| part.part.is_some_and(|part| part.of == step))
     }
 
     /// ` · 12 of 30` for map step `step` once it has turned into its items, the parts
     /// handed no report, with ` · joining` once every item has ended; before, the list
-    /// it is run across.
+    /// it is run across. Nothing for a step that is no map.
     fn map_progress(&self, step: &RelayStepTrace) -> String {
-        let parts = self.parts_of(step.step);
-        let items: Vec<&&RelayStepTrace> =
-            parts.iter().filter(|part| part.after.is_empty()).collect();
-        if items.is_empty() {
-            return step.over.as_ref().map_or_else(String::new, |over| {
-                let over = ellipsize(&escape_controls_single_line(over), MAX_OVER_COLS);
-                format!(" · over {over}")
+        let Some(over) = &step.over else {
+            return String::new();
+        };
+        let (items, ended) = self
+            .parts_of(step.step)
+            .filter(|part| part.after.is_empty())
+            .fold((0usize, 0usize), |(items, ended), item| {
+                let has_ended = matches!(item.state, StepState::Finished { .. });
+                (items + 1, ended + usize::from(has_ended))
             });
+        if items == 0 {
+            let over = ellipsize(&escape_controls_single_line(over), MAX_OVER_COLS);
+            return format!(" · over {over}");
         }
-        let ended = items
-            .iter()
-            .filter(|item| matches!(item.state, StepState::Finished { .. }))
-            .count();
-        let joining = ended == items.len() && matches!(step.state, StepState::Expanded { .. });
+        let joining = ended == items && matches!(step.state, StepState::Expanded { .. });
         format!(
-            " · {ended} of {}{}",
-            items.len(),
+            " · {ended} of {items}{}",
             if joining { " · joining" } else { "" }
         )
     }
@@ -526,7 +518,12 @@ fn push_sub_agents(
     indent: usize,
     layout: TreeLayout<'_>,
 ) {
-    push_steps(out, run, &run.planned_steps(), ended, indent, layout);
+    let planned: Vec<&RelayStepTrace> = run
+        .steps
+        .iter()
+        .filter(|step| step.part.is_none())
+        .collect();
+    push_steps(out, run, &planned, ended, indent, layout);
 }
 
 /// Draw `steps` of `run`, whose tool call has `ended` or not, `indent` columns in, a map
@@ -587,12 +584,13 @@ fn push_parts(
     indent: usize,
     layout: TreeLayout<'_>,
 ) {
-    let parts = run.parts_of(map.step);
-    if !layout.collapsed {
-        push_steps(out, run, &parts, ended, indent, layout);
+    let under_way = matches!(map.state, StepState::Expanded { .. });
+    if map.over.is_none() || (layout.collapsed && !under_way) {
         return;
     }
-    if !matches!(map.state, StepState::Expanded { .. }) {
+    let parts: Vec<&RelayStepTrace> = run.parts_of(map.step).collect();
+    if !layout.collapsed {
+        push_steps(out, run, &parts, ended, indent, layout);
         return;
     }
     let listed = listed_window(&parts);
