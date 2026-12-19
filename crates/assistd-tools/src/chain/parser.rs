@@ -212,7 +212,8 @@ fn redirection_kind(tokens: &[Token], bytes: &[u8], i: usize) -> Redirection {
 
 /// Read one word starting at `start`, returning it with quotes resolved and
 /// the offset just past it. Single quotes are fully literal; in double quotes
-/// `\` escapes only `"` and `\`; unquoted, `\` is literal except before a space.
+/// `\` escapes `"`, `\`, `$` and a backtick, as in bash; unquoted, `\` escapes
+/// a quote or a `;`, is refused before a space, and is literal anywhere else.
 fn read_word(input: &str, start: usize) -> Result<(Word, usize), ParseError> {
     let bytes = input.as_bytes();
     let mut text = String::new();
@@ -236,6 +237,10 @@ fn read_word(input: &str, start: usize) -> Result<(Word, usize), ParseError> {
             b'#' if i == start => return Err(ParseError::Comment),
             b'\\' if matches!(bytes.get(i + 1), Some(b' ' | b'\t')) => {
                 return Err(ParseError::EscapedSpace);
+            }
+            b'\\' if matches!(bytes.get(i + 1), Some(b'\'' | b'"' | b';')) => {
+                text.push(bytes[i + 1] as char);
+                i += 2;
             }
             _ => i = push_char(input, i, &mut text),
         }
@@ -270,7 +275,7 @@ fn read_single_quoted(input: &str, begin: usize, text: &mut String) -> Result<us
 fn read_double_quoted(input: &str, mut i: usize, text: &mut String) -> Result<usize, ParseError> {
     let bytes = input.as_bytes();
     while i < bytes.len() && bytes[i] != b'"' {
-        if bytes[i] == b'\\' && matches!(bytes.get(i + 1), Some(b'"' | b'\\')) {
+        if bytes[i] == b'\\' && matches!(bytes.get(i + 1), Some(b'"' | b'\\' | b'$' | b'`')) {
             text.push(bytes[i + 1] as char);
             i += 2;
         } else {
@@ -432,6 +437,18 @@ mod tests {
                 vec![bare("echo"), quoted("he said \"hi\"")],
             ),
             (r#"echo "a\\b""#, vec![bare("echo"), quoted(r"a\b")]),
+            (
+                r#"bash "echo \"\$F\" \`date\` \n""#,
+                vec![bare("bash"), quoted(r#"echo "$F" `date` \n"#)],
+            ),
+            (
+                r#"write f 'it'\''s "x" $HOME'"#,
+                vec![bare("write"), bare("f"), quoted(r#"it's "x" $HOME"#)],
+            ),
+            (
+                r#"echo \"hi\" {} \;"#,
+                vec![bare("echo"), bare("\"hi\""), bare("{}"), bare(";")],
+            ),
             (
                 "grep '.*ERROR' log.txt",
                 vec![bare("grep"), quoted(".*ERROR"), bare("log.txt")],

@@ -65,6 +65,13 @@ impl OutFiles {
         self.kept.iter().map(|kept| kept.path.as_path())
     }
 
+    /// Each kept file's path below `out`, with where it is kept.
+    pub(super) fn kept_at(&self) -> Vec<(&Path, PathBuf)> {
+        self.names()
+            .map(|name| (name, self.dir.join(name)))
+            .collect()
+    }
+
     /// These files as they are seen with the kept directory at `dir` instead.
     pub(super) fn relocated(&self, dir: PathBuf) -> Self {
         Self {

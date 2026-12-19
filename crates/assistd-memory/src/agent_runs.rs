@@ -1,6 +1,8 @@
 //! A sub-agent's run as stored: how it went, and its history as messages of its own,
 //! which belong to the tool result of the call that started it and to no branch.
 
+use chrono::{DateTime, Utc};
+
 use assistd_ipc::{RelayMap, RelayStepEnd};
 
 use crate::{BranchSummary, PersistedMessage, ToolTrace};
@@ -49,6 +51,8 @@ pub struct AgentRunRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunMessage {
     pub message: PersistedMessage,
+    /// When the sub-agent sent or was given it, to the millisecond.
+    pub created_at: DateTime<Utc>,
     /// What the call behind a tool result left: what it touched, as the run's tools saw
     /// it, and the runs of the sub-agents it started.
     pub trace: ToolTrace,

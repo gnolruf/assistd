@@ -1091,6 +1091,7 @@ mod tests {
                 tokens: None,
                 messages: vec![RunMessage {
                     message: PersistedMessage::user("look"),
+                    created_at: DateTime::UNIX_EPOCH,
                     trace: ToolTrace::default(),
                 }],
                 summary: None,

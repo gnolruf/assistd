@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use assistd_ipc::{RelayMap, RelayStepEnd};
 use assistd_utils::backlog::{Signals, drain};
+use chrono::{DateTime, TimeDelta};
 use tokio::sync::watch;
 
 use super::*;
@@ -459,6 +460,7 @@ async fn the_active_session_follows_every_switch_not_session_age() {
 fn run_message(message: PersistedMessage) -> RunMessage {
     RunMessage {
         message,
+        created_at: DateTime::UNIX_EPOCH,
         trace: ToolTrace::default(),
     }
 }
@@ -482,6 +484,7 @@ fn nested_agent_runs() -> Vec<PersistedAgentRun> {
         run_message(PersistedMessage::user("look in the old notes")),
         RunMessage {
             message: PersistedMessage::tool_result("[error] relay", "c-3", "relay", outcome, false),
+            created_at: DateTime::UNIX_EPOCH,
             trace: ToolTrace {
                 agent_runs: vec![unstarted],
                 ..ToolTrace::default()
@@ -532,6 +535,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
         )),
         RunMessage {
             message: PersistedMessage::tool_result("none", "c-1", "run", grep_outcome, true),
+            created_at: DateTime::UNIX_EPOCH + TimeDelta::milliseconds(1_500),
             trace: ToolTrace {
                 accesses: vec![
                     Access::Read("/q/input/notes.md".into()),
@@ -542,6 +546,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
         },
         RunMessage {
             message: PersistedMessage::tool_result("no", "c-2", "relay", relay_outcome, true),
+            created_at: DateTime::UNIX_EPOCH,
             trace: ToolTrace {
                 agent_runs: nested_agent_runs(),
                 ..ToolTrace::default()

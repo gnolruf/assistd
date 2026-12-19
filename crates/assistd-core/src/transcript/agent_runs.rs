@@ -4,6 +4,8 @@
 use std::mem;
 use std::time::Instant;
 
+use chrono::Utc;
+
 use assistd_ipc::{AgentId, LlmEvent, RelayStepEnd, RelayStepPlan};
 use assistd_memory::{
     AgentRunRecord, BranchSummary, PersistedAgentRun, PersistedMessage, RunKind, RunMessage, Seq,
@@ -220,7 +222,11 @@ impl RunRecorder {
     fn push_leaving(&mut self, message: PersistedMessage, trace: ToolTrace) {
         let seq = Seq(i64::try_from(self.messages.len()).unwrap_or(i64::MAX));
         self.ledger.record(RowRole::of(&message), Some(seq));
-        self.messages.push(RunMessage { message, trace });
+        self.messages.push(RunMessage {
+            message,
+            created_at: Utc::now(),
+            trace,
+        });
     }
 
     fn finish(self) -> PersistedAgentRun {

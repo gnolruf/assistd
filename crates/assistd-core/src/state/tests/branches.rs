@@ -1,3 +1,4 @@
+use chrono::DateTime;
 use serde_json::{Value, json};
 
 use assistd_ipc::{RelayStepEnd, RelayStepPlan};
@@ -529,6 +530,7 @@ fn answered_run(reply: &str, own: Vec<PersistedAgentRun>) -> PersistedAgentRun {
     };
     let message = |message, agent_runs| RunMessage {
         message,
+        created_at: DateTime::UNIX_EPOCH,
         trace: ToolTrace {
             agent_runs,
             ..ToolTrace::default()

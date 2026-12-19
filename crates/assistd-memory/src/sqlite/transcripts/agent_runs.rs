@@ -18,7 +18,7 @@ use crate::{
 
 use super::{
     MESSAGE_COLUMN_COUNT, MESSAGE_COLUMNS, MessageRow, insert_accesses, insert_message,
-    stored_message, summary_at,
+    stored_message, summary_at, timestamp_at,
 };
 
 const OUTCOME_ANSWERED: i64 = 0;
@@ -42,7 +42,6 @@ pub(super) struct RunOwner {
     pub(super) message: MessageId,
     pub(super) session_rowid: i64,
     pub(super) turn: TurnId,
-    pub(super) created_at: i64,
 }
 
 /// The `agent_runs` columns that say how a run ended, `NULL` where it has none.
@@ -223,8 +222,13 @@ fn insert_history(
     run_id: i64,
     messages: Vec<RunMessage>,
 ) -> rusqlite::Result<()> {
-    for RunMessage { message, trace } in messages {
-        let row = MessageRow::new(message, owner.created_at);
+    for run_message in messages {
+        let RunMessage {
+            message,
+            created_at,
+            trace,
+        } = run_message;
+        let row = MessageRow::new(message, created_at.timestamp_millis());
         let message = insert_message(tx, owner.session_rowid, owner.turn, Some(run_id), &row)?;
         insert_accesses(tx, message, &trace.accesses)?;
         insert_agent_runs(tx, RunOwner { message, ..owner }, trace.agent_runs)?;
@@ -295,7 +299,7 @@ fn run_histories(
     let mut accesses = run_accesses(tx, branch)?;
     let mut histories: HashMap<i64, Vec<(MessageId, RunMessage)>> = HashMap::new();
     let mut select = tx.prepare_cached(&format!(
-        "{} SELECT {MESSAGE_COLUMNS}, m.run_id
+        "{} SELECT {MESSAGE_COLUMNS}, m.run_id, m.created_at
          FROM tree_runs t JOIN messages m ON m.run_id = t.id
          ORDER BY m.id",
         tree_runs(RUNS_ON_BRANCH)
@@ -303,19 +307,22 @@ fn run_histories(
     let rows = select.query_map(rusqlite::params![branch], |row| {
         Ok((
             row.get::<_, i64>(MESSAGE_COLUMN_COUNT)?,
+            timestamp_at(row, MESSAGE_COLUMN_COUNT + 1)?,
             stored_message(row)?,
         ))
     })?;
     for row in rows {
-        let (run_id, (id, message)) = row?;
+        let (run_id, created_at, (id, message)) = row?;
         let trace = ToolTrace {
             accesses: accesses.remove(&id).unwrap_or_default(),
             agent_runs: Vec::new(),
         };
-        histories
-            .entry(run_id)
-            .or_default()
-            .push((id, RunMessage { message, trace }));
+        let run_message = RunMessage {
+            message,
+            created_at,
+            trace,
+        };
+        histories.entry(run_id).or_default().push((id, run_message));
     }
     Ok(histories)
 }

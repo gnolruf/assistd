@@ -154,9 +154,15 @@ impl RelayReport {
         }
     }
 
-    /// This report listing `out` as what the run left.
-    pub(super) fn leaving(self, out: OutFiles) -> Self {
-        Self { out, ..self }
+    /// This report listing `out` as what the run left in the directory `written_in`, with
+    /// each path the answer gives a kept file there pointing at the kept copy.
+    pub(super) fn leaving(self, out: OutFiles, written_in: &Path) -> Self {
+        let answer = renamed_below(&self.answer, written_in, &out.kept_at());
+        Self {
+            out,
+            answer,
+            ..self
+        }
     }
 
     /// The file on this machine the sub-agent's whole answer was saved to.
@@ -179,25 +185,36 @@ impl RelayReport {
     }
 
     /// This report with the answer file and the kept directory each named where `seen_at`
-    /// puts it, such as where a later step or a calling sub-agent sees them.
+    /// puts it, such as where a later step or a calling sub-agent sees them, in the
+    /// answer's paths to the kept files too.
     pub(super) fn relocated(&self, seen_at: impl Fn(&Path) -> PathBuf) -> Self {
+        let (out, answer) = match self.out.dir() {
+            Some(dir) => {
+                let out = self.out.relocated(seen_at(dir));
+                let answer = renamed_below(&self.answer, dir, &out.kept_at());
+                (out, answer)
+            }
+            None => (self.out.clone(), self.answer.clone()),
+        };
         Self {
+            status: self.status.clone(),
+            compactions: self.compactions,
+            answer,
+            saved_as: self.saved_as.clone(),
             artifacts: seen_at(&self.artifacts),
-            out: match self.out.dir() {
-                Some(dir) => self.out.relocated(seen_at(dir)),
-                None => self.out.clone(),
-            },
-            ..self.clone()
+            out,
+            continues: self.continues.clone(),
         }
     }
 
     /// Point every path under `input_dir` in the answer back at the input shown there
     /// under that name.
     pub(super) fn map_inputs(&mut self, input_dir: &Path, inputs: &[MountedInput]) {
-        if let Some(input_dir) = input_dir.to_str() {
-            let mounted_under = format!("{input_dir}/");
-            self.answer = with_original_inputs(&self.answer, &mounted_under, inputs);
-        }
+        let originals: Vec<(&Path, &Path)> = inputs
+            .iter()
+            .map(|input| (Path::new(&input.name), input.source.as_path()))
+            .collect();
+        self.answer = renamed_below(&self.answer, input_dir, &originals);
     }
 
     /// The report's `compacted` line, which a run that never compacted its history lacks.
@@ -414,37 +431,45 @@ fn head_within(text: &str, max_bytes: usize) -> &str {
         .map_or(within, |line_end| &within[..line_end])
 }
 
-/// `text` with each `mounted_under<name>` replaced by the input shown as `name`.
-fn with_original_inputs(text: &str, mounted_under: &str, inputs: &[MountedInput]) -> String {
-    let mut mapped = String::with_capacity(text.len());
+/// `text` with each path to one of `named` in the directory `dir` replaced by the path
+/// paired with that name.
+fn renamed_below<P: AsRef<Path>>(text: &str, dir: &Path, named: &[(&Path, P)]) -> String {
+    let Some(dir) = dir.to_str() else {
+        return text.to_owned();
+    };
+    let under = format!("{dir}/");
+    let mut renamed = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(mounted_under) {
-        let below = &rest[at + mounted_under.len()..];
-        mapped.push_str(&rest[..at]);
-        match mounted_input(below, inputs) {
-            Some((input, name_len)) => {
-                let _ = write!(mapped, "{}", input.display());
+    while let Some(at) = rest.find(&under) {
+        let below = &rest[at + under.len()..];
+        renamed.push_str(&rest[..at]);
+        match named_first(below, named) {
+            Some((path, name_len)) => {
+                let _ = write!(renamed, "{}", path.display());
                 rest = &below[name_len..];
             }
             None => {
-                mapped.push_str(mounted_under);
+                renamed.push_str(&under);
                 rest = below;
             }
         }
     }
-    mapped.push_str(rest);
-    mapped
+    renamed.push_str(rest);
+    renamed
 }
 
-/// The input whose name `below` starts with, and that name's length: the longest
-/// such name, and only where the name ends there.
-fn mounted_input<'a>(below: &str, inputs: &'a [MountedInput]) -> Option<(&'a Path, usize)> {
-    inputs
+/// The path paired with the name `below` starts with, and that name's length: the
+/// longest such name, and only where the name ends there.
+fn named_first<'a, P: AsRef<Path>>(
+    below: &str,
+    named: &'a [(&Path, P)],
+) -> Option<(&'a Path, usize)> {
+    named
         .iter()
-        .filter_map(|input| {
-            let name = input.name.to_str()?;
+        .filter_map(|(name, path)| {
+            let name = name.to_str()?;
             let after = below.strip_prefix(name)?;
-            ends_file_name(after).then_some((input.source.as_path(), name.len()))
+            ends_file_name(after).then_some((path.as_ref(), name.len()))
         })
         .max_by_key(|(_, name_len)| *name_len)
 }
@@ -499,6 +524,7 @@ mod tests {
 
     use super::*;
     use crate::agent::{AgentDefinition, AgentHost, AgentLimits, AgentTask};
+    use crate::orchestration::artifacts::keep_out;
 
     #[test]
     fn what_a_short_report_leaves_of_its_share_goes_to_the_reports_that_were_cut() {
@@ -669,6 +695,37 @@ mod tests {
                  > /q/input/projector.rs:3 and /q/input/proj.rs are not inputs, nor is \
                  https://example.com/q/input/other. It ends at /home/me/proj.\n"
             ),
+            "{rendered}"
+        );
+    }
+
+    #[tokio::test]
+    async fn paths_to_files_left_in_out_point_at_the_kept_copies_where_the_report_is_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(out.join("summary.md"), b"kept").unwrap();
+        let wrote = out.display();
+        let answer = format!("Saved as {wrote}/summary.md, not as {wrote}/draft.md.");
+        let report = Answering::new(&answer)
+            .relay(dir.path().join("relay-1.txt"))
+            .await
+            .unwrap();
+        let kept = dir.path().join("relay-1.out");
+
+        let report = report.leaving(keep_out(out.clone(), kept.clone()).await, &out);
+        let rendered = report.render(1_000);
+        let on_host = format!(
+            "> Saved as {}/summary.md, not as {wrote}/draft.md.",
+            kept.display()
+        );
+        assert!(rendered.contains(&on_host), "{rendered}");
+
+        let handed_on = report
+            .relocated(|saved| Path::new("/q/input").join(saved.file_name().unwrap_or_default()));
+        let rendered = handed_on.render(1_000);
+        assert!(
+            rendered.contains("> Saved as /q/input/relay-1.out/summary.md, not as"),
             "{rendered}"
         );
     }

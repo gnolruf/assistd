@@ -644,8 +644,8 @@ impl Orchestrator {
         let answer_file = self.answer_file(read_host || turn.chain_has_read_host());
         let report = report_of(outcome, answer_file).await?;
         let out_dir = sub_agent.quarantine.out_dir();
-        let left = keep_out(out_dir, kept_out_dir(report.saved_as())).await;
-        let mut report = report.leaving(left);
+        let left = keep_out(out_dir.clone(), kept_out_dir(report.saved_as())).await;
+        let mut report = report.leaving(left, &out_dir);
         report.map_inputs(&input_dir, &inputs);
         let report = shown_to_caller(report, turn).await?;
         let seen = SeenFiles::of(&sub_agent.quarantine);

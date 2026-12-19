@@ -223,7 +223,6 @@ impl TranscriptStore for SqliteTranscriptStore {
                     message: appended.id,
                     session_rowid: slot.session_rowid,
                     turn,
-                    created_at: row.created_at,
                 };
                 insert_agent_runs(tx, owner, trace.agent_runs)?;
                 Ok(appended)
