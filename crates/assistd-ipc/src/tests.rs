@@ -504,16 +504,34 @@ fn relay_and_sub_agent_event_cases() -> Vec<(Event, &'static str)> {
                         task: "find the release".into(),
                         agent: "web_research".into(),
                         after: Vec::new(),
+                        map: None,
                     },
                     RelayStepPlan {
                         description: "its changes".into(),
                         task: "list what changed".into(),
                         agent: "file_review".into(),
                         after: vec![1],
+                        map: Some(RelayMap {
+                            over: "~/app/*.rs".into(),
+                            join: "merge the lists".into(),
+                        }),
                     },
                 ],
             }),
-            r#"{"id":"r","type":"relay_planned","steps":[{"description":"latest release","task":"find the release","agent":"web_research","after":[]},{"description":"its changes","task":"list what changed","agent":"file_review","after":[1]}]}"#,
+            r#"{"id":"r","type":"relay_planned","steps":[{"description":"latest release","task":"find the release","agent":"web_research","after":[]},{"description":"its changes","task":"list what changed","agent":"file_review","after":[1],"map":{"over":"~/app/*.rs","join":"merge the lists"}}]}"#,
+        ),
+        (
+            event(EventBody::RelayMapExpanded {
+                step: 2,
+                parts: vec![RelayStepPlan {
+                    description: "~/app/a.rs".into(),
+                    task: "~/app/a.rs".into(),
+                    agent: "file_review".into(),
+                    after: Vec::new(),
+                    map: None,
+                }],
+            }),
+            r#"{"id":"r","type":"relay_map_expanded","step":2,"parts":[{"description":"~/app/a.rs","task":"~/app/a.rs","agent":"file_review","after":[]}]}"#,
         ),
         (
             event(EventBody::RelayStepStarted {

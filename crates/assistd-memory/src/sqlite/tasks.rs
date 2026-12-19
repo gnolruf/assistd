@@ -867,8 +867,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        AgentRunRecord, PersistedAgentRun, PersistedMessage, RunMessage, SqliteTranscriptStore,
-        ToolOutcome, ToolTrace, TranscriptStore,
+        AgentRunRecord, PersistedAgentRun, PersistedMessage, RunKind, RunMessage,
+        SqliteTranscriptStore, ToolOutcome, ToolTrace, TranscriptStore,
     };
 
     /// The returned temp dir must outlive the store.
@@ -1078,6 +1078,7 @@ mod tests {
             duration_ms: 1,
         };
         let step = PersistedAgentRun {
+            kind: RunKind::Step,
             description: "look".into(),
             task: "look".into(),
             agent: "web_research".into(),

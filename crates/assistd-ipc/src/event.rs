@@ -140,6 +140,7 @@ impl Event {
             EventBody::Readiness { .. } => EventKind::Readiness,
             EventBody::ContextSize { .. } => EventKind::ContextSize,
             EventBody::RelayPlanned { .. }
+            | EventBody::RelayMapExpanded { .. }
             | EventBody::RelayStepStarted { .. }
             | EventBody::RelayStepEnded { .. } => EventKind::Relay,
             EventBody::TaskQueue { .. } => EventKind::TaskQueue,
@@ -332,6 +333,14 @@ pub enum EventBody {
     /// The call is the running one of the agent the event is from, or in a replayed
     /// history the one whose `HistoryEntry` that agent sent last.
     RelayPlanned { steps: Vec<RelayStepPlan> },
+    /// Map step `step` of that relay's plan turned into `parts`, which start and end as
+    /// steps do, numbered on from the last step or part announced. Its items come first,
+    /// each handed no report; a part with an `after` joins the parts that numbers. The
+    /// step ends with its last part and never starts itself.
+    RelayMapExpanded {
+        step: u32,
+        parts: Vec<RelayStepPlan>,
+    },
     /// Step `step` of that relay's plan, counted from 1, handed its task to `sub_agent`,
     /// whose output follows in events whose `agent` is this event's with `sub_agent` added.
     RelayStepStarted { step: u32, sub_agent: AgentId },

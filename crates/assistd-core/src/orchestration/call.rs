@@ -10,18 +10,18 @@ use assistd_config::{AgentSpec, AgentTool, FORK_AGENT_NAME};
 use assistd_ipc::{HostName, RelayStepPlan};
 use assistd_tools::{FileScope, MountedInput, ToolError};
 
+use super::PlanLimits;
 use super::brief::{Brief, parse_inputs};
+use super::map::Map;
+use super::plan::Assignment;
 use crate::agent::kept;
-
-/// Most steps one `relay` call may run.
-pub(crate) const MAX_PLAN_STEPS: usize = 16;
 
 /// Most levels of sub-agents below the main agent. An agent at the last is not offered
 /// `relay`, which is all that ends a tree of agents that name themselves.
 pub(crate) const MAX_RELAY_DEPTH: usize = 4;
 
 /// What a continuing call may not pass: the sub-agent is as its first relay made it.
-const FIXED_BY_FIRST_RELAY: [&str; 4] = ["agent", "inputs", "sites", "steps"];
+const FIXED_BY_FIRST_RELAY: [&str; 5] = ["agent", "inputs", "sites", "steps", "over"];
 
 /// One validated `relay` call.
 #[derive(Debug)]
@@ -35,12 +35,13 @@ pub(crate) enum Call {
 
 impl Call {
     /// Takes a follow-up when the call names a sub-agent to `continue`, a fork's brief when
-    /// a single task names the fork as its `agent`, else a plan. Its paths resolve in
-    /// `scope`, the calling agent's.
+    /// a single task names the fork as its `agent`, else a plan within `limits`. Its
+    /// paths resolve in `scope`, the calling agent's.
     pub(super) fn parse(
         args: &Value,
         agents: &[Arc<AgentSpec>],
         scope: &FileScope,
+        limits: PlanLimits,
     ) -> Result<Self, ToolError> {
         if has_field(args, "continue") {
             return FollowUp::parse(args, scope)
@@ -53,7 +54,7 @@ impl Call {
                 .map(Self::Fork)
                 .map_err(ToolError::InvalidArgs);
         }
-        Plan::parse(args, agents, scope).map(Self::Plan)
+        Plan::parse(args, agents, scope, limits).map(Self::Plan)
     }
 
     pub(super) fn has_images(&self) -> bool {
@@ -70,7 +71,10 @@ impl Call {
     pub(super) fn brings_host_data(&self, reaches_host_data: impl Fn(&AgentSpec) -> bool) -> bool {
         match self {
             Self::Plan(plan) => plan.steps().any(|step| {
-                !step.inputs.is_empty() || step.brief.has_images() || reaches_host_data(&step.spec)
+                !step.inputs.is_empty()
+                    || step.brief.has_images()
+                    || step.map.as_ref().is_some_and(Map::hands_files)
+                    || reaches_host_data(&step.spec)
             }),
             Self::Fork(_) => true,
             Self::Continue(follow_up) => {
@@ -80,9 +84,9 @@ impl Call {
     }
 }
 
-/// Steps, each a fresh sub-agent started once the earlier steps it names in `after` have
-/// reported and handed their reports. A step no later step names is a sink, whose report
-/// the plan returns.
+/// Steps, each a fresh sub-agent, or one per item of a map, started once the earlier
+/// steps it names in `after` have reported and handed their reports. A step no later step
+/// names is a sink, whose report the plan returns.
 #[derive(Debug)]
 pub(crate) struct Plan {
     pub(super) first: Step,
@@ -91,10 +95,12 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// Takes either `steps` or a single step's `description`, `task`, `inputs` and `agent`.
+    /// Refuses `over` or `join` beside `steps`: they belong to the step run over the list.
     fn parse(
         args: &Value,
         agents: &[Arc<AgentSpec>],
         scope: &FileScope,
+        limits: PlanLimits,
     ) -> Result<Self, ToolError> {
         let steps = match args.get("steps").filter(|steps| !steps.is_null()) {
             Some(_) if has_field(args, "task") => {
@@ -102,8 +108,17 @@ impl Plan {
                     "pass either `steps` or `task`, `inputs` and `agent`, not both".into(),
                 ));
             }
-            Some(steps) => parse_steps(steps, agents, scope)?,
-            None => vec![Step::parse(args, agents, scope, 1).map_err(ToolError::InvalidArgs)?],
+            Some(_) if has_field(args, "over") || has_field(args, "join") => {
+                return Err(ToolError::InvalidArgs(
+                    "`over` and `join` are passed beside `steps`, where they do nothing. Use: \
+                     put both inside the one step that is run on each item, next to its `task`"
+                        .into(),
+                ));
+            }
+            Some(steps) => parse_steps(steps, agents, scope, limits)?,
+            None => {
+                vec![Step::parse(args, agents, scope, 1, limits).map_err(ToolError::InvalidArgs)?]
+            }
         };
         let mut steps = steps.into_iter();
         let first = steps
@@ -123,14 +138,19 @@ impl Plan {
         std::iter::once(self.first).chain(self.rest)
     }
 
-    /// The number of each step whose report a later step is handed, with the most
-    /// reports any step that names it is handed; every other step is a sink.
+    /// The number of each step a later step is handed the report of or takes its list
+    /// from, with the most reports any step that names it is handed; every other step is
+    /// a sink.
     pub(super) fn handed_beside(&self) -> HashMap<usize, usize> {
         let mut beside = HashMap::new();
         for step in self.steps() {
             for earlier in &step.after {
                 let most: &mut usize = beside.entry(*earlier).or_default();
                 *most = step.after.len().max(*most);
+            }
+            if let Some(listing) = step.listing_step() {
+                let most: &mut usize = beside.entry(listing).or_default();
+                *most = 1.max(*most);
             }
         }
         beside
@@ -144,7 +164,7 @@ impl Plan {
     }
 }
 
-/// One sub-agent run within a plan.
+/// One step of a plan: a sub-agent run, or as a map one per item of a list.
 #[derive(Debug)]
 pub(super) struct Step {
     pub(super) brief: Brief,
@@ -159,22 +179,26 @@ pub(super) struct Step {
     /// The numbers, counted from 1, of the steps whose reports it is handed: ascending,
     /// none twice, and each lower than the step's own.
     pub(super) after: Vec<usize>,
+    /// What the step is run across; `None` for a step run once.
+    pub(super) map: Option<Map>,
 }
 
 impl Step {
     /// The step `args` describes as step `number` of its plan, counted from 1. Refuses an
-    /// `agent` that is not one of `agents`, inputs for one that may read no files, inputs
-    /// that are not absolute after `~` expansion, sites that are not host names or are
-    /// handed to one off the web, and an `after` that names a step that is not earlier.
+    /// `agent` not among `agents`, files for one that reads none, a path that is not
+    /// absolute, a site it may not take, an `after` not earlier, and an `over` that is no
+    /// list a map within `limits` runs across.
     fn parse(
         args: &Value,
         agents: &[Arc<AgentSpec>],
         scope: &FileScope,
         number: usize,
+        limits: PlanLimits,
     ) -> Result<Self, String> {
         let brief = Brief::parse(args, scope)?;
         let inputs = parse_inputs(args, scope)?;
         let after = parse_after(args, number)?;
+        let map = Map::parse(args, scope, number, limits.max_map_items())?;
         let agent = args.get("agent").and_then(Value::as_str);
         if agent == Some(FORK_AGENT_NAME) {
             return Err(
@@ -196,6 +220,14 @@ impl Step {
             return Err(format!(
                 "a \"{}\" relay gets no `inputs`: it is handed no files. Relay the files \
                  with {} instead.",
+                spec.name.as_str(),
+                quoted_names(agents, |spec| spec.tools.reads_files())
+            ));
+        }
+        if !spec.tools.reads_files() && map.as_ref().is_some_and(Map::hands_files) {
+            return Err(format!(
+                "a \"{}\" relay is handed no files, so its `over` can list only lines of \
+                 text. Map over files with {} instead.",
                 spec.name.as_str(),
                 quoted_names(agents, |spec| spec.tools.reads_files())
             ));
@@ -228,6 +260,7 @@ impl Step {
             search_only,
             sites,
             after,
+            map,
         })
     }
 
@@ -237,7 +270,35 @@ impl Step {
             .iter()
             .map(|earlier| u32::try_from(*earlier).unwrap_or(u32::MAX))
             .collect();
-        self.brief.planned(self.spec.name.as_str(), after)
+        RelayStepPlan {
+            map: self.map.as_ref().map(Map::announced),
+            ..self.brief.planned(self.spec.name.as_str(), after)
+        }
+    }
+
+    /// The step whose file lists the items this step is run across, when one does.
+    pub(super) fn listing_step(&self) -> Option<usize> {
+        self.map.as_ref().and_then(Map::listing_step)
+    }
+
+    /// The numbers of the steps that must have reported before this one starts.
+    pub(super) fn waits_on(&self) -> Vec<usize> {
+        let listing = self.listing_step();
+        let unnamed = listing.filter(|listing| !self.after.contains(listing));
+        self.after.iter().copied().chain(unnamed).collect()
+    }
+
+    /// What the step's one sub-agent is started on, or each item's before its item, and
+    /// the map that makes it several.
+    pub(super) fn into_assignment(self) -> (Assignment, Option<Map>) {
+        let assignment = Assignment {
+            brief: self.brief,
+            spec: self.spec,
+            inputs: self.inputs,
+            sites: self.sites,
+            item: None,
+        };
+        (assignment, self.map)
     }
 }
 
@@ -282,24 +343,50 @@ fn parse_steps(
     steps: &Value,
     agents: &[Arc<AgentSpec>],
     scope: &FileScope,
+    limits: PlanLimits,
 ) -> Result<Vec<Step>, ToolError> {
     let steps = steps
         .as_array()
         .ok_or_else(|| ToolError::InvalidArgs("`steps` must be an array of steps".into()))?;
-    if steps.len() > MAX_PLAN_STEPS {
+    let max_steps = limits.max_steps();
+    if steps.len() > max_steps {
         return Err(ToolError::InvalidArgs(format!(
-            "a plan may have at most {MAX_PLAN_STEPS} steps (got {})",
+            "a plan may have at most {max_steps} steps (got {}). Use: a step with `over` \
+             for work that repeats across a list",
             steps.len()
         )));
     }
-    steps
+    let steps = steps
         .iter()
         .zip(1..)
         .map(|(step, number)| {
-            Step::parse(step, agents, scope, number)
+            Step::parse(step, agents, scope, number, limits)
                 .map_err(|message| ToolError::InvalidArgs(format!("step {number}: {message}")))
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    match list_left_by_no_one(&steps) {
+        Some(refusal) => Err(ToolError::InvalidArgs(refusal)),
+        None => Ok(steps),
+    }
+}
+
+/// Why a step of `steps` cannot take its list from the step it names: that step's
+/// sub-agent leaves no files.
+fn list_left_by_no_one(steps: &[Step]) -> Option<String> {
+    steps
+        .iter()
+        .zip(1..)
+        .find_map(|(step, number): (_, usize)| {
+            let listing = step.listing_step()?;
+            let lister = &steps[listing - 1].spec;
+            (!lister.tools.makes_files()).then(|| {
+                format!(
+                    "step {number}: `over` takes its list from step {listing}, but a \"{}\" \
+                 sub-agent leaves no files. Use: a kind that can write the list for that step",
+                    lister.name.as_str()
+                )
+            })
+        })
 }
 
 /// The steps whose reports step `number` is handed: those its `after` lists, in step
@@ -353,8 +440,12 @@ fn hands_over(args: &Value, field: &str) -> bool {
             .is_none_or(|handed| !handed.is_empty())
 }
 
-/// The brief of a call that forks, which hands over nothing a fork does not hold already.
+/// The brief of a call that forks, which hands over nothing a fork does not hold already
+/// and is run once.
 fn fork_brief(args: &Value, scope: &FileScope) -> Result<Brief, String> {
+    if has_field(args, "over") {
+        return Err("a fork is run once: it takes no `over`".into());
+    }
     let handed_over = ["inputs", "sites"].into_iter().find(|field| {
         args.get(field)
             .and_then(Value::as_array)

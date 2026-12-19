@@ -411,6 +411,9 @@ impl OutputPane {
                 self.finish_tool_block(result.output, result.exit_code, result.duration_ms);
             }
             EventBody::RelayPlanned { steps } => self.begin_relay(steps),
+            EventBody::RelayMapExpanded { step, parts } => {
+                self.update_relay(|run| run.expand(step, parts));
+            }
             EventBody::RelayStepStarted { step, sub_agent } => {
                 self.update_relay(|run| run.start(step, sub_agent));
             }

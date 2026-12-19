@@ -14,8 +14,8 @@ use assistd_llm::{
 };
 use assistd_memory::{
     AgentRunRecord, BranchHistory, BranchId, BranchSummary, HistoryRow, HistoryScope, MessageId,
-    MessageKind, PersistedAgentRun, PersistedMessage, PersistedRole, PersistedToolCall, Seq,
-    SessionId, TranscriptStore, TurnStats, UndoOutcome,
+    MessageKind, PersistedAgentRun, PersistedMessage, PersistedRole, PersistedToolCall, RunKind,
+    Seq, SessionId, TranscriptStore, TurnStats, UndoOutcome,
 };
 
 use super::{DispatchError, FailedStep, wire_role, wire_timestamp};
@@ -62,23 +62,58 @@ struct RelayReplay<'a> {
 
 impl RelayReplay<'_> {
     /// Add `runs`, stored with the `relay` row last added for the agent `caller` leads
-    /// to: their plan, then each run that started.
+    /// to: their plan, the parts each map step turned into, then each run that started,
+    /// a map step's parts before its own end.
     fn push_runs(&mut self, caller: &[AgentId], runs: Vec<PersistedAgentRun>) {
-        let steps = runs
-            .iter()
-            .map(|run| RelayStepPlan {
-                description: run.description.clone(),
-                task: run.task.clone(),
-                agent: run.agent.clone(),
-                after: run.after.clone(),
-            })
-            .collect();
-        self.push(caller, EventBody::RelayPlanned { steps });
-        for (step, run) in (1u32..).zip(runs) {
-            if let Some(record) = run.record {
-                self.push_run(caller, step, record);
+        let (parts, steps): (Vec<_>, Vec<_>) = (1u32..)
+            .zip(runs)
+            .partition(|(_, run)| matches!(run.kind, RunKind::Part { .. }));
+        let plan = steps.iter().map(|(_, run)| planned(run)).collect();
+        self.push(caller, EventBody::RelayPlanned { steps: plan });
+        let mut parts_of = self.push_expansions(caller, parts);
+        for (step, run) in steps {
+            for (part, run) in parts_of.remove(&step).unwrap_or_default() {
+                if let Some(record) = run.record {
+                    self.push_run(caller, part, record);
+                }
+            }
+            match (run.kind, run.record) {
+                (RunKind::Map(_), Some(record)) => {
+                    let ended = EventBody::RelayStepEnded {
+                        step,
+                        end: record.end,
+                        duration_ms: record.duration_ms,
+                    };
+                    self.push(caller, ended);
+                }
+                (_, Some(record)) => self.push_run(caller, step, record),
+                (_, None) => {}
             }
         }
+    }
+
+    /// Announce the map steps that `parts`, numbered runs in stored order, are the parts
+    /// of, in the order they turned into them, and return each map step's parts.
+    fn push_expansions(
+        &mut self,
+        caller: &[AgentId],
+        parts: Vec<(u32, PersistedAgentRun)>,
+    ) -> HashMap<u32, Vec<(u32, PersistedAgentRun)>> {
+        let mut expansions: Vec<(u32, Vec<(u32, PersistedAgentRun)>)> = Vec::new();
+        for (number, part) in parts {
+            let RunKind::Part { of } = part.kind else {
+                continue;
+            };
+            match expansions.last_mut() {
+                Some((map, parts)) if *map == of => parts.push((number, part)),
+                _ => expansions.push((of, vec![(number, part)])),
+            }
+        }
+        for (step, parts) in &expansions {
+            let parts = parts.iter().map(|(_, part)| planned(part)).collect();
+            self.push(caller, EventBody::RelayMapExpanded { step: *step, parts });
+        }
+        expansions.into_iter().collect()
     }
 
     /// Add run `step` of a relay of `caller`'s as its sub-agent `step`'s: the history
@@ -703,6 +738,20 @@ async fn replay_agent_runs(id: &str, runs: Vec<PersistedAgentRun>, tx: &EventSin
     replay.push_runs(&[], runs);
     for event in replay.events {
         let _ = tx.send(event).await;
+    }
+}
+
+/// A stored run as its plan, or its map step, announced it.
+fn planned(run: &PersistedAgentRun) -> RelayStepPlan {
+    RelayStepPlan {
+        description: run.description.clone(),
+        task: run.task.clone(),
+        agent: run.agent.clone(),
+        after: run.after.clone(),
+        map: match &run.kind {
+            RunKind::Map(map) => Some(map.clone()),
+            RunKind::Step | RunKind::Part { .. } => None,
+        },
     }
 }
 

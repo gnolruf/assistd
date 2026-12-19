@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use rusqlite::types::{FromSqlError, Type};
 use rusqlite::{Connection, Row, Transaction};
 
-use assistd_ipc::{Access, RelayStepEnd};
+use assistd_ipc::{Access, RelayMap, RelayStepEnd};
 
 use crate::{
-    AgentRunRecord, BranchId, BranchSummary, MessageId, PersistedAgentRun, RunMessage, SessionId,
-    ToolTrace, TurnId,
+    AgentRunRecord, BranchId, BranchSummary, MessageId, PersistedAgentRun, RunKind, RunMessage,
+    SessionId, ToolTrace, TurnId,
 };
 
 use super::{
@@ -53,6 +53,31 @@ struct EndColumns<'a> {
     answer_file: Option<&'a [u8]>,
     duration_ms: Option<u64>,
     tokens: Option<u32>,
+}
+
+/// The `agent_runs` columns that say what a run is in its plan, `NULL` for a plain step.
+#[derive(Default)]
+struct KindColumns<'a> {
+    map_step: Option<u32>,
+    map_over: Option<&'a str>,
+    map_join: Option<&'a str>,
+}
+
+impl<'a> KindColumns<'a> {
+    fn of(kind: &'a RunKind) -> Self {
+        match kind {
+            RunKind::Step => Self::default(),
+            RunKind::Map(map) => Self {
+                map_over: Some(&map.over),
+                map_join: Some(&map.join),
+                ..Self::default()
+            },
+            RunKind::Part { of } => Self {
+                map_step: Some(*of),
+                ..Self::default()
+            },
+        }
+    }
 }
 
 impl<'a> EndColumns<'a> {
@@ -100,7 +125,8 @@ impl RunRows {
         };
         let mut select = tx.prepare_cached(&format!(
             "{} SELECT r.message_id, r.id, r.task, r.agent, r.outcome, r.failure, r.duration_ms,
-                       r.tokens, r.answer_file, r.description, r.after, t.nested
+                       r.tokens, r.answer_file, r.description, r.after, t.nested,
+                       r.map_step, r.map_over, r.map_join
              FROM tree_runs t JOIN agent_runs r ON r.id = t.id
              ORDER BY r.message_id, r.step",
             tree_runs(RUNS_ON_BRANCH)
@@ -145,8 +171,9 @@ impl RunRows {
     }
 }
 
-/// Store `runs` under `owner`'s tool result, numbering them from 1 in plan order, each
-/// with its summary and its history, under whose tool results go the runs they started.
+/// Store `runs` under `owner`'s tool result, numbering them from 1 in the order given,
+/// each with its summary and its history, under whose tool results go the runs they
+/// started.
 pub(super) fn insert_agent_runs(
     tx: &Transaction<'_>,
     owner: RunOwner,
@@ -154,12 +181,13 @@ pub(super) fn insert_agent_runs(
 ) -> rusqlite::Result<()> {
     for (index, run) in runs.into_iter().enumerate() {
         let columns = EndColumns::of(run.record.as_ref());
+        let kind = KindColumns::of(&run.kind);
         let run_id: i64 = tx
             .prepare_cached(
                 "INSERT INTO agent_runs
                     (message_id, step, task, agent, outcome, failure, duration_ms, tokens,
-                     answer_file, description, after)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     answer_file, description, after, map_step, map_over, map_join)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  RETURNING id",
             )?
             .query_row(
@@ -175,6 +203,9 @@ pub(super) fn insert_agent_runs(
                     columns.answer_file,
                     run.description,
                     after_json(&run.after)?,
+                    kind.map_step,
+                    kind.map_over,
+                    kind.map_join,
                 ],
                 |r| r.get(0),
             )?;
@@ -353,7 +384,13 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<(MessageId, i64, PersistedAgentRun
             })
         })
         .transpose()?;
+    let kind = match (row.get(12)?, row.get(13)?, row.get(14)?) {
+        (Some(of), _, _) => RunKind::Part { of },
+        (None, Some(over), Some(join)) => RunKind::Map(RelayMap { over, join }),
+        (None, _, _) => RunKind::Step,
+    };
     let run = PersistedAgentRun {
+        kind,
         description: row.get(9)?,
         task: row.get(2)?,
         agent: row.get(3)?,

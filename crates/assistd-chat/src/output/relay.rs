@@ -1,8 +1,10 @@
 //! A relay's sub-agents, drawn in place of the `relay` tool block: one line each behind a
 //! marker, the latest turns of a running one beneath it, and how each ended. A turn that
-//! is itself a relay is drawn as its own sub-agents, indented.
+//! is itself a relay is drawn as its own sub-agents, indented, and a map step as one line
+//! that counts its items, with a numbered list of its runs beneath while it runs.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -24,12 +26,19 @@ use crate::ui::compact_count;
 const TAIL_TURNS: usize = 4;
 /// Columns a description keeps on a sub-agent's line however narrow the pane.
 const MIN_DESCRIPTION_COLS: usize = 16;
+/// Columns of a map step's list shown on its line before it has turned into its items.
+const MAX_OVER_COLS: usize = 32;
+/// Rows a running map step's parts take while collapsed, a row for each cut included.
+const MAP_LIST_ROWS: usize = 15;
+/// Parts listed above the one a running map step has reached.
+const MAP_LIST_LEAD: usize = 4;
 /// Marks a sub-agent that neither waits on another step nor is waited on.
 const UNORDERED_MARKER: &str = ">";
 const NOT_RUN: &str = " · not run";
 const STOPPED_MESSAGE: &str = "stopped before it reported";
 
-/// Every sub-agent one `relay` call planned, in plan order.
+/// Every sub-agent one `relay` call planned: its plan's steps in order, then the parts
+/// its map steps turned into, each numbered by its place here.
 pub(crate) struct RelayRun {
     steps: Vec<RelayStepTrace>,
 }
@@ -48,6 +57,28 @@ impl RelayRun {
             })
             .collect();
         Self { steps }
+    }
+
+    /// Turn map step `step`, counted from 1, into `parts`, numbered on from the last step
+    /// or part known; an unknown step is ignored.
+    pub(super) fn expand(&mut self, step: u32, parts: Vec<RelayStepPlan>) {
+        let Some(map) = self.step_mut(step) else {
+            return;
+        };
+        if matches!(map.state, StepState::Pending) {
+            map.state = StepState::Expanded {
+                started_at: Instant::now(),
+            };
+        }
+        let first = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
+        let parts =
+            (first.saturating_add(1)..)
+                .zip(1..)
+                .zip(parts)
+                .map(|((number, place), planned)| {
+                    RelayStepTrace::part(planned, number, MapPart { of: step, place })
+                });
+        self.steps.extend(parts);
     }
 
     /// Hand step `step`, counted from 1, to sub-agent `agent`; an unknown step is ignored.
@@ -81,10 +112,51 @@ impl RelayRun {
         self.steps.get_mut(index)
     }
 
+    /// The steps of the plan itself, in order.
+    fn planned_steps(&self) -> Vec<&RelayStepTrace> {
+        self.parts_where(|step| step.part.is_none())
+    }
+
+    /// The parts of map step `step`, in order.
+    fn parts_of(&self, step: u32) -> Vec<&RelayStepTrace> {
+        self.parts_where(|part| part.part.is_some_and(|part| part.of == step))
+    }
+
+    fn parts_where(&self, wanted: impl Fn(&RelayStepTrace) -> bool) -> Vec<&RelayStepTrace> {
+        self.steps.iter().filter(|step| wanted(step)).collect()
+    }
+
+    /// ` · 12 of 30` for map step `step` once it has turned into its items, the parts
+    /// handed no report, with ` · joining` once every item has ended; before, the list
+    /// it is run across.
+    fn map_progress(&self, step: &RelayStepTrace) -> String {
+        let parts = self.parts_of(step.step);
+        let items: Vec<&&RelayStepTrace> =
+            parts.iter().filter(|part| part.after.is_empty()).collect();
+        if items.is_empty() {
+            return step.over.as_ref().map_or_else(String::new, |over| {
+                let over = ellipsize(&escape_controls_single_line(over), MAX_OVER_COLS);
+                format!(" · over {over}")
+            });
+        }
+        let ended = items
+            .iter()
+            .filter(|item| matches!(item.state, StepState::Finished { .. }))
+            .count();
+        let joining = ended == items.len() && matches!(step.state, StepState::Expanded { .. });
+        format!(
+            " · {ended} of {}{}",
+            items.len(),
+            if joining { " · joining" } else { "" }
+        )
+    }
+
     /// Fail a step still running when the relay's tool call ends.
     pub(super) fn end(&mut self) {
         for step in &mut self.steps {
-            if let StepState::Running { started_at, .. } = step.state {
+            if let StepState::Running { started_at, .. } | StepState::Expanded { started_at } =
+                step.state
+            {
                 let stopped = RelayStepEnd::Failed {
                     message: STOPPED_MESSAGE.into(),
                 };
@@ -94,12 +166,17 @@ impl RelayRun {
     }
 }
 
-/// One plan step: what it is for, where it stands, and what its sub-agent did.
+/// One plan step, or one part of a map step: what it is for, where it stands, and what
+/// its sub-agent did.
 struct RelayStepTrace {
     description: String,
     agent: String,
-    /// Position in the plan, counted from 1.
+    /// Its number, counted from 1: a step's position in the plan, a part's after them.
     step: u32,
+    /// The list a map step is run across, as its call named it.
+    over: Option<String>,
+    /// Where a part stands in its map step.
+    part: Option<MapPart>,
     /// The positions of the steps whose reports it is handed.
     after: Vec<u32>,
     /// It waits on another step or another waits on it, so it is marked with its position.
@@ -117,11 +194,21 @@ impl RelayStepTrace {
             description: planned.description,
             agent: planned.agent,
             step,
+            over: planned.map.map(|map| map.over),
+            part: None,
             after: planned.after,
             linked,
             state: StepState::Pending,
             tokens: None,
             transcript: OutputPane::new(),
+        }
+    }
+
+    /// The run numbered `number` that is `part` of a map step, as announced.
+    fn part(planned: RelayStepPlan, number: u32, part: MapPart) -> Self {
+        Self {
+            part: Some(part),
+            ..Self::pending(planned, number, false)
         }
     }
 
@@ -146,8 +233,14 @@ impl RelayStepTrace {
         }
     }
 
+    /// End it, unless it has ended or is a step of one run that never started.
     fn finish(&mut self, outcome: RelayStepEnd, elapsed: Duration) {
-        if !matches!(self.state, StepState::Running { .. }) {
+        let ends = match self.state {
+            StepState::Running { .. } | StepState::Expanded { .. } => true,
+            StepState::Pending => self.over.is_some(),
+            StepState::Finished { .. } => false,
+        };
+        if !ends {
             return;
         }
         self.transcript.abandon_running_tool();
@@ -166,19 +259,20 @@ impl RelayStepTrace {
             .count()
     }
 
-    /// `>`, or `2.` for a step that waits on another or is waited on.
+    /// `>`, or `2.` for a step that waits on another or is waited on, and for a map
+    /// step's part, numbered by its place among them.
     fn marker(&self) -> String {
-        if self.linked {
-            format!("{}.", self.step)
-        } else {
-            UNORDERED_MARKER.to_string()
+        match self.part {
+            Some(part) => format!("{}.", part.place),
+            None if self.linked => format!("{}.", self.step),
+            None => UNORDERED_MARKER.to_string(),
         }
     }
 
     fn marker_style(&self, theme: &Theme) -> Style {
         let color = match &self.state {
             StepState::Pending => return theme.meta_style().add_modifier(Modifier::DIM),
-            StepState::Running { .. } => theme.accent,
+            StepState::Running { .. } | StepState::Expanded { .. } => theme.accent,
             StepState::Finished {
                 outcome: RelayStepEnd::Answered { .. },
                 ..
@@ -209,8 +303,12 @@ impl RelayStepTrace {
         format!(" · after {named}")
     }
 
-    /// `3 tool uses · 12.1k tokens · 41s`, leaving out tokens not yet reported.
+    /// `3 tool uses · 12.1k tokens · 41s`, leaving out tokens not yet reported; the time
+    /// alone for a map step, which makes no call of its own.
     fn stats(&self, elapsed: Duration) -> String {
+        if self.over.is_some() {
+            return elapsed_text(elapsed);
+        }
         let uses = match self.tool_uses() {
             1 => "1 tool use".to_string(),
             count => format!("{count} tool uses"),
@@ -229,11 +327,29 @@ impl RelayStepTrace {
     /// never ran once the relay `ended`.
     fn tail(&self, ended: bool) -> String {
         match &self.state {
-            StepState::Running { started_at, .. } => {
+            StepState::Running { started_at, .. } | StepState::Expanded { started_at } => {
                 format!(" · {}", self.stats(started_at.elapsed()))
             }
             StepState::Pending if ended => NOT_RUN.to_string(),
             StepState::Pending | StepState::Finished { .. } => String::new(),
+        }
+    }
+
+    /// ` · Done (1 tool use · 9s)` or ` · Failed` once it has ended, for a line that has
+    /// no rows beneath it to say so.
+    fn ended_tail(&self) -> String {
+        match &self.state {
+            StepState::Finished {
+                elapsed,
+                outcome: RelayStepEnd::Answered { .. },
+            } => format!(" · Done ({})", self.stats(*elapsed)),
+            StepState::Finished {
+                outcome: RelayStepEnd::Failed { .. },
+                ..
+            } => " · Failed".to_string(),
+            StepState::Pending | StepState::Running { .. } | StepState::Expanded { .. } => {
+                String::new()
+            }
         }
     }
 
@@ -279,7 +395,9 @@ impl RelayStepTrace {
     /// How it ended, once it has; `all` names the file a report was saved to.
     fn end_rows(&self, all: bool, theme: &Theme) -> Vec<DetailRow> {
         match &self.state {
-            StepState::Pending | StepState::Running { .. } => Vec::new(),
+            StepState::Pending | StepState::Running { .. } | StepState::Expanded { .. } => {
+                Vec::new()
+            }
             StepState::Finished {
                 elapsed,
                 outcome: RelayStepEnd::Answered { answer_file },
@@ -309,11 +427,24 @@ impl RelayStepTrace {
     }
 }
 
+/// One run of a map step among those it turned into.
+#[derive(Debug, Clone, Copy)]
+struct MapPart {
+    /// The map step, by its position in the plan.
+    of: u32,
+    /// Its place among the map step's parts, counted from 1: the items, then the joins.
+    place: u32,
+}
+
 enum StepState {
     Pending,
     /// Sub-agent `agent` is running it.
     Running {
         agent: AgentId,
+        started_at: Instant,
+    },
+    /// A map step whose parts are under way.
+    Expanded {
         started_at: Instant,
     },
     Finished {
@@ -395,7 +526,21 @@ fn push_sub_agents(
     indent: usize,
     layout: TreeLayout<'_>,
 ) {
-    let markers: Vec<String> = run.steps.iter().map(RelayStepTrace::marker).collect();
+    push_steps(out, run, &run.planned_steps(), ended, indent, layout);
+}
+
+/// Draw `steps` of `run`, whose tool call has `ended` or not, `indent` columns in, a map
+/// step's parts under it. A part of a collapsed tree is one line that says how it ended,
+/// with rows beneath it only while it runs.
+fn push_steps(
+    out: &mut Vec<Line<'static>>,
+    run: &RelayRun,
+    steps: &[&RelayStepTrace],
+    ended: bool,
+    indent: usize,
+    layout: TreeLayout<'_>,
+) {
+    let markers: Vec<String> = steps.iter().map(|step| step.marker()).collect();
     let marker_cols = markers
         .iter()
         .map(|marker| display_width(marker))
@@ -404,13 +549,22 @@ fn push_sub_agents(
         + 1;
     let beneath = indent + marker_cols;
     let cols = layout.width.saturating_sub(beneath).max(1);
-    for (step, marker) in run.steps.iter().zip(markers) {
+    for (step, marker) in steps.iter().zip(markers) {
         let mut spans = vec![Span::styled(
             format!("{:indent$}{marker:marker_cols$}", ""),
             step.marker_style(layout.theme),
         )];
-        spans.extend(step_spans(step, ended, cols, layout.theme));
+        let listed = layout.collapsed && step.part.is_some();
+        let mut tail = format!("{}{}", run.map_progress(step), step.tail(ended));
+        if listed {
+            tail.push_str(&step.ended_tail());
+        }
+        spans.extend(step_spans(step, tail, cols, layout.theme));
         out.push(Line::from(spans));
+        push_parts(out, run, step, ended, beneath, layout);
+        if listed && !matches!(step.state, StepState::Running { .. }) {
+            continue;
+        }
         for detail in step.details(!layout.collapsed, layout.theme) {
             match detail {
                 StepDetail::Row(row) => push_detail_row(out, &row, beneath, cols),
@@ -422,17 +576,81 @@ fn push_sub_agents(
     }
 }
 
+/// Draw the parts of `map`, a step of `run`: all of them in an expanded tree; in a
+/// collapsed one, while the step runs, those [`listed_window`] keeps, with a row for the
+/// parts cut above and one for those cut below.
+fn push_parts(
+    out: &mut Vec<Line<'static>>,
+    run: &RelayRun,
+    map: &RelayStepTrace,
+    ended: bool,
+    indent: usize,
+    layout: TreeLayout<'_>,
+) {
+    let parts = run.parts_of(map.step);
+    if !layout.collapsed {
+        push_steps(out, run, &parts, ended, indent, layout);
+        return;
+    }
+    if !matches!(map.state, StepState::Expanded { .. }) {
+        return;
+    }
+    let listed = listed_window(&parts);
+    let (earlier, later) = (listed.start, parts.len() - listed.end);
+    let cut_row = |hidden: usize, side: &str| {
+        let style = layout.theme.meta_style().add_modifier(Modifier::DIM);
+        Line::from(Span::styled(
+            format!("{:indent$}… {hidden} {side}", ""),
+            style,
+        ))
+    };
+    if earlier > 0 {
+        out.push(cut_row(earlier, "earlier"));
+    }
+    push_steps(out, run, &parts[listed], ended, indent, layout);
+    if later > 0 {
+        out.push(cut_row(later, "later"));
+    }
+}
+
+/// Which of a running map step's `parts` are listed in [`MAP_LIST_ROWS`] rows, counting a
+/// row for each end that is cut: those around the first part that is running, or is next
+/// to run. A cut never hides one part alone.
+fn listed_window(parts: &[&RelayStepTrace]) -> Range<usize> {
+    let count = parts.len();
+    if count <= MAP_LIST_ROWS {
+        return 0..count;
+    }
+    let reached = parts
+        .iter()
+        .position(|part| matches!(part.state, StepState::Running { .. }))
+        .or_else(|| {
+            parts
+                .iter()
+                .position(|part| matches!(part.state, StepState::Pending))
+        })
+        .unwrap_or(count - 1);
+    let start = match reached.saturating_sub(MAP_LIST_LEAD) {
+        1 => 0,
+        start => start,
+    };
+    let room = MAP_LIST_ROWS - usize::from(start > 0);
+    if start + room >= count {
+        return count + 1 - MAP_LIST_ROWS..count;
+    }
+    start..start + room - 1
+}
+
 /// `{agent} · {description}{handed}{tail}` in `cols` columns, the description cut to fit
 /// but kept to at least [`MIN_DESCRIPTION_COLS`].
 fn step_spans(
     step: &RelayStepTrace,
-    ended: bool,
+    tail: String,
     cols: usize,
     theme: &Theme,
 ) -> [Span<'static>; 3] {
     let agent = format!("{} · ", escape_controls_single_line(&step.agent));
     let handed = step.handed();
-    let tail = step.tail(ended);
     let room = cols
         .saturating_sub(display_width(&agent) + display_width(&handed) + display_width(&tail))
         .max(MIN_DESCRIPTION_COLS);
@@ -442,7 +660,7 @@ fn step_spans(
             let dim = theme.meta_style().add_modifier(Modifier::DIM);
             (dim, dim)
         }
-        StepState::Running { .. } | StepState::Finished { .. } => (
+        StepState::Running { .. } | StepState::Expanded { .. } | StepState::Finished { .. } => (
             Style::default().add_modifier(Modifier::BOLD),
             Style::default(),
         ),

@@ -174,7 +174,7 @@ where to start, what is out of scope, and what the answer should look like.
 
 ## Plans
 
-Work that splits into stages goes out as one relay with up to 16 `steps`,
+Work that splits into stages goes out as one relay with several `steps`,
 each a fresh sub-agent with its own brief, inputs and kind. A step is handed
 the report, saved answer and files of the step before it, so steps listed
 one after another are a pipeline. A step's `after` changes that: it lists the
@@ -204,6 +204,46 @@ step behind it fetches unasked, whatever else the plan read.
 A step that fails ends the plan. The steps that had reported keep their saved
 answers and files, and the error the model gets lists them.
 
+The model is told to size a plan to its task: a small task gets a few steps, a
+medium one more, and only a large one, such as a whole codebase, as many as a
+plan may have. `[agents] max_plan_steps` sets that maximum, 50 unless you
+change it, and the other two sizes follow from it (5 and 15 at the default).
+
+## Maps
+
+For the same work on every item of a list, the model writes one step with
+`over` and `join` instead of a step per item, and the daemon starts a
+sub-agent for each:
+
+```json
+{"description": "Review each module", "task": "...", "inputs": [],
+ "over": ["~/app/src/*.rs"], "join": "...", "agent": "file_review"}
+```
+
+- **The list.** `over` is an array of paths, of globs (`*` matches within one
+  file name, not across directories), or of lines of text such as names or
+  questions. It can also be `{"step": 1, "file": "items.txt"}`: a file an
+  earlier step writes into its `out` directory, one item a line, for a list
+  that is only known once that step has run. A line that names a file that
+  step was handed or left is passed on as the file, and any other line as
+  text.
+- **Each item.** One sub-agent runs `task` with its item beneath. An item
+  that is a path is one of its inputs, beside the step's own `inputs`, and
+  is checked for size as any input is.
+- **The join.** Sub-agents started on `join` combine the reports, a group at
+  a time, until one is left, which is the step's report. They see only
+  `join` and the reports.
+- **How many.** `[agents] max_map_items` is the most items one map runs
+  over, 100 unless you change it. A longer list is refused with its count
+  rather than cut short.
+
+A map is one step of its plan. The chat window draws it as one line that
+counts the items done, such as `12 of 30`. While the map runs, its runs are
+listed beneath that line, numbered by their place in the list, at most fifteen
+rows at a time around the one under way; only that one shows its tool calls.
+Expand the block to see every run. An item that fails ends the map and
+the plan, as a failed step does.
+
 ## Sub-agents that relay
 
 A sub-agent can hand work on only when its file says so. No built-in agent
@@ -229,7 +269,8 @@ never a fork.
 
 - **Depth.** A tree goes at most four levels below the main agent. An agent
   at the fourth level is not given `relay`, and is told so.
-- **How many.** The number of sub-agents in a tree is not capped. It ends
+- **How many.** The number of sub-agents in a tree is not capped, only the
+  steps of each plan and the items of each map. It ends
   when the work does, or when you cancel the turn or the task run. What a
   large tree costs is time, since `model.parallel` sets how many decode at
   once, and disk: each run keeps its answer and up to 64 MiB of files.

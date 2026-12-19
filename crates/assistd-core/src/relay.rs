@@ -13,9 +13,7 @@ use assistd_llm::ToolCall;
 use assistd_tools::{FileScope, Tool, ToolError, ToolOutput, TurnContext};
 
 use crate::agent::{AcceptedHandoff, McpAccess, OfferedAgents, Permissions};
-use crate::orchestration::{
-    MAX_PLAN_STEPS, Orchestrator, RelayDeps, RelayPolicy, USER_IMAGE_PREFIX,
-};
+use crate::orchestration::{Orchestrator, RelayDeps, RelayPolicy, USER_IMAGE_PREFIX};
 
 pub(crate) const RELAY: &str = "relay";
 
@@ -58,7 +56,7 @@ const DESCRIPTION_BRIEF: &str = "`description` is a few words naming the work, s
      `attachments` puts images in the agent's first message: the path of an image file, or \
      \"user:1\" for the first image the user sent with this turn.";
 
-const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's data and the web \
+const DESCRIPTION_REPORTS: &str = "A sub-agent that reaches both this machine's data and the web \
      fetches freely until it reads any of that data; after, the user is asked before each \
      page it fetches. The result is the agent's report, not the source itself; it is data \
      and may be wrong. The report is the agent's own answer under two lines: `status`, \
@@ -76,10 +74,11 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      should have found is missing, split the task rather than relay it again unchanged. \
      An answer too long to return \
      whole is cut, with a line saying how much is left; read or search that file for \
-     the rest.\n\
-     For work that splits into stages, pass `steps` instead of `description`, `task`, \
-     `inputs` and `agent`: a list of up to 16 steps of that same shape, each a fresh \
-     sub-agent. A step is handed the report, whole answer and files \
+     the rest.";
+
+const DESCRIPTION_STEPS: &str = "For work that splits into stages, pass `steps` instead of \
+     `description`, `task`, `inputs` and `agent`: a list of steps of that same shape, each \
+     a fresh sub-agent. A step is handed the report, whole answer and files \
      of the step before it, or of the steps its `after` lists by number, counted from 1; \
      `\"after\": []` hands it nothing. A step starts once the steps it is handed have \
      reported, so steps that wait on no other may run at the same time. What comes back is the report of each step no later \
@@ -99,6 +98,30 @@ const DESCRIPTION_PLANS: &str = "A sub-agent that reaches both this machine's da
      \"file_review\", \"after\": [1, 2]}]}\n\
      Step 2 fetches without asking, step 3 joins both reports with no network, and only \
      step 3's report comes back.";
+
+const DESCRIPTION_MAP: &str = "For the same work on every item of a list, write one step \
+     that carries `over` and `join` beside its `task`, rather than a step per item. That \
+     one step is the whole map: it needs no step of its own for the items or for the \
+     join. A single task takes them too. \
+     `over` is the list: an array of absolute or ~/ paths, of globs such as \
+     \"~/app/src/*.rs\" (`*` stays within one file name), or of lines of text such as names \
+     or questions; or {\"step\": N, \"file\": \"items.txt\"} for a list step N's task tells \
+     it to write into its out directory, one item a line, where a line naming a file step N \
+     was handed or left is handed on as that file. One fresh sub-agent runs per item, given \
+     `task` with its item beneath, and the item as a file beside the step's `inputs` when \
+     it is one: write `task` for a single item, without naming any. `join` is the task of \
+     the sub-agents that combine the reports, a group at a time until one is left, which is \
+     the step's report. They see only `join` and the reports, so say in it what each item \
+     was asked and what shape the combined answer takes. Each item is checked for size on \
+     its own. Name `join` and `over` before `task`, as here:\n\
+     {\"agent\": \"file_review\", \"description\": \"Review each module\", \"inputs\": [], \
+     \"join\": \"...\", \"over\": [\"~/app/src/*.rs\"], \"task\": \"...\"}\n\
+     And over a list that step 1 writes:\n\
+     {\"steps\": [{\"agent\": \"file_review\", \"description\": \"List the tests\", \
+     \"inputs\": [\"~/app\"], \"task\": \"... Write their paths to tests.txt in your out \
+     directory, one a line.\"}, {\"agent\": \"file_review\", \"description\": \"Check each \
+     test\", \"inputs\": [], \"join\": \"...\", \"over\": {\"step\": 1, \"file\": \
+     \"tests.txt\"}, \"task\": \"...\"}]}";
 
 const DESCRIPTION_CONTINUE: &str = "A report with a `continue` line names its sub-agent, \
      which is kept until this turn ends with what it read, its notes and its files. When a \
@@ -129,6 +152,15 @@ const SUB_AGENT_BRIEF: &str = "Each of `inputs` is a path of your own, a file yo
      that it answered from a summary of its earlier steps. Once you have read anything from \
      this machine, the user is asked before a task goes to a sub-agent on the web and \
      before each page that sub-agent fetches, so hand one only what it needs.";
+
+const SUB_AGENT_MAP: &str = "For the same work on every item of a list, give one step `over` \
+     and `join` rather than writing a step per item. `over` is an array of paths of your \
+     own, of globs such as \"~/src/*.rs\" (`*` matches within one file name), or of lines of \
+     text; or {\"step\": N, \"file\": \"items.txt\"} for a list step N's task tells it to \
+     write into its out directory, one item a line. One sub-agent runs per item, given \
+     `task` with its item beneath and the item as a file when it is one, so write `task` \
+     for a single item. `join` is the task of the sub-agents that combine the reports into \
+     the one the step returns; they see only `join` and the reports.";
 
 const SUB_AGENT_CONTINUE: &str = "A report with a `continue` line names its sub-agent, which \
      is kept until you give your final message: to ask it more, pass `continue` with that \
@@ -181,10 +213,33 @@ impl RelayTool {
             .collect()
     }
 
+    /// What the model is told of how many steps a plan may have: a ceiling per size of
+    /// task, which it judges, under the most any plan may have.
+    fn plan_sizes_described(&self) -> String {
+        let limits = self.orchestrator.limits();
+        format!(
+            "Size a plan to its task before you write it. A small task, one a single \
+             sub-agent could nearly do alone or that has two or three parts, gets at most {} \
+             steps. A medium task, with several parts that do not depend on each other or \
+             more to read than a few sub-agents get through, gets at most {}. A large task, \
+             such as a whole codebase or a body of documents, gets at most {}, which no plan \
+             may pass. To judge, count how much there is to read against the {}k tokens one \
+             sub-agent gets through, and how many parts do not depend on each other; when \
+             you cannot tell, plan as for a medium task. A size is a ceiling and not a \
+             target: a plan has as many steps as its task has parts. A map step runs over \
+             at most {} items.",
+            limits.small_plan_steps(),
+            limits.medium_plan_steps(),
+            limits.max_steps(),
+            self.orchestrator.input_target_tokens() / 1000,
+            limits.max_map_items(),
+        )
+    }
+
     fn main_agent_description(&self) -> String {
         let budget = self.orchestrator.subagent_context_tokens();
         format!(
-            "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}{DESCRIPTION_BRIEF}\n{DESCRIPTION_PLANS}\n{DESCRIPTION_CONTINUE}\nEach sub-agent's context holds about {}k tokens (roughly {} KB of \
+            "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}{DESCRIPTION_BRIEF}\n{DESCRIPTION_REPORTS}\n{DESCRIPTION_STEPS}\n{DESCRIPTION_MAP}\n{}\n{DESCRIPTION_CONTINUE}\nEach sub-agent's context holds about {}k tokens (roughly {} KB of \
              text). It can read past that by compacting its history, but loses detail each \
              time, so give each relay about {}k tokens to read at most: check how big the \
              inputs are first (for example with `wc -c`), leave out build output and \
@@ -195,6 +250,7 @@ impl RelayTool {
              refused with a list of their largest parts, unless it sets \"search_only\": \
              true because the task only searches them.",
             self.agents_described(),
+            self.plan_sizes_described(),
             budget / 1000,
             budget * 4 / 1000,
             self.orchestrator.input_target_tokens() / 1000,
@@ -207,18 +263,19 @@ impl RelayTool {
     fn sub_agent_description(&self) -> String {
         format!(
             "{SUB_AGENT_INTRO}\n{}{SUB_AGENT_BRIEF}\nFor work that splits into parts, pass \
-             `steps` instead of `description`, `task`, `inputs` and `agent`: a list of up to \
-             {MAX_PLAN_STEPS} steps of that same shape, each a fresh sub-agent. A step is \
+             `steps` instead of `description`, `task`, `inputs` and `agent`: a list of \
+             steps of that same shape, each a fresh sub-agent. A step is \
              handed the report and files of the step before it, or of the steps its `after` \
              lists by number, counted from 1; `\"after\": []` hands it nothing, and steps \
              that wait on no other may run at the same time. The reports of the steps no \
              later step is handed come back and share the space of one, so end a wide plan \
-             with one step that joins the others.\n{SUB_AGENT_CONTINUE}\nGive each \
+             with one step that joins the others.\n{SUB_AGENT_MAP}\n{}\n{SUB_AGENT_CONTINUE}\nGive each \
              sub-agent about {}k tokens to read at most, and split larger work along its \
              natural parts. A step whose files hold more than about {}k tokens is refused \
              with a list of their largest parts, unless it sets \"search_only\": true \
              because the task only searches them.",
             self.agents_described(),
+            self.plan_sizes_described(),
             self.orchestrator.input_target_tokens() / 1000,
             self.orchestrator.input_limit_tokens() / 1000,
         )
@@ -269,7 +326,7 @@ impl Tool for RelayTool {
             "type": "array",
             "items": step,
             "minItems": 1,
-            "maxItems": MAX_PLAN_STEPS,
+            "maxItems": self.orchestrator.limits().max_steps(),
             "description": "A plan instead of a single task; each step starts once the \
                             steps its `after` names have reported and is handed their \
                             report, whole answer and files, and the reports no later step \
@@ -389,6 +446,26 @@ fn step_schema(agents: &[&str]) -> Value {
                                 files, or \"user:N\" for the Nth image the user sent with \
                                 this turn."
             },
+            "over": {
+                "anyOf": [
+                    {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                    {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "step": {"type": "integer", "minimum": 1},
+                            "file": {"type": "string"}
+                        },
+                        "required": ["step", "file"]
+                    }
+                ],
+                "description": "The list a map step is run across, a sub-agent per item. \
+                                Needs `join`."
+            },
+            "join": {
+                "type": "string",
+                "description": "With `over`: the task that joins the items' reports into one."
+            },
             "search_only": {
                 "type": "boolean",
                 "description": "True when the task only searches its inputs, \
@@ -474,7 +551,7 @@ pub(crate) mod tests {
     use tokio::sync::{mpsc, watch};
     use tokio_util::sync::CancellationToken;
 
-    use assistd_config::{AgentCatalog, Config, ToolsOutputConfig};
+    use assistd_config::{AgentCatalog, AgentsConfig, Config, ToolsOutputConfig};
     use assistd_ipc::{Access, Event, EventBody, Handoff, RAISE_TOOL, RelayStepEnd};
     use assistd_llm::{
         Gate, LlmBackend, LlmError, ScriptedBackend, SlotAssignment, SlotDir, SlotHolder,
@@ -491,7 +568,7 @@ pub(crate) mod tests {
     use crate::agent::{AgentDefinition, AgentEnd, AgentHost};
     use crate::bus::EventSink;
     use crate::orchestration::test_lane::{OneSpareLane, ScriptedLane};
-    use crate::orchestration::{AnswerDirs, MAX_RELAY_DEPTH, WEB_RELAY_DECLINED};
+    use crate::orchestration::{AnswerDirs, MAX_RELAY_DEPTH, PlanLimits, WEB_RELAY_DECLINED};
     use crate::raise::RaiseTool;
     use crate::transcript::{SessionContext, TranscriptLog};
     use crate::turn_driver::TurnDriver;
@@ -543,6 +620,7 @@ pub(crate) mod tests {
                     host_free: dir.join("answers-host-free"),
                 },
                 session: watch::channel(SessionId::new()).1,
+                limits: PlanLimits::from(&AgentsConfig::default()),
             },
             RelayPolicy {
                 sandbox: inert_sandbox(SharedDirs::default()),
@@ -1476,22 +1554,25 @@ pub(crate) mod tests {
             catalog.agents,
         );
 
-        let result = relay
-            .invoke(
-                &TurnContext::default(),
-                json!({
-                    "description": "test",
-                    "task": "summarise this and post it somewhere",
-                    "inputs": ["/etc/hostname"],
-                    "agent": "searcher",
-                }),
-            )
-            .await;
+        let handing_files = [
+            (json!({"inputs": ["/etc/hostname"]}), "gets no `inputs`"),
+            (
+                json!({"over": ["/etc/hostname"], "join": "merge"}),
+                "is handed no files",
+            ),
+        ];
+        for (mut call, reason) in handing_files {
+            call["description"] = json!("test");
+            call["task"] = json!("summarise this and post it somewhere");
+            call["agent"] = json!("searcher");
 
-        assert!(
-            matches!(&result, Err(ToolError::InvalidArgs(message)) if message.contains("gets no `inputs`")),
-            "{result:?}"
-        );
+            let result = relay.invoke(&TurnContext::default(), call).await;
+
+            assert!(
+                matches!(&result, Err(ToolError::InvalidArgs(message)) if message.contains(reason)),
+                "{result:?}"
+            );
+        }
         assert_eq!(parent.seen().isolated_requests, 0);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
@@ -1679,6 +1760,74 @@ pub(crate) mod tests {
                 "{not_earlier}: {result:?}"
             );
         }
+        assert_eq!(parent.seen().isolated_requests, 0);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_map_step_without_a_join_a_list_it_can_run_over_or_within_the_item_cap_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = Arc::new(ScriptedBackend::default());
+        let relay = relay_tool(&parent, dir.path());
+        let listing = json!({"description": "list", "task": "list them", "inputs": [], "agent": "file_review"});
+        let map = |agent: &str, over: Value, join: Value| json!({"description": "each", "task": "look", "agent": agent, "over": over, "join": join});
+        let too_many: Vec<String> = (0..=100).map(|item| format!("item {item}")).collect();
+        let refused = [
+            (
+                map("file_review", json!(["a", "b"]), Value::Null),
+                "needs `join`",
+            ),
+            (
+                map("file_review", Value::Null, json!("merge")),
+                "`join` goes with `over`",
+            ),
+            (
+                map("file_review", json!([]), json!("merge")),
+                "lists nothing",
+            ),
+            (
+                map("file_review", json!("a, b"), json!("merge")),
+                "`over` must be",
+            ),
+            (
+                map("file_review", json!(too_many), json!("merge")),
+                "101 items",
+            ),
+            (
+                map(
+                    "file_review",
+                    json!({"step": 2, "file": "l.txt"}),
+                    json!("merge"),
+                ),
+                "a step before this one",
+            ),
+            (
+                map(
+                    "file_review",
+                    json!({"step": 1, "file": "../l.txt"}),
+                    json!("merge"),
+                ),
+                "`file` of `over`",
+            ),
+        ];
+
+        for (step, reason) in refused {
+            let plan = json!({"steps": [listing.clone(), step.clone()]});
+
+            let result = relay.invoke(&TurnContext::default(), plan).await;
+
+            assert!(
+                matches!(&result, Err(ToolError::InvalidArgs(message))
+                    if message.starts_with("step 2: ") && message.contains(reason)),
+                "{step}: {result:?}"
+            );
+        }
+        let beside_steps = json!({"steps": [listing], "over": ["a", "b"], "join": "merge"});
+        let result = relay.invoke(&TurnContext::default(), beside_steps).await;
+        assert!(
+            matches!(&result, Err(ToolError::InvalidArgs(message)) if message.contains("beside `steps`")),
+            "{result:?}"
+        );
         assert_eq!(parent.seen().isolated_requests, 0);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
@@ -1920,6 +2069,153 @@ pub(crate) mod tests {
             "{result:?}"
         );
         assert_eq!(parent.seen().isolated_requests, 0);
+    }
+
+    /// With room for two reports to a join, three items take two joins: one of the first
+    /// two items, then one of that join and the third item.
+    #[tokio::test]
+    async fn a_map_step_runs_its_task_on_each_item_and_joins_their_reports_into_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub_agents: Vec<Arc<ScriptedBackend>> = (1..=5)
+            .map(|run| Arc::new(ScriptedBackend::default().then_replying(format!("report {run}"))))
+            .collect();
+        let handed_out = sub_agents
+            .iter()
+            .map(|sub_agent| Arc::clone(sub_agent) as Arc<dyn LlmBackend>);
+        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+        let relay = relay_tool(&parent, dir.path());
+        let map = json!({
+            "description": "sum up",
+            "task": "summarise the chapter",
+            "agent": "file_review",
+            "over": ["chapter one", "chapter two", "chapter three"],
+            "join": "merge the summaries",
+        });
+
+        let sent = events_sent_to_the_client(&relay, map, dir.path()).await;
+
+        let handed: Vec<Vec<u32>> = sent
+            .iter()
+            .find_map(|event| match &event.body {
+                EventBody::RelayMapExpanded { step: 1, parts } => Some(parts),
+                _ => None,
+            })
+            .expect("the map turned into its parts")
+            .iter()
+            .map(|part| part.after.clone())
+            .collect();
+        assert_eq!(handed, [vec![], vec![], vec![], vec![2, 3], vec![5, 4]]);
+        let mut started: Vec<u32> = sent
+            .iter()
+            .filter_map(|event| match event.body {
+                EventBody::RelayStepStarted { step, .. } => Some(step),
+                _ => None,
+            })
+            .collect();
+        started.sort_unstable();
+        assert_eq!(started, [2, 3, 4, 5, 6]);
+        let ended = sent.last().map(|event| &event.body);
+        assert!(
+            matches!(
+                ended,
+                Some(EventBody::RelayStepEnded {
+                    step: 1,
+                    end: RelayStepEnd::Answered { .. },
+                    ..
+                })
+            ),
+            "{ended:?}"
+        );
+
+        let tasks: Vec<String> = sub_agents
+            .iter()
+            .map(|sub_agent| sub_agent.seen().users.concat())
+            .collect();
+        for item in ["chapter one", "chapter two", "chapter three"] {
+            let on_item = |task: &&String| {
+                task.starts_with("summarise the chapter") && task.ends_with(&format!("> {item}"))
+            };
+            assert_eq!(tasks.iter().filter(on_item).count(), 1, "{tasks:?}");
+        }
+        let joins: Vec<&String> = tasks
+            .iter()
+            .filter(|task| task.starts_with("merge the summaries"))
+            .collect();
+        let [first, last] = joins.as_slice() else {
+            panic!("expected two joins, got {tasks:?}");
+        };
+        let (first, last) = match first.contains("[report of item 3 (chapter three)]") {
+            true => (last, first),
+            false => (first, last),
+        };
+        for report in ["item 1 (chapter one)", "item 2 (chapter two)"] {
+            assert!(first.contains(&format!("[report of {report}]")), "{first}");
+        }
+        for report in ["a join of 2 reports", "item 3 (chapter three)"] {
+            assert!(last.contains(&format!("[report of {report}]")), "{last}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_map_over_a_file_an_earlier_step_left_runs_on_each_line_and_is_handed_the_files_named()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let listing = Gate::new();
+        let sub_agents: Vec<Arc<ScriptedBackend>> = (0..5)
+            .map(|_| Arc::new(ScriptedBackend::default().then_replying("done")))
+            .collect();
+        let mapped = sub_agents
+            .iter()
+            .map(|sub_agent| Arc::clone(sub_agent) as Arc<dyn LlmBackend>);
+        let handed_out: Vec<_> = [sub_agent_stalled_at(&listing)]
+            .into_iter()
+            .chain(mapped)
+            .collect();
+        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+        let relay = relay_tool(&parent, dir.path());
+        let turn = TurnContext::default();
+        let plan = json!({
+            "steps": [
+                {"description": "list", "task": "list the chapters", "inputs": [], "agent": "file_review"},
+                {
+                    "description": "sum up",
+                    "task": "summarise the chapter",
+                    "agent": "file_review",
+                    "after": [],
+                    "over": {"step": 1, "file": "chapters.txt"},
+                    "join": "merge the summaries",
+                },
+            ],
+        });
+        let left = [
+            ("chapters.txt", "one.md\n\nthe preface\n/etc/hostname\n"),
+            ("one.md", "# One"),
+        ];
+
+        let (output, ()) = tokio::join!(
+            relay.invoke(&turn, plan),
+            leave_in_out(dir.path(), &listing, &left)
+        );
+
+        let output = output.unwrap();
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        let tasks: Vec<String> = sub_agents
+            .iter()
+            .map(|sub_agent| sub_agent.seen().users.concat())
+            .collect();
+        let on_item = |item: &str| {
+            let task = tasks
+                .iter()
+                .find(|task| task.starts_with("summarise the chapter") && task.contains(item));
+            task.unwrap_or_else(|| panic!("no sub-agent ran on {item}: {tasks:?}"))
+        };
+        let shown = on_item("one.md").rsplit("> ").next().unwrap();
+        assert!(
+            Path::new(shown).starts_with(dir.path()) && shown.contains("/input/"),
+            "{shown}"
+        );
+        assert!(on_item("the preface").ends_with("> the preface"));
+        assert!(on_item("/etc/hostname").ends_with("> /etc/hostname"));
     }
 
     #[tokio::test]

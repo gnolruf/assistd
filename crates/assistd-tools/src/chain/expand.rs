@@ -113,6 +113,13 @@ pub async fn expand_args(words: &[Word], scope: &FileScope) -> Result<Vec<Word>,
     tokio::task::spawn_blocking(move || expand_words(&words, &scope)).await?
 }
 
+/// The paths the glob `pattern` names in `scope`, in name order: none when nothing
+/// matches it or it holds no wildcard. Reads directories, so call it on the blocking pool.
+pub fn glob_paths(pattern: &str, scope: &FileScope) -> Result<Vec<PathBuf>, ExpandError> {
+    let matched = expand_glob(pattern, scope)?.unwrap_or_default();
+    Ok(matched.into_iter().map(PathBuf::from).collect())
+}
+
 fn expand_words(words: &[Word], scope: &FileScope) -> Result<Vec<Word>, ExpandError> {
     let mut args = Vec::with_capacity(words.len());
     for word in words {

@@ -164,6 +164,11 @@ impl RelayReport {
         &self.saved_as
     }
 
+    /// What was kept of the run's `out`, named as whoever is shown the report sees it.
+    pub(super) fn left(&self) -> &OutFiles {
+        &self.out
+    }
+
     /// What of the run is saved for a later step to be handed: the answer file, and the
     /// directory of the files kept of its `out` when any was.
     pub(super) fn saved_paths(&self) -> impl Iterator<Item = PathBuf> {
@@ -251,10 +256,11 @@ impl AsRef<RelayReport> for RelayReport {
     }
 }
 
-/// The report of one step of a plan, with the step's number, counted from 1.
+/// One of several reports shown together, with what names it among them, such as
+/// `step 2`.
 #[derive(Debug)]
 pub(super) struct StepReport {
-    pub(super) step: usize,
+    pub(super) named: String,
     pub(super) report: RelayReport,
 }
 
@@ -276,7 +282,10 @@ impl Returned {
 
 impl From<RelayReport> for Returned {
     fn from(report: RelayReport) -> Self {
-        Self(vec![StepReport { step: 1, report }])
+        Self(vec![StepReport {
+            named: step_named(1),
+            report,
+        }])
     }
 }
 
@@ -286,8 +295,13 @@ impl FromIterator<StepReport> for Returned {
     }
 }
 
-/// `reports` in the order given, each under a line that names its step and rendered at
-/// its part of `budget_tokens`, as [`shares_within`] divides it among their answers.
+/// What names the report of step `step` of a plan, counted from 1.
+pub(super) fn step_named(step: usize) -> String {
+    format!("step {step}")
+}
+
+/// `reports` in the order given, each under a line that names it and rendered at its
+/// part of `budget_tokens`, as [`shares_within`] divides it among their answers.
 pub(super) fn render_sharing(reports: &[StepReport], budget_tokens: u32) -> String {
     let needs: Vec<u32> = reports
         .iter()
@@ -296,8 +310,8 @@ pub(super) fn render_sharing(reports: &[StepReport], budget_tokens: u32) -> Stri
     reports
         .iter()
         .zip(shares_within(&needs, budget_tokens))
-        .map(|(StepReport { step, report }, share)| {
-            format!("[report of step {step}]\n{}", report.render(share))
+        .map(|(StepReport { named, report }, share)| {
+            format!("[report of {named}]\n{}", report.render(share))
         })
         .collect::<Vec<_>>()
         .join("\n\n")

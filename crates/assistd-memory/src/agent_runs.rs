@@ -1,13 +1,15 @@
 //! A sub-agent's run as stored: how it went, and its history as messages of its own,
 //! which belong to the tool result of the call that started it and to no branch.
 
-use assistd_ipc::RelayStepEnd;
+use assistd_ipc::{RelayMap, RelayStepEnd};
 
 use crate::{BranchSummary, PersistedMessage, ToolTrace};
 
-/// One sub-agent run a tool call planned, in plan order.
+/// One sub-agent run a tool call planned: the plan's steps in order, then the parts its
+/// map steps turned into, numbered on from the steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedAgentRun {
+    pub kind: RunKind,
     /// A few words naming the work.
     pub description: String,
     pub task: String,
@@ -17,6 +19,17 @@ pub struct PersistedAgentRun {
     pub after: Vec<u32>,
     /// What the run did; `None` when the plan ended before it started.
     pub record: Option<AgentRunRecord>,
+}
+
+/// What a stored run is in its plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunKind {
+    /// A step one sub-agent ran.
+    Step,
+    /// A step run across a list, which has no history of its own: its parts have.
+    Map(RelayMap),
+    /// One sub-agent run of the map step numbered `of`.
+    Part { of: u32 },
 }
 
 /// A sub-agent run that started: how it ended, what it cost, and its history.

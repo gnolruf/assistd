@@ -15,7 +15,6 @@ use assistd_utils::text::human_size;
 
 use super::Orchestrator;
 use super::artifacts::{MAX_KEPT_BYTES, MAX_KEPT_FILES};
-use super::plan::Handed;
 use crate::agent::{AgentDefinition, AgentLimits, McpAccess, Permissions};
 use crate::relay::{RELAY, RelayTool};
 
@@ -232,17 +231,16 @@ impl Orchestrator {
 }
 
 /// Where a sub-agent `turn`'s agent starts records its reads of this machine. It starts as
-/// having read it when sent images, `handed` what a step read of it, or started by a
-/// sub-agent that has; `None` when it holds none of it and is not `reported_host_data`.
+/// having read it when sent images, on `handed_host_data`, or started by a sub-agent that
+/// has; `None` when it holds none of it and is not `reported_host_data`.
 pub(super) fn subagent_host_reads(
     permissions: &Permissions,
     inputs: &[MountedInput],
     sent_images: bool,
-    handed: &[Handed],
+    handed_host_data: bool,
     reported_host_data: bool,
     turn: &TurnContext,
 ) -> Option<HostReads> {
-    let handed_host_data = handed.iter().any(|handed| handed.handoff.read_host);
     let started_by_reader = turn.quarantine().is_some() && turn.has_read_host();
     if sent_images || handed_host_data || started_by_reader {
         return Some(HostReads::known(true));
@@ -404,7 +402,7 @@ mod tests {
         let any_agent = &AgentSpec::built_ins()[0];
         let permissions = Permissions::from(any_agent);
         let starts_as_read = || {
-            subagent_host_reads(&permissions, &[], false, &[], false, &turn)
+            subagent_host_reads(&permissions, &[], false, false, false, &turn)
                 .is_some_and(|host_reads| host_reads.seen())
         };
 

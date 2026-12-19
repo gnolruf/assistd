@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use assistd_config::{ThemeColor, ThemeConfig};
-use assistd_ipc::{RelayStepEnd, ToolReport};
+use assistd_ipc::{RelayMap, RelayStepEnd, ToolReport};
 use ratatui_image::picker::Picker;
 
 use super::*;
@@ -480,6 +480,7 @@ fn a_running_sub_agent_shows_its_four_latest_turns_and_a_discard_drops_the_step_
             task: "find it".into(),
             agent: "file_review".into(),
             after: Vec::new(),
+            map: None,
         }],
     });
     p.apply_agent_event(EventBody::RelayStepStarted { step: 1, sub_agent });
@@ -535,6 +536,7 @@ fn a_step_is_numbered_when_it_waits_on_another_or_is_waited_on() {
         task: description.into(),
         agent: "file_review".into(),
         after: after.to_vec(),
+        map: None,
     };
     let mut p = OutputPane::new();
     p.apply_agent_event(EventBody::ToolCall {
@@ -572,6 +574,7 @@ fn relay_call_planning(steps: &[(&str, &str, &[u32])]) -> [EventBody; 2] {
             task: (*description).into(),
             agent: (*agent).into(),
             after: after.to_vec(),
+            map: None,
         })
         .collect();
     [
@@ -695,6 +698,190 @@ fn a_sub_agents_own_relay_is_drawn_as_its_sub_agents_indented_under_its_line() {
     );
 }
 
+#[test]
+fn a_map_step_counts_its_items_over_a_list_of_its_runs_and_opens_to_their_turns() {
+    let part = |description: &str, after: &[u32]| RelayStepPlan {
+        description: description.into(),
+        task: description.into(),
+        agent: "file_review".into(),
+        after: after.to_vec(),
+        map: None,
+    };
+    let map = RelayStepPlan {
+        map: Some(RelayMap {
+            over: "~/book/*.md".into(),
+            join: "merge the summaries".into(),
+        }),
+        ..part("sum up", &[])
+    };
+    let started = |step, agent| EventBody::RelayStepStarted {
+        step,
+        sub_agent: AgentId(agent),
+    };
+    let mut p = OutputPane::new();
+    p.apply_agent_event(EventBody::ToolCall {
+        name: "relay".into(),
+        args: serde_json::json!({ "task": "sum up" }),
+    });
+    p.apply_agent_event(EventBody::RelayPlanned { steps: vec![map] });
+    assert_eq!(
+        rendered_lines(&mut p, 60, 10),
+        ["> file_review · sum up · over ~/book/*.md", ""]
+    );
+
+    p.apply_agent_event(EventBody::RelayMapExpanded {
+        step: 1,
+        parts: vec![
+            part("~/book/one.md", &[]),
+            part("~/book/two.md", &[]),
+            part("~/book/three.md", &[]),
+            part("Join 2 reports", &[2, 3]),
+            part("Join 2 reports", &[5, 4]),
+        ],
+    });
+    p.apply_agent_event(started(2, 1));
+    p.apply_agent_event(answered(2, "/data/relay-one.txt", 9_000));
+    p.apply_agent_event(started(3, 2));
+    p.apply_sub_agent_event(&[AgentId(2)], run_call("cat two.md"));
+    assert_eq!(
+        rendered_lines(&mut p, 60, 10),
+        [
+            "> file_review · sum up · 1 of 3 · 0s",
+            "  1. file_review · ~/book/one.md · Done (0 tool uses · 9s)",
+            "  2. file_review · ~/book/two.md · 1 tool use · 0s",
+            "     $ cat two.md …",
+            "  3. file_review · ~/book/three.md",
+            "  4. file_review · Join 2 reports",
+            "  5. file_review · Join 2 reports",
+            "",
+        ]
+    );
+
+    p.apply_sub_agent_event(&[AgentId(2)], run_result());
+    p.apply_agent_event(answered(3, "/data/relay-two.txt", 9_000));
+    p.apply_agent_event(started(4, 3));
+    p.apply_agent_event(answered(4, "/data/relay-three.txt", 9_000));
+    p.apply_agent_event(started(5, 4));
+    assert_eq!(
+        rendered_lines(&mut p, 60, 10),
+        [
+            "> file_review · sum up · 3 of 3 · joining · 0s",
+            "  1. file_review · ~/book/one.md · Done (0 tool uses · 9s)",
+            "  2. file_review · ~/book/two.md · Done (1 tool use · 9s)",
+            "  3. file_review · ~/book/three.md · Done (0 tool uses · 9s)",
+            "  4. file_review · Join 2 reports · 0 tool uses · 0s",
+            "  5. file_review · Join 2 reports",
+            "",
+        ]
+    );
+
+    p.apply_agent_event(answered(5, "/data/relay-join.txt", 9_000));
+    p.apply_agent_event(started(6, 5));
+    p.apply_agent_event(answered(6, "/data/relay-last.txt", 9_000));
+    p.apply_agent_event(answered(1, "/data/relay-last.txt", 50_000));
+    p.apply_agent_event(run_result());
+    assert_eq!(
+        rendered_lines(&mut p, 60, 10),
+        ["> file_review · sum up · 3 of 3", "  Done (50s)", ""]
+    );
+
+    p.set_verbose(true);
+    assert_eq!(
+        rendered_lines(&mut p, 60, 30),
+        [
+            "> file_review · sum up · 3 of 3",
+            "  1. file_review · ~/book/one.md",
+            "     Done (0 tool uses · 9s)",
+            "     report saved to /data/relay-one.txt",
+            "  2. file_review · ~/book/two.md",
+            "     $ cat two.md",
+            "     Done (1 tool use · 9s)",
+            "     report saved to /data/relay-two.txt",
+            "  3. file_review · ~/book/three.md",
+            "     Done (0 tool uses · 9s)",
+            "     report saved to /data/relay-three.txt",
+            "  4. file_review · Join 2 reports",
+            "     Done (0 tool uses · 9s)",
+            "     report saved to /data/relay-join.txt",
+            "  5. file_review · Join 2 reports",
+            "     Done (0 tool uses · 9s)",
+            "     report saved to /data/relay-last.txt",
+            "  Done (50s)",
+            "  report saved to /data/relay-last.txt",
+            "",
+        ]
+    );
+}
+
+#[test]
+fn a_long_map_lists_fifteen_rows_around_the_run_it_has_reached() {
+    let part = |description: String, after: Vec<u32>| RelayStepPlan {
+        task: description.clone(),
+        description,
+        agent: "file_review".into(),
+        after,
+        map: None,
+    };
+    let map = RelayStepPlan {
+        map: Some(RelayMap {
+            over: "~/book/*.md".into(),
+            join: "merge the summaries".into(),
+        }),
+        ..part("sum up".into(), Vec::new())
+    };
+    let mut parts: Vec<RelayStepPlan> = (1..=20)
+        .map(|chapter| part(format!("ch{chapter}.md"), Vec::new()))
+        .collect();
+    parts.push(part("Join 20 reports".into(), (2..=21).collect()));
+    let mut p = OutputPane::new();
+    p.apply_agent_event(EventBody::ToolCall {
+        name: "relay".into(),
+        args: serde_json::json!({ "task": "sum up" }),
+    });
+    p.apply_agent_event(EventBody::RelayPlanned { steps: vec![map] });
+    p.apply_agent_event(EventBody::RelayMapExpanded { step: 1, parts });
+    let run_part = |p: &mut OutputPane, place: u32| {
+        p.apply_agent_event(EventBody::RelayStepStarted {
+            step: place + 1,
+            sub_agent: AgentId(place),
+        });
+        let listed = rendered_lines(p, 70, 30);
+        p.apply_agent_event(answered(place + 1, "/data/relay.txt", 9_000));
+        listed
+    };
+
+    let at_first = run_part(&mut p, 1);
+    assert_eq!(at_first.len(), 17);
+    assert_eq!(at_first[1], "  1.  file_review · ch1.md · 0 tool uses · 0s");
+    assert_eq!(at_first[14], "  14. file_review · ch14.md");
+    assert_eq!(at_first[15], "  … 7 later");
+
+    for place in 2..=8 {
+        run_part(&mut p, place);
+    }
+    let at_ninth = run_part(&mut p, 9);
+    assert_eq!(at_ninth.len(), 17);
+    assert_eq!(at_ninth[1], "  … 4 earlier");
+    assert_eq!(
+        at_ninth[2],
+        "  5.  file_review · ch5.md · Done (0 tool uses · 9s)"
+    );
+    assert_eq!(at_ninth[6], "  9.  file_review · ch9.md · 0 tool uses · 0s");
+    assert_eq!(at_ninth[14], "  17. file_review · ch17.md");
+    assert_eq!(at_ninth[15], "  … 4 later");
+
+    for place in 10..=20 {
+        run_part(&mut p, place);
+    }
+    let at_join = run_part(&mut p, 21);
+    assert_eq!(at_join.len(), 17);
+    assert_eq!(at_join[1], "  … 7 earlier");
+    assert_eq!(
+        at_join[15],
+        "  21. file_review · Join 20 reports · 0 tool uses · 0s"
+    );
+}
+
 fn stored(role: Role, content: &str, command: Option<&str>) -> EventBody {
     EventBody::HistoryEntry {
         seq: 0,
@@ -720,6 +907,7 @@ fn a_finished_sub_agent_shows_how_it_ended_and_its_turns_only_when_expanded() {
         task: description.into(),
         agent: "file_review".into(),
         after: Vec::new(),
+        map: None,
     };
     p.apply_agent_event(EventBody::RelayPlanned {
         steps: vec![planned("find it"), planned("count it")],

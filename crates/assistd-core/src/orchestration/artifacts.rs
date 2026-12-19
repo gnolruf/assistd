@@ -51,6 +51,20 @@ impl OutFiles {
         (!self.kept.is_empty()).then_some(self.dir.as_path())
     }
 
+    /// Where the kept file that was at `below` in `out` is; `None` when none was kept
+    /// from there.
+    pub(super) fn file(&self, below: &Path) -> Option<PathBuf> {
+        self.kept
+            .iter()
+            .any(|kept| kept.path == below)
+            .then(|| self.dir.join(below))
+    }
+
+    /// The kept files by their paths below `out`.
+    pub(super) fn names(&self) -> impl Iterator<Item = &Path> {
+        self.kept.iter().map(|kept| kept.path.as_path())
+    }
+
     /// These files as they are seen with the kept directory at `dir` instead.
     pub(super) fn relocated(&self, dir: PathBuf) -> Self {
         Self {

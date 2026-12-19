@@ -30,7 +30,7 @@ pub(crate) struct Brief {
 }
 
 /// Where one image of a brief comes from.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ImageSource {
     /// The image the user sent with the turn at this position, counted from 1.
     User(NonZeroUsize),
@@ -55,6 +55,24 @@ impl Brief {
         })
     }
 
+    /// A brief that carries no image.
+    pub(super) fn of(description: String, task: String) -> Self {
+        Self {
+            description,
+            task,
+            images: Vec::new(),
+        }
+    }
+
+    /// This brief's task and images under `description`, as one item of a map is handed it.
+    pub(super) fn for_item(&self, description: String) -> Self {
+        Self {
+            description,
+            task: self.task.clone(),
+            images: self.images.clone(),
+        }
+    }
+
     pub(super) fn has_images(&self) -> bool {
         !self.images.is_empty()
     }
@@ -67,6 +85,7 @@ impl Brief {
             task: self.task.clone(),
             agent: agent.to_owned(),
             after,
+            map: None,
         }
     }
 

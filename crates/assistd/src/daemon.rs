@@ -15,8 +15,8 @@ use assistd_config::{ChatConfig, Config};
 use assistd_core::presence::PresenceLlmHealthProbe;
 use assistd_core::socket::StartupLock;
 use assistd_core::{
-    AgentHost, AnswerDirs, AppState, MemoryStack, PresenceManager, RelayDeps, SessionContext,
-    Subsystems, VisionRevalidator, VramLedger, presence_policy,
+    AgentHost, AnswerDirs, AppState, MemoryStack, PlanLimits, PresenceManager, RelayDeps,
+    SessionContext, Subsystems, VisionRevalidator, VramLedger, presence_policy,
 };
 use assistd_llm::{
     HistoryReplay, LlamaClient, LlamaServerControl, LlmBackend, LlmHealthProbe, ModelPresets,
@@ -407,6 +407,7 @@ fn build_relay_deps(
             .min(config.model.context_budget()),
         answers: prepare_relay_answer_dirs(kept_answers)?,
         session: session_ctx.session_updates(),
+        limits: PlanLimits::from(&config.agents),
     })
 }
 

@@ -1,13 +1,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use assistd_ipc::RelayStepEnd;
+use assistd_ipc::{RelayMap, RelayStepEnd};
 use assistd_utils::backlog::{Signals, drain};
 use tokio::sync::watch;
 
 use super::*;
 use crate::{
-    AgentRunRecord, ChunkSource, EmbeddingQueue, MessageChunker, RunMessage, Seq,
+    AgentRunRecord, ChunkSource, EmbeddingQueue, MessageChunker, RunKind, RunMessage, Seq,
     SqliteSemanticStore,
 };
 
@@ -471,6 +471,7 @@ fn nested_agent_runs() -> Vec<PersistedAgentRun> {
         duration_ms: 3,
     };
     let unstarted = PersistedAgentRun {
+        kind: RunKind::Step,
         description: "ask the archive".into(),
         task: "ask the archive".into(),
         agent: "web_research".into(),
@@ -489,6 +490,7 @@ fn nested_agent_runs() -> Vec<PersistedAgentRun> {
         run_message(PersistedMessage::assistant_text("Not there either.", None)),
     ];
     vec![PersistedAgentRun {
+        kind: RunKind::Step,
         description: "old notes".into(),
         task: "look in the old notes".into(),
         agent: "file_review".into(),
@@ -556,6 +558,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
     };
     vec![
         PersistedAgentRun {
+            kind: RunKind::Step,
             description: "fetch notes".into(),
             task: "fetch the notes".into(),
             agent: "web_research".into(),
@@ -571,6 +574,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             }),
         },
         PersistedAgentRun {
+            kind: RunKind::Step,
             description: "compare".into(),
             task: "compare them".into(),
             agent: "file_review".into(),
@@ -586,10 +590,22 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             }),
         },
         PersistedAgentRun {
+            kind: RunKind::Map(RelayMap {
+                over: "~/notes/*.md".into(),
+                join: "merge the summaries".into(),
+            }),
             description: "summarise".into(),
             task: "summarise".into(),
             agent: "file_review".into(),
             after: vec![1, 2],
+            record: None,
+        },
+        PersistedAgentRun {
+            kind: RunKind::Part { of: 3 },
+            description: "~/notes/a.md".into(),
+            task: "~/notes/a.md".into(),
+            agent: "file_review".into(),
+            after: Vec::new(),
             record: None,
         },
     ]
