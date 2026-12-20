@@ -18,7 +18,7 @@ use assistd_ipc::{
 };
 use assistd_memory::{MemoryError, TaskRecord};
 
-use super::activity::{Activity, ActivityWatch};
+use super::activity::{Activity, ActivityWatch, RunDeference};
 use super::interaction::InteractionState;
 use super::lanes::{LaneLease, LaneUse, MAIN_LANE};
 use crate::presence::SettledPresence;
@@ -96,7 +96,7 @@ impl TaskQueue {
             state.waiting.push(Waiting::Run {
                 queued: QueuedRun {
                     run,
-                    task,
+                    task: Box::new(task),
                     request_id,
                     suspended: None,
                     paused_on: None,
@@ -393,9 +393,12 @@ impl TaskQueue {
         self.grant_lanes();
     }
 
-    /// Mark every waiting run suspended for `reason`, or not suspended when `None`,
-    /// returning the runs never started whose mark changed.
-    pub(crate) fn suspend_waiting(&self, reason: Option<SuspendReason>) -> Vec<TaskRunId> {
+    /// Mark every waiting run suspended for the reason `activity` holds it, or not
+    /// suspended, returning the runs never started whose mark changed with their new one.
+    pub(crate) fn suspend_waiting(
+        &self,
+        activity: &Activity,
+    ) -> Vec<(TaskRunId, Option<SuspendReason>)> {
         let mut changed = Vec::new();
         self.state.send_if_modified(|state| {
             let mut modified = false;
@@ -403,11 +406,12 @@ impl TaskQueue {
                 let Waiting::Run { queued, resume } = waiting else {
                     continue;
                 };
+                let reason = activity.waiting_run_held(queued.deference());
                 if queued.suspended != reason {
                     queued.suspended = reason;
                     modified = true;
                     if resume.is_none() {
-                        changed.push(queued.run);
+                        changed.push((queued.run, reason));
                     }
                 }
             }
@@ -603,7 +607,7 @@ struct QueuedTurn {
 #[derive(Debug, Clone)]
 pub(crate) struct QueuedRun {
     pub(crate) run: TaskRunId,
-    pub(crate) task: TaskRecord,
+    pub(crate) task: Box<TaskRecord>,
     pub(crate) request_id: String,
     /// Why a waiting run is shown as held; `None` once it may start.
     suspended: Option<SuspendReason>,
@@ -614,6 +618,10 @@ pub(crate) struct QueuedRun {
 }
 
 impl QueuedRun {
+    pub(crate) fn deference(&self) -> RunDeference {
+        RunDeference::of(&self.task)
+    }
+
     fn item(&self, state: TaskRunState, prompt: Option<PausedPrompt>) -> QueueItem {
         QueueItem::Run {
             run: self.run,
@@ -656,12 +664,11 @@ impl QueueState {
     /// paused; a sub-agent takes a lane other than the main one; a title takes the main
     /// lane when nothing else does while the daemon is `Active`.
     fn startable(&self, activity: &Activity) -> Vec<(usize, u32)> {
-        let runs_held = self.paused || activity.waiting_runs_held().is_some();
         let mut free = activity.free_lanes();
         let mut starts = Vec::new();
         for (index, waiting) in self.waiting.iter().enumerate() {
             let lane = match waiting {
-                Waiting::Run { .. } if runs_held => None,
+                Waiting::Run { queued, .. } if self.holds(queued, activity) => None,
                 Waiting::Run { .. } if activity.single_lane() => free.take(&MAIN_LANE),
                 Waiting::Run { .. } | Waiting::SubAgent(_) => {
                     let beside_main = free.iter().copied().find(|&lane| lane != MAIN_LANE);
@@ -681,6 +688,12 @@ impl QueueState {
             starts.sort_unstable();
         }
         starts
+    }
+
+    /// Whether waiting run `queued` may not start: the runs are paused, or `activity`
+    /// holds it.
+    fn holds(&self, queued: &QueuedRun, activity: &Activity) -> bool {
+        self.paused || activity.waiting_run_held(queued.deference()).is_some()
     }
 
     /// Take the entry at `index` out of the waiting ones as the holder of `lease`'s lane.
@@ -798,6 +811,7 @@ mod tests {
     use futures_util::FutureExt;
 
     use assistd_ipc::{PermissionMode, TaskSpec};
+    use assistd_memory::TaskAuthor;
 
     use super::super::interaction::UserInteraction;
     use super::*;
@@ -833,6 +847,9 @@ mod tests {
                 handoff: None,
             },
             next_fire: None,
+            created_by: TaskAuthor::User,
+            session: None,
+            one_off: false,
         }
     }
 
@@ -853,7 +870,7 @@ mod tests {
             Run => Waiting::Run {
                 queued: QueuedRun {
                     run: TaskRunId(ticket.cast_signed()),
-                    task: task(),
+                    task: Box::new(task()),
                     request_id: String::new(),
                     suspended: None,
                     paused_on: None,

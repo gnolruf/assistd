@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rusqlite::types::Type;
-use rusqlite::{ErrorCode, OptionalExtension, Row, Transaction};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction};
 use tracing::warn;
 
 use assistd_ipc::{Access, TaskId, TaskName, TaskRunId, TaskRunSummary};
@@ -389,12 +389,21 @@ impl TranscriptStore for SqliteTranscriptStore {
             .handle
             .write("record_turn_stats", move |tx| {
                 tx.execute(
-                    "UPDATE turns SET duration_ms = ?2, generated_tokens = ?3 WHERE id = ?1",
+                    "UPDATE turns
+                     SET duration_ms = ifnull(duration_ms, 0) + ?2,
+                         generated_tokens = ifnull(generated_tokens, 0) + ?3
+                     WHERE id = ?1",
                     rusqlite::params![turn, stats.duration_ms, stats.generated_tokens],
                 )
             })
             .await?;
         turn_updated(updated, turn)
+    }
+
+    async fn latest_turn(&self, branch: BranchId) -> Result<Option<TurnId>> {
+        self.handle
+            .read("latest_turn", move |c| latest_turn_on_branch(c, branch))
+            .await
     }
 
     async fn mark_turn_incomplete(&self, turn: TurnId) -> Result<()> {
@@ -766,11 +775,8 @@ fn activate_branch_error(error: tokio_rusqlite::Error, branch: BranchId) -> Memo
     }
 }
 
-fn latest_turn_on_branch(
-    tx: &Transaction<'_>,
-    branch: BranchId,
-) -> rusqlite::Result<Option<TurnId>> {
-    tx.query_row(
+fn latest_turn_on_branch(c: &Connection, branch: BranchId) -> rusqlite::Result<Option<TurnId>> {
+    c.query_row(
         "SELECT m.turn_id
          FROM branch_messages bm JOIN messages m ON m.id = bm.message_id
          WHERE bm.branch_id = ?1

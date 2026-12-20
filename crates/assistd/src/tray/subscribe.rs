@@ -92,6 +92,7 @@ fn subscribe_filter() -> SubscribeFilter {
             EventKind::Readiness,
             EventKind::TaskQueue,
             EventKind::TaskReply,
+            EventKind::BackgroundRun,
         ],
     }
 }

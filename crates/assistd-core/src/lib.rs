@@ -16,6 +16,7 @@ pub mod presence_policy;
 mod raise;
 pub mod recovery;
 mod relay;
+mod relegate;
 mod scratch;
 pub mod socket;
 pub mod state;

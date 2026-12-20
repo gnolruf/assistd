@@ -295,7 +295,7 @@ impl TaskService {
         let record = self.allow_task_host(allowed).await;
         self.scheduler.reschedule();
         let record = record.context("allowing the host for the task failed")?;
-        self.send_tasks(id, vec![record], &tx).await;
+        self.send_tasks(id, record.into_iter().collect(), &tx).await;
         Ok(())
     }
 
@@ -308,14 +308,19 @@ impl TaskService {
         Ok(self.questions.answer(run, raise_id, answers)?)
     }
 
-    /// Add `allowed.host` to its task's allowed hosts, unless already there.
-    async fn allow_task_host(&self, allowed: AllowedHost) -> Result<TaskRecord, TaskError> {
+    /// Add `allowed.host` to its task's allowed hosts, unless already there, and return
+    /// the task; `None` for a one-off task, whose only run holds the host already.
+    async fn allow_task_host(&self, allowed: AllowedHost) -> Result<Option<TaskRecord>, TaskError> {
         let _pass = self.scheduler.hold().await;
         let mut record = self.deps.store.get(allowed.task).await?;
+        if record.one_off {
+            return Ok(None);
+        }
         if record.spec.allowed_hosts.contains(&allowed.host) {
-            return Ok(record);
+            return Ok(Some(record));
         }
         record.spec.allowed_hosts.push(allowed.host);
-        Ok(self.deps.store.save(Some(record.id), record.spec).await?)
+        let saved = self.deps.store.save(Some(record.id), record.spec).await?;
+        Ok(Some(saved))
     }
 }

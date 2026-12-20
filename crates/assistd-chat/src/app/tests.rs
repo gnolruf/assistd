@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use assistd_ipc::{
     ConfirmSource, EventBody, Handoff, Hello, PlanVerdict, Question, QuestionAnswer, RequestBody,
+    TaskName, TaskRunId, TaskRunState,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -69,6 +70,7 @@ fn start_typed_turn(app: &mut App, id: &str, prompt: &str) {
     app.active_reply = Some(ActiveReply {
         id: id.into(),
         writer: None,
+        drawn: true,
     });
 }
 
@@ -358,6 +360,7 @@ fn app_with_prompt(
     app.active_reply = Some(ActiveReply {
         id: "r".into(),
         writer: Some(writer_tx),
+        drawn: true,
     });
     open_prompt_offering(&mut app, always_allow);
     app.type_ahead = TypeAheadGuard::default();
@@ -471,6 +474,7 @@ async fn keys_typed_as_a_prompt_opens_go_to_the_input_line_instead_of_answering(
     app.active_reply = Some(ActiveReply {
         id: "r".into(),
         writer: Some(writer_tx),
+        drawn: true,
     });
     open_prompt_offering(&mut app, Vec::new());
     for ev in [typed('s'), typed('1'), key(KeyCode::Enter), typed('2')] {
@@ -578,6 +582,7 @@ async fn a_plan_is_sent_back_with_typed_feedback_or_accepted_into_its_mode() {
     app.active_reply = Some(ActiveReply {
         id: "r".into(),
         writer: Some(writer_tx),
+        drawn: true,
     });
     let review = |app: &mut App| {
         app.on_chat_event(reply(Event::new(
@@ -655,6 +660,7 @@ async fn answers_are_sent_from_the_submit_page_as_last_changed_and_esc_skips_the
     app.active_reply = Some(ActiveReply {
         id: "r".into(),
         writer: Some(writer_tx),
+        drawn: true,
     });
     let ask = |app: &mut App| {
         let question = |text: &str, options: [&str; 2]| Question {
@@ -985,5 +991,48 @@ fn an_offline_daemon_limits_slash_commands_to_those_that_run_locally() {
     assert_eq!(
         app.notice(),
         Some("/new needs the daemon, which is offline")
+    );
+}
+
+#[tokio::test]
+async fn a_run_end_of_the_shown_session_asks_for_a_turn_that_draws_nothing_with_no_result() {
+    let (mut app, _rx) = test_app();
+    app.daemon_reachable = true;
+    let shown = EventBody::BranchSwitched {
+        branch_id: Some(1),
+        session_id: "shown".into(),
+        session_title: None,
+        name: "main".into(),
+        parent_branch_name: None,
+        fork_point_seq: None,
+    };
+    app.on_chat_event(ChatEvent::Wire {
+        stream: WireStream::Branch,
+        event: Event::new("b", shown),
+    });
+    let ended_in = |session: &str| {
+        let ended = EventBody::BackgroundRunEnded {
+            run: TaskRunId(1),
+            task_name: TaskName::try_from("release".to_string()).unwrap(),
+            session_id: session.into(),
+            state: TaskRunState::Succeeded,
+            reply: Some("tagged".into()),
+        };
+        ChatEvent::Bus(Event::new("task-run-1", ended))
+    };
+
+    app.on_chat_event(ended_in("another"));
+    assert!(!app.generating(), "another session's run started a turn");
+
+    app.on_chat_event(ended_in("shown"));
+    let asked = app.active_reply.as_ref().map(|reply| reply.id.clone());
+    let asked = asked.expect("no turn was asked for");
+    app.on_chat_event(reply(Event::new(asked, EventBody::Done)));
+    assert!(!app.generating());
+    let lines = rendered(&mut app);
+    line_index(&lines, "background run 1");
+    assert!(
+        !lines.iter().any(|l| l.contains("Worked for")),
+        "{lines:#?}"
     );
 }

@@ -180,9 +180,14 @@ CREATE TABLE memories (
 -- is due. `mode` is 0 manual, 1 accept edits, 2 auto. `kept_runs` is how many finished
 -- runs the task keeps; NULL keeps the configured default. `agent` names the sub-agent
 -- each run is handed to, NULL for none, and `agent_inputs` the paths it is shown.
+-- `created_by` is who wrote the prompt, in the codes of `messages.role`: 0 the user, 1 an
+-- agent. `session_id` is the session whose agent started the task and is handed its runs'
+-- results, NULL for a task that reports to none. A `one_off` task is made for one run,
+-- queued as the task is inserted, and is deleted when that run is pruned; only the other
+-- tasks' names are unique.
 CREATE TABLE tasks (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    name          TEXT NOT NULL UNIQUE CHECK (name <> ''),
+    name          TEXT NOT NULL CHECK (name <> ''),
     prompt        TEXT NOT NULL CHECK (prompt <> ''),
     triggers      TEXT NOT NULL CHECK (json_valid(triggers) AND json_type(triggers) = 'array'),
     enabled       INTEGER NOT NULL CHECK (enabled IN (0, 1)),
@@ -196,12 +201,22 @@ CREATE TABLE tasks (
     kept_runs     INTEGER CHECK (kept_runs BETWEEN 1 AND 10000),
     agent         TEXT CHECK (agent <> ''),
     agent_inputs  TEXT NOT NULL DEFAULT '[]'
-        CHECK (json_valid(agent_inputs) AND json_type(agent_inputs) = 'array')
+        CHECK (json_valid(agent_inputs) AND json_type(agent_inputs) = 'array'),
+    created_by    INTEGER NOT NULL DEFAULT 0 CHECK (created_by IN (0, 1)),
+    session_id    INTEGER REFERENCES sessions(id) ON DELETE CASCADE,
+    one_off       INTEGER NOT NULL DEFAULT 0 CHECK (one_off IN (0, 1)),
+    CHECK (created_by = 0 OR session_id IS NOT NULL),
+    CHECK (one_off = 0 OR triggers = '[]')
 ) STRICT;
+CREATE UNIQUE INDEX idx_tasks_kept_name ON tasks(name) WHERE one_off = 0;
+CREATE INDEX idx_tasks_session ON tasks(session_id) WHERE session_id IS NOT NULL;
 
 -- `state` codes follow `TaskRunState`'s variant order from 0 (queued), and the detail
 -- columns are set only in the states that carry them. Queued runs start in `queue_pos`
--- order, those with equal positions in id order.
+-- order, those with equal positions in id order. `read_host` is whether the run's history
+-- holds what was read from this machine: when queued what its prompt may carry, and once
+-- it ends what it read as well. `handed_at` is when its result was given to the agent of
+-- its task's session, NULL until then and for a task with none.
 CREATE TABLE task_runs (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id        INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -214,6 +229,8 @@ CREATE TABLE task_runs (
     ended_at       INTEGER CHECK (ended_at >= queued_at),
     reply          TEXT,
     queue_pos      INTEGER NOT NULL DEFAULT 0,
+    read_host      INTEGER NOT NULL DEFAULT 0 CHECK (read_host IN (0, 1)),
+    handed_at      INTEGER,
     CHECK ((state = 2) = (suspend_reason IS NOT NULL)),
     CHECK ((state = 5) = (failure IS NOT NULL)),
     CHECK ((state = 4) = (reply IS NOT NULL)),

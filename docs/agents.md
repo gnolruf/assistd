@@ -344,8 +344,8 @@ with tool output but needs what the conversation already holds.
 
 A fork is not sandboxed. Its commands run as the main agent's do and ask you
 as the main agent's do, and what it reads counts as read by the conversation.
-It cannot start sub-agents, raise questions with you or move the turn into or
-out of plan mode, takes no `inputs`, and cannot be a step of a plan. For web pages and other content
+It cannot start sub-agents or background runs, raise questions with you or
+move the turn into or out of plan mode, takes no `inputs`, and cannot be a step of a plan. For web pages and other content
 you did not write, the model is told to pick a sandboxed sub-agent. No agent
 file may be named `fork`.
 
@@ -382,3 +382,51 @@ went on to a later step is gone, with its sandbox, once it has reported.
 A sub-agent inside a task run pauses when the run gives the model to you: a
 command it is running finishes, it stops before its next model step, and it
 goes on from there when the run resumes.
+
+## Background runs
+
+A relay holds its turn until every sub-agent has reported. For work you
+should not have to wait for, the model has `relegate`: it writes a brief and
+a name, and the daemon saves them as a one-off task, queues its run and
+returns to the conversation at once.
+
+You are asked before anything is queued, in every permission mode. The prompt
+shows the run's name, its brief, the permission mode it will work under and
+the web hosts it may fetch from without asking. The mode is the turn's own
+unless the model asks for a lower one; a run never gets a higher mode than
+the turn that started it.
+
+The task is one the model wrote instead of you, made for a single run: it
+has no triggers, is not listed in the Tasks tab and cannot be edited or run
+again. Its run is a task run like any other. It is a copy of the main agent
+with its tools, `relay` among them, in a session of its own, and it knows
+only its brief. It waits in the queue with the other runs and shows in the
+Queue tab of `/tasks`, where you can cancel it. A command or question it
+needs you for pauses it until you answer there. When the model has one lane
+the run shares it with your conversation. It starts as soon as the reply
+that queued it has ended, without waiting out `resume_after_idle_secs` as a
+saved task's run does, and `[tasks] interruption` says what happens when you
+send a message while it works.
+
+When the run ends, the chat notes it and the tray notifies you, and the model
+is given a turn of its own to tell you what the run found and to carry on
+with anything that was waiting on it. That turn has no prompt: it starts with
+the run's final reply, as the result of a `relegate` call the daemon makes
+for the model: quoted, marked as data written by another agent, with the
+run's session named so it can search for more. It is kept as part of the
+exchange before it, so `/undo` removes the two together. The chat window asks
+for the turn, so
+without one open on the conversation the reply waits: the turn runs when you
+next open or resume the conversation, and a message you send first, typed or
+spoken, starts with the reply instead. A chat in plan mode leaves it to your
+next message that acts.
+
+A reply from a run that read this machine counts as a read of this machine. The model can also list the runs the conversation started, read a
+result again and cancel a run.
+
+A finished run is kept with its session as a task's runs are, `tasks.kept_runs`
+of them across all one-off tasks, and never deleted before its result has
+been handed over; its task goes with it. A run cut
+short by a daemon restart is reported as failed. Sub-agents, forks and task
+runs cannot start background runs, and neither can a turn while it is
+planning.

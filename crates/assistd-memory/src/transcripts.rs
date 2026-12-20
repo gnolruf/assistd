@@ -344,9 +344,13 @@ pub trait TranscriptStore: fmt::Debug + Send + Sync + 'static {
     /// Make `summary` the summary of `branch`, replacing any earlier one.
     async fn record_branch_summary(&self, branch: BranchId, summary: BranchSummary) -> Result<()>;
 
-    /// Record how finished `turn` ran, replacing any earlier record. Errors with
+    /// Record how a finished stretch of `turn` ran, added to what earlier stretches of it
+    /// recorded. Errors with
     /// [`MemoryError::TurnNotFound`](crate::MemoryError::TurnNotFound) when `turn` is missing.
     async fn record_turn_stats(&self, turn: TurnId, stats: TurnStats) -> Result<()>;
+
+    /// The turn of the newest message on `branch`, or `None` when the branch is empty.
+    async fn latest_turn(&self, branch: BranchId) -> Result<Option<TurnId>>;
 
     /// Flag `turn` as missing a message whose write failed. Errors with
     /// [`MemoryError::TurnNotFound`](crate::MemoryError::TurnNotFound) when `turn` is missing.

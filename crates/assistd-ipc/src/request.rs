@@ -44,6 +44,7 @@ impl Request {
     pub fn kind(&self) -> &'static str {
         match self.body {
             RequestBody::Query { .. } => "query",
+            RequestBody::BackgroundResults => "background_results",
             RequestBody::SetPresence { .. } => "set_presence",
             RequestBody::GetPresence => "get_presence",
             RequestBody::PttStart => "ptt_start",
@@ -111,6 +112,10 @@ pub enum RequestBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handoff: Option<Handoff>,
     },
+    /// Run an agent turn with no prompt, in which the session's agent is handed the results
+    /// of the finished background runs it has not been handed. Streams the turn, then
+    /// `Done`; only `Done` when no result waits.
+    BackgroundResults,
     /// Drive the daemon to `target`. Emits `Presence`, then `Done`.
     SetPresence { target: PresenceTarget },
     /// Report the presence state. Emits `Presence`, then `Done`.

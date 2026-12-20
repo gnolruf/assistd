@@ -18,6 +18,7 @@ use super::{CallEnd, Orchestrator};
 use crate::agent::{Agent, AgentTask};
 use crate::planner::PLAN_MODE_TOOLS;
 use crate::relay::RELAY;
+use crate::relegate::RELEGATE;
 
 /// Leads a fork's first message, before the brief.
 const FORK_INTRO: &str = "You are now a fork of the agent whose conversation is above: a \
@@ -29,8 +30,8 @@ const FORK_INTRO: &str = "You are now a fork of the agent whose conversation is 
      raise questions.\n\nTask:\n";
 
 /// The result of a call a fork makes to a tool it is shown but may not use.
-const WITHHELD_FROM_FORKS: &str = "[error] a fork cannot start sub-agents, question the \
-     user or change plan mode. Do the task with your other tools, and report any question it \
+const WITHHELD_FROM_FORKS: &str = "[error] a fork cannot start sub-agents or background \
+     runs, question the user or change plan mode. Do the task with your other tools, and report any question it \
      leaves open";
 
 /// The result of a fork asked for where no agent's history can be copied.
@@ -79,6 +80,7 @@ impl Orchestrator {
             text: format!("{FORK_INTRO}{}", brief.task),
             attachments,
             handoff: None,
+            finished_runs: Vec::new(),
         };
         let mut outcome = fork
             .run_shown(task, CancellationToken::new(), turn, agent)
@@ -90,13 +92,13 @@ impl Orchestrator {
 
 /// A fork of the agent whose tool call `turn` is, yielding on the lane `turn` holds. Its
 /// tool list is the caller's unchanged, so its requests start with the prompt the server
-/// has cached; `relay`, `raise` and the plan-mode tools refuse it.
+/// has cached; `relay`, `relegate`, `raise` and the plan-mode tools refuse it.
 async fn fork_of_caller(turn: &TurnContext) -> LlmResult<Agent> {
     let offered = turn
         .offered_tools()
         .ok_or_else(|| LlmError::Unavailable("no tool call is in flight".into()))?;
     let tools = offered.withholding(
-        |name| [RELAY, RAISE_TOOL].contains(&name) || PLAN_MODE_TOOLS.contains(&name),
+        |name| [RELAY, RELEGATE, RAISE_TOOL].contains(&name) || PLAN_MODE_TOOLS.contains(&name),
         WITHHELD_FROM_FORKS,
     );
     let fork = Agent::fork_of_caller(Arc::new(tools)).await?;

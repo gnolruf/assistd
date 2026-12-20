@@ -31,8 +31,10 @@ use crate::admission::activity::Work;
 use crate::agent::{AgentHost, HandoffRefused};
 use crate::bus::{EventBus, EventSink};
 use crate::judge::{BackendJudgeModel, safety_judge};
+use crate::orchestration::RESULT_PERCENT;
 use crate::planner::Planner;
 use crate::presence::PresenceLlmHealthProbe;
+use crate::relegate::RelegateTool;
 use crate::tasks::{TaskDeps, TaskError, TaskService};
 use crate::transcript::{SessionContext, TranscriptLog};
 use crate::voice_gate::VoiceConfirmationGate;
@@ -256,10 +258,8 @@ impl AppState {
             slot_stash: subsystems.slot_stash.clone(),
             voice: Arc::clone(&subsystems.voice),
         });
-        let voice_gate = Arc::new(VoiceConfirmationGate::new(
-            Arc::clone(&subsystems.voice),
-            Arc::clone(&subsystems.llm),
-        ));
+        offer_relegate(&config, &subsystems, &session_ctx, &tasks);
+        let voice_gate = voice_gate(&subsystems);
         let voice = voice_service(&config, &subsystems, &admission, &voice_gate);
         let branches = Arc::new(BranchService {
             session_ctx: Arc::clone(&session_ctx),
@@ -270,6 +270,7 @@ impl AppState {
             presence: Arc::clone(&subsystems.presence),
             slot_stash: subsystems.slot_stash.clone(),
             bus: bus.clone(),
+            task_store: Arc::clone(&memory.tasks),
         });
         let turns = TurnService::new(TurnDeps {
             config: Arc::clone(&config),
@@ -291,6 +292,7 @@ impl AppState {
             transcript: Arc::clone(&transcript),
             branches: Arc::clone(&branches),
             bus: bus.clone(),
+            task_store: Arc::clone(&memory.tasks),
         });
         let documents =
             DocumentsService::new(Arc::clone(&config), &subsystems, &memory, bus.clone());
@@ -392,7 +394,10 @@ impl AppState {
     fn ends_itself(req: &Request) -> bool {
         matches!(
             req.body,
-            RequestBody::Query { .. } | RequestBody::PttStop | RequestBody::Subscribe { .. }
+            RequestBody::Query { .. }
+                | RequestBody::BackgroundResults
+                | RequestBody::PttStop
+                | RequestBody::Subscribe { .. }
         )
     }
 
@@ -431,6 +436,7 @@ impl AppState {
             req.body,
             RequestBody::Subscribe { .. }
                 | RequestBody::Query { .. }
+                | RequestBody::BackgroundResults
                 | RequestBody::Task(TaskRequest::Refine { .. })
                 | RequestBody::PttStop
                 | RequestBody::McpLogin { .. }
@@ -471,6 +477,11 @@ impl AppState {
                 let query =
                     Query::typed(id, text, attachments, plan, requester.turn).handed_to(handoff);
                 self.turns.handle_query(query, tx).await
+            }
+            RequestBody::BackgroundResults => {
+                self.turns
+                    .handle_background_results(id, requester.turn, tx)
+                    .await
             }
             RequestBody::PttStop => self.handle_ptt_stop(id, tx).await,
             RequestBody::Subscribe { filter } => {
@@ -557,6 +568,38 @@ fn agent_host(config: &Config, subsystems: &Subsystems) -> AgentHost {
         Some(health),
         Duration::from_secs(config.timeouts.tool_call_secs),
     )
+}
+
+fn voice_gate(subsystems: &Subsystems) -> Arc<VoiceConfirmationGate> {
+    Arc::new(VoiceConfirmationGate::new(
+        Arc::clone(&subsystems.voice),
+        Arc::clone(&subsystems.llm),
+    ))
+}
+
+/// Offer the main agent `relegate` over `tasks` beside its other tools, unless it has none.
+fn offer_relegate(
+    config: &Config,
+    subsystems: &Subsystems,
+    session_ctx: &SessionContext,
+    tasks: &Arc<TaskService>,
+) {
+    if subsystems.tools_disabled.is_some() {
+        return;
+    }
+    let history_tokens = config
+        .chat
+        .max_history_tokens
+        .get()
+        .min(config.model.context_budget());
+    let reply_tokens = u64::from(history_tokens) * RESULT_PERCENT / 100;
+    let relegate = RelegateTool::new(
+        Arc::downgrade(tasks),
+        session_ctx.session_updates(),
+        u32::try_from(reply_tokens).unwrap_or(u32::MAX),
+        config.memory.enabled,
+    );
+    subsystems.tools.extend(vec![Box::new(relegate)]);
 }
 
 /// The planner every planning turn and task refine goes through.

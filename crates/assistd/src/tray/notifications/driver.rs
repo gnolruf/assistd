@@ -147,7 +147,9 @@ impl Driver {
                 self.set_chat_focus(*focused);
                 return;
             }
-            EventBody::TaskQueue { .. } | EventBody::TaskReply { .. } => {
+            EventBody::TaskQueue { .. }
+            | EventBody::TaskReply { .. }
+            | EventBody::BackgroundRunEnded { .. } => {
                 self.announce_task_notices(ev);
                 return;
             }

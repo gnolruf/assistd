@@ -1,6 +1,6 @@
-//! Handlers for `TaskRun` and `TaskCancel`, and a saved task run as an
-//! unattended turn on a backend and transcript session of its own, its prompts approved
-//! by the task's mode and hosts or paused for the user.
+//! Handlers for `TaskRun` and `TaskCancel`, and a task run as an unattended turn on a
+//! backend and transcript session of its own, its prompts approved by the task's mode and
+//! hosts or paused for the user.
 
 use std::sync::Arc;
 
@@ -13,9 +13,10 @@ use assistd_config::Config;
 use assistd_ipc::{ConfirmSource, EventBody, TaskEvent, TaskId, TaskRunId, TaskTrigger};
 use assistd_llm::{LlmEvent, SlotHolder};
 use assistd_memory::{
-    MemoryError, PersistedMessage, Result as MemoryResult, SessionId, TaskRecord, TaskRunEnd,
+    MemoryError, PersistedMessage, Result as MemoryResult, RunStart, SessionId, TaskAuthor,
+    TaskRecord, TaskRunEnd,
 };
-use assistd_tools::{ConfirmRouter, HostReads, TurnContext, YieldableLane};
+use assistd_tools::{ConfirmRouter, HostReads, ToolRegistry, TurnContext, YieldableLane};
 
 use super::announce::TaskReply;
 use super::event_triggers::Occurrence;
@@ -23,6 +24,7 @@ use super::prompts::TaskRunParking;
 use super::run_lane::{LaneHold, RunLane};
 use super::runner::RegisteredRun;
 use super::{FailedStep, TaskError, TaskService};
+use crate::admission::activity::RunDeference;
 use crate::admission::lanes::LaneLease;
 use crate::admission::queue::QueuedRun;
 use crate::agent::{Agent, AgentDefinition, AgentTask};
@@ -31,12 +33,13 @@ use crate::documents::system_prompt;
 use crate::judge::{BackendJudgeModel, safety_judge};
 use crate::orchestration::delete_answer_files;
 use crate::presence::RequestGuard;
+use crate::relegate::RELEGATE;
 use crate::transcript::PersistTarget;
 use crate::turn_driver::TurnDriver;
 
 const EVENT_BUFFER: usize = 32;
 
-/// Follows the main system prompt in every task run's history.
+/// Follows the main system prompt in the history of every run of a task the user wrote.
 const TASK_PREAMBLE: &str = "You are running a saved task on your own. No user is present, so \
      ask nothing in a reply: nobody will answer it. A command needing confirmation, or a \
      question asked with raise, pauses the run until the user answers, perhaps hours later. \
@@ -44,13 +47,24 @@ const TASK_PREAMBLE: &str = "You are running a saved task on your own. No user i
      know in that one call; otherwise make the choice yourself and say so in your final reply. Do the work with your tools, then make your \
      final reply the task's result, complete in itself.";
 
+/// Follows the main system prompt in the history of every run of a task an agent wrote.
+const AGENT_TASK_PREAMBLE: &str = "You are working in the background on a brief the user's \
+     assistant handed over. You start with none of their conversation: the brief is all you \
+     are told. No user is present, so ask nothing in a reply: nobody will answer it. A \
+     command needing confirmation, or a question asked with raise, pauses the run until the \
+     user answers, perhaps hours later. Raise one only when the work cannot go on without \
+     the answer, and ask all you need to know in that one call; otherwise make the choice \
+     yourself and say so in your final reply. Do the work with your tools, then make your \
+     final reply the result, complete in itself: it is handed back to the assistant, which \
+     sees nothing else of this run.";
+
 /// Why a run the daemon stopped mid-turn failed.
 pub(super) const DAEMON_STOPPED: &str = "the daemon stopped before the run finished";
 
-/// One run of a saved task: the request that queued it, the task, and the run's id.
+/// One run of a task: the request that queued it, the task, and the run's id.
 struct TaskRunTurn {
     id: String,
-    task: TaskRecord,
+    task: Box<TaskRecord>,
     run: TaskRunId,
 }
 
@@ -67,8 +81,12 @@ impl TaskService {
         Ok(())
     }
 
+    /// Queue a run of task `task`, which a one-off task, having had its run, is not found for.
     async fn queue_task_run(&self, task: TaskId) -> MemoryResult<(TaskRecord, TaskRunId)> {
         let record = self.deps.store.get(task).await?;
+        if record.one_off {
+            return Err(MemoryError::TaskNotFound(task));
+        }
         let run = self.deps.store.queue_run(task, TaskTrigger::Manual).await?;
         Ok((record, run))
     }
@@ -130,7 +148,8 @@ impl TaskService {
     }
 
     /// Have the task's path watches drop the run's own changes, record how the run ended,
-    /// then fire the triggers waiting on its task finishing unless it was cancelled.
+    /// then fire the triggers waiting on its task finishing unless it was cancelled, and
+    /// broadcast the end to the task's session when it has one.
     async fn record_run_end(&self, turn: &TaskRunTurn, end: TaskRunEnd) {
         info!(target: "assistd::tasks", end = ?end, "task run ended");
         self.events.note_run_ended(turn.task.id);
@@ -139,11 +158,14 @@ impl TaskService {
             TaskRunEnd::Failed { .. } => Some(false),
             TaskRunEnd::Cancelled => None,
         };
-        if let Err(e) = self.deps.store.finish_run(turn.run, end).await {
+        if let Err(e) = self.deps.store.finish_run(turn.run, end.clone()).await {
             warn!(target: "assistd::tasks", error = %e, "recording how the task run ended failed");
             return;
         }
         self.prune_task_runs().await;
+        if let Some(session) = turn.task.session {
+            self.publish_background_run_end(turn.run, &turn.task.spec.name, session, end);
+        }
         if let Some(succeeded) = succeeded {
             let task = turn.task.id;
             self.fire_event_triggers(Occurrence::TaskFinished { task, succeeded })
@@ -187,25 +209,50 @@ impl TaskService {
         };
         let holder = SlotHolder::TaskRun(turn.run);
         let agent = self.deps.agents.child(AgentDefinition::new(
-            task_system_prompt(&self.deps.config),
-            self.deps.tools.snapshot(),
+            run_system_prompt(&self.deps.config, turn.task.created_by),
+            self.run_tools(),
             lease.slot(holder),
         ))?;
         let lane = Arc::new(RunLane {
             tasks: Arc::clone(self),
             task: turn.task.id,
             run: turn.run,
+            deference: RunDeference::of(&turn.task),
             held: LaneHold::new(lease, awake),
             backend: Arc::clone(agent.history()),
             cancel: cancel.clone(),
         });
         let persist = self.open_task_run_session(turn).await;
         let host_reads = self.host_reads_at_start(turn.run).await;
+        let read = host_reads.clone();
         let outcome = self
             .unattended_turn(turn, agent, Arc::clone(&lane), persist, host_reads, cancel)
             .await;
+        self.record_host_read(turn.run, &read).await;
         self.end_run_backend(holder, lane.on_main_lane()).await;
         outcome
+    }
+
+    /// The main agent's tools less `relegate`: a run has no later turn to be handed a
+    /// result on.
+    fn run_tools(&self) -> Arc<ToolRegistry> {
+        let mut tools = ToolRegistry::clone(&self.deps.tools.snapshot());
+        tools.retain(|name| name != RELEGATE);
+        Arc::new(tools)
+    }
+
+    /// Record that run `run` read this machine when `read` says its history did.
+    async fn record_host_read(&self, run: TaskRunId, read: &HostReads) {
+        if !read.seen() {
+            return;
+        }
+        if let Err(e) = self.deps.store.set_run_read_host(run).await {
+            warn!(
+                target: "assistd::tasks",
+                error = %e,
+                "recording that the run read this machine failed"
+            );
+        }
     }
 
     /// Drop the ended run's slot state and, when it held the main lane, restore the main
@@ -286,27 +333,30 @@ impl TaskService {
     }
 
     /// What run `run`'s history counts as having read before its first step: this machine
-    /// when a changed path started it, since whoever wrote there chose what the run reads,
-    /// and when what started it cannot be told.
+    /// when its prompt may carry what an agent read of it, when a changed path started it,
+    /// since whoever wrote there chose what the run reads, and when neither can be told.
     async fn host_reads_at_start(&self, run: TaskRunId) -> HostReads {
-        let started_by_path = match self.deps.store.run_trigger(run).await {
-            Ok(trigger) => matches!(
-                trigger,
-                TaskTrigger::Event {
-                    event: TaskEvent::PathChanged { .. },
-                    ..
-                }
-            ),
+        let read_host = match self.deps.store.run_start(run).await {
+            Ok(RunStart { trigger, read_host }) => {
+                let started_by_path = matches!(
+                    trigger,
+                    TaskTrigger::Event {
+                        event: TaskEvent::PathChanged { .. },
+                        ..
+                    }
+                );
+                read_host || started_by_path
+            }
             Err(e) => {
                 warn!(
                     target: "assistd::tasks",
                     error = %e,
-                    "reading what started the run failed; treating it as started by a changed path"
+                    "reading how the run began failed; treating it as having read this machine"
                 );
                 true
             }
         };
-        HostReads::known(started_by_path)
+        HostReads::known(read_host)
     }
 
     /// Run the task's prompt on `agent` on `lane`, persisting to `persist`, with
@@ -381,6 +431,7 @@ impl TaskService {
                 text: prompt,
                 attachments: Vec::new(),
                 handoff,
+                finished_runs: Vec::new(),
             };
             let outcome = agent.run(task, &context, llm_tx, cancel).await;
             Ok(outcome.end.into_result()?)
@@ -391,11 +442,24 @@ impl TaskService {
 
 /// The main system prompt followed by [`TASK_PREAMBLE`].
 pub(super) fn task_system_prompt(config: &Config) -> String {
+    under_main_prompt(config, TASK_PREAMBLE)
+}
+
+/// The system prompt of a run of a task `author` wrote: the main one followed by the
+/// preamble for that author.
+fn run_system_prompt(config: &Config, author: TaskAuthor) -> String {
+    match author {
+        TaskAuthor::User => task_system_prompt(config),
+        TaskAuthor::Agent => under_main_prompt(config, AGENT_TASK_PREAMBLE),
+    }
+}
+
+fn under_main_prompt(config: &Config, preamble: &str) -> String {
     let main = system_prompt(config);
     if main.trim().is_empty() {
-        TASK_PREAMBLE.to_string()
+        preamble.to_string()
     } else {
-        format!("{main}\n\n{TASK_PREAMBLE}")
+        format!("{main}\n\n{preamble}")
     }
 }
 

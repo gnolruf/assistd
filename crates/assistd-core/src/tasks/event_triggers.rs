@@ -189,6 +189,7 @@ fn tilde_expanded(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use assistd_ipc::{TaskName, TaskPrompt, TaskSpec};
+    use assistd_memory::TaskAuthor;
 
     use super::*;
 
@@ -217,6 +218,9 @@ mod tests {
                 handoff: None,
             },
             next_fire: None,
+            created_by: TaskAuthor::User,
+            session: None,
+            one_off: false,
         }
     }
 

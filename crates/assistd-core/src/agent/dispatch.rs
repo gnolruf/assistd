@@ -268,11 +268,11 @@ async fn dispatch_tool_call(
     } else {
         Some(invocation.await)
     };
-    let read_host = tool.reads_host(&call.arguments);
+    let result = finished_tool_result(call, iteration, finished, deadline, start);
+    let read_host = tool.reads_host(&call.arguments) || result.read_host;
     if read_host {
         turn.context.record_host_read();
     }
-    let result = finished_tool_result(call, iteration, finished, deadline, start);
     (result, read_host)
 }
 

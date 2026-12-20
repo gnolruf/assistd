@@ -1,9 +1,9 @@
-//! One-off notices about task runs: a run newly paused on a prompt nobody has answered, and
-//! the final reply of a task that announces its replies.
+//! One-off notices about task runs: a run newly paused on a prompt nobody has answered, the
+//! final reply of a task that announces its replies, and the end of a background run.
 
 use std::collections::HashSet;
 
-use assistd_ipc::{Event, EventBody, QueueItem, TaskQueueSnapshot, TaskRunId};
+use assistd_ipc::{Event, EventBody, QueueItem, TaskQueueSnapshot, TaskRunId, TaskRunState};
 
 use super::activity::truncate_chars_from_start;
 
@@ -32,6 +32,8 @@ pub(super) enum NoticeKind {
     NeedsInput { reason: String },
     /// The start of the run's final reply.
     Reply { text: String },
+    /// Why the run failed.
+    Failed { reason: String },
 }
 
 /// Turns task events into [`TaskNotice`]s, each paused prompt noticed once.
@@ -57,6 +59,20 @@ impl TaskNoticeTracker {
                     text: truncate_chars_from_start(reply.trim(), REPLY_CHARS),
                 },
             }],
+            EventBody::BackgroundRunEnded {
+                run,
+                task_name,
+                state,
+                reply,
+                ..
+            } => background_end_kind(state, reply.as_deref())
+                .map(|kind| TaskNotice {
+                    run: *run,
+                    task_name: task_name.to_string(),
+                    kind,
+                })
+                .into_iter()
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -88,5 +104,19 @@ impl TaskNoticeTracker {
         }
         self.paused = paused;
         notices
+    }
+}
+
+/// What is noticed of a background run that ended in `state` with `reply`; nothing when it
+/// was cancelled.
+fn background_end_kind(state: &TaskRunState, reply: Option<&str>) -> Option<NoticeKind> {
+    match state {
+        TaskRunState::Failed { reason } => Some(NoticeKind::Failed {
+            reason: truncate_chars_from_start(reason.trim(), REPLY_CHARS),
+        }),
+        TaskRunState::Cancelled => None,
+        _ => Some(NoticeKind::Reply {
+            text: truncate_chars_from_start(reply.unwrap_or_default().trim(), REPLY_CHARS),
+        }),
     }
 }

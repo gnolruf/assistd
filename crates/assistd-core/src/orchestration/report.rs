@@ -613,7 +613,7 @@ fn tokens_of(text: &str) -> u32 {
 }
 
 /// The bytes of text `tokens` are taken to hold.
-fn bytes_of(tokens: u32) -> usize {
+pub(crate) fn bytes_of(tokens: u32) -> usize {
     usize::try_from(tokens)
         .unwrap_or(usize::MAX)
         .saturating_mul(BYTES_PER_TOKEN)
@@ -621,7 +621,7 @@ fn bytes_of(tokens: u32) -> usize {
 
 /// The start of `text` that fits `max_bytes`, ending at a line's end unless its
 /// first line alone is longer.
-fn head_within(text: &str, max_bytes: usize) -> &str {
+pub(crate) fn head_within(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
         return text;
     }
@@ -690,17 +690,22 @@ fn ends_file_name(after: &str) -> bool {
 
 /// `body` under the header, every line quoted with `> `, then the end marker.
 fn quoted(body: &str) -> String {
-    let mut rendered = format!("{REPORT_HEADER}\n");
+    quoted_between(REPORT_HEADER, body, REPORT_FOOTER)
+}
+
+/// `body` under `header`, every line quoted with `> `, then `footer`.
+pub(crate) fn quoted_between(header: &str, body: &str, footer: &str) -> String {
+    let mut rendered = format!("{header}\n");
     for line in body.split('\n') {
         rendered.push_str("> ");
         rendered.push_str(line);
         rendered.push('\n');
     }
-    rendered.push_str(REPORT_FOOTER);
+    rendered.push_str(footer);
     rendered
 }
 
-pub(super) fn sanitised(text: &str) -> String {
+pub(crate) fn sanitised(text: &str) -> String {
     neutralise_template_tokens(&strip_invisible(text)).into_owned()
 }
 

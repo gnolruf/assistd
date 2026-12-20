@@ -41,6 +41,7 @@ pub enum EventKind {
     Relay,
     TaskQueue,
     TaskReply,
+    BackgroundRun,
     DocumentActivity,
 }
 
@@ -147,6 +148,7 @@ impl Event {
             | EventBody::RelayStepEnded { .. } => EventKind::Relay,
             EventBody::TaskQueue { .. } => EventKind::TaskQueue,
             EventBody::TaskReply { .. } => EventKind::TaskReply,
+            EventBody::BackgroundRunEnded { .. } => EventKind::BackgroundRun,
             EventBody::DocumentActivity { .. } => EventKind::DocumentActivity,
             EventBody::VoiceOutputState { .. }
             | EventBody::WakeWordStatus { .. }
@@ -465,6 +467,18 @@ pub enum EventBody {
         run: TaskRunId,
         task_name: TaskName,
         reply: String,
+    },
+    /// Run `run` of the task `task_name`, which session `session_id` started and whose
+    /// agent is handed the result, ended in `state`, with its final reply when it
+    /// succeeded. Broadcast when the run ends, and sent after a replay of the session's
+    /// history while its agent has not been handed the result.
+    BackgroundRunEnded {
+        run: TaskRunId,
+        task_name: TaskName,
+        session_id: String,
+        state: TaskRunState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<String>,
     },
     /// The query `id` waits for the model behind `behind` queue items: a running task, or
     /// the runs and turns ahead of it in the queue.

@@ -15,7 +15,7 @@ use assistd_llm::{
 use assistd_memory::{
     AgentRunRecord, BranchHistory, BranchId, BranchSummary, HistoryRow, HistoryScope, MessageId,
     MessageKind, PersistedAgentRun, PersistedMessage, PersistedRole, PersistedToolCall, RunKind,
-    Seq, SessionId, TranscriptStore, TurnStats, UndoOutcome,
+    Seq, SessionId, SessionTaskRun, TaskStore, TranscriptStore, TurnStats, UndoOutcome,
 };
 
 use super::{DispatchError, FailedStep, wire_role, wire_timestamp};
@@ -220,6 +220,8 @@ pub struct BranchService {
     pub(super) presence: Arc<PresenceManager>,
     pub(super) slot_stash: Option<Arc<SlotStash>>,
     pub(super) bus: EventBus,
+    /// Where the runs of a replayed session's tasks are looked up.
+    pub(super) task_store: Arc<TaskStore>,
 }
 
 impl BranchService {
@@ -589,7 +591,35 @@ impl BranchService {
                 replay_agent_runs(&id, runs, &stored).await;
             }
         }
+        self.report_owed_runs(&id, session, &stored).await;
         Ok(())
+    }
+
+    /// Tell the client of each finished run of `session`'s tasks whose result its agent
+    /// has not been handed.
+    async fn report_owed_runs(&self, id: &str, session: SessionId, tx: &EventSink) {
+        let runs = self
+            .task_store
+            .session_runs(session)
+            .await
+            .unwrap_or_else(|e| {
+                warn!(
+                    target: "assistd::tasks",
+                    error = %e,
+                    "listing the session's task runs failed; replaying without their ends"
+                );
+                Vec::new()
+            });
+        for run in runs.into_iter().filter(SessionTaskRun::owed) {
+            let ended = EventBody::BackgroundRunEnded {
+                run: run.run,
+                task_name: run.name,
+                session_id: session.to_string(),
+                state: run.state,
+                reply: run.reply,
+            };
+            let _ = tx.send(Event::new(id.to_string(), ended)).await;
+        }
     }
 
     /// The sub-agent runs stored on `branch`'s rows; none when they cannot be read.
