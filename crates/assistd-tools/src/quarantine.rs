@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use assistd_search::SearxngClient;
@@ -54,7 +55,7 @@ pub enum QuarantineError {
 
 /// A file or directory a quarantine shows read-only as `name` in its input directory.
 /// `source` is its path as the agent that hands it over sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountedInput {
     pub source: PathBuf,
     pub name: OsString,

@@ -217,6 +217,73 @@ async fn queue_order_and_pause_follow_moves_and_cancels_across_a_reload() {
     settle_task_runs(&reloaded).await;
 }
 
+#[tokio::test]
+async fn a_run_the_daemon_stopped_under_goes_on_in_its_session_after_the_next_start() {
+    let entered = Arc::new(Notify::new());
+    let hung_call = Step::tool_calls(vec![ToolCall {
+        id: "c1".into(),
+        name: "hang".into(),
+        arguments: serde_json::json!({}),
+    }]);
+    let mut tools = ToolRegistry::new();
+    tools.register(HangingTool {
+        entered: entered.clone(),
+        dropped: Arc::default(),
+    });
+    let backend = main_backend(scripted([hung_call], "never said"));
+    let (state, conv, _branch, task) = task_state(backend, Arc::new(tools)).await;
+    queue_task_run(&state, task).await;
+    entered.notified().await;
+    settle_task_runs(&state).await;
+    assert_eq!(listed_run_states(&conv).await, [TaskRunState::Running]);
+
+    let continued = scripted([], "the digest, finished");
+    let restarted = Arc::new(AppState::from_parts(
+        Config::default(),
+        Subsystems::new(
+            main_backend(continued.clone()),
+            stub_presence(PresenceTarget::Active),
+            Arc::new(ToolRegistry::default()),
+            VoiceManager::new(true),
+        ),
+        MemoryStack::new(
+            Arc::clone(&state.memory.memory),
+            Arc::clone(&state.memory.transcripts),
+            Arc::clone(&state.memory.tasks),
+            state.config.embedding.clone(),
+        ),
+        Arc::new(SessionContext::new(SessionId::new(), None)),
+        watch::channel(NonZeroU32::MIN).1,
+    ));
+    restarted.tasks.start_task_queue().await;
+    runs_end_unasked(&restarted, None).await;
+    settle_task_runs(&restarted).await;
+
+    assert_eq!(listed_run_states(&conv).await, [TaskRunState::Succeeded]);
+    let told = continued.seen().users;
+    assert!(
+        matches!(told.as_slice(), [told] if told.starts_with("The daemon restarted")),
+        "{told:?}"
+    );
+    let branches = conv.list_branches().await.unwrap();
+    let of_run = branches.iter().find(|branch| branch.task_run.is_some());
+    let session = conv.load_branch(of_run.unwrap().branch_id, HistoryScope::Whole);
+    let said: Vec<String> = session
+        .await
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| row.message.content)
+        .collect();
+    let [prompt, _call, cut_off, _interrupted, restart, reply] = said.as_slice() else {
+        panic!("the session holds both turns: {said:?}");
+    };
+    assert_eq!(prompt, "summarize my inbox");
+    assert!(cut_off.starts_with("[error] hang: "), "{cut_off}");
+    assert!(restart.starts_with("The daemon restarted"), "{restart}");
+    assert_eq!(reply, "the digest, finished");
+}
+
 /// Asks to fetch from the `host` in its arguments, as `web` asks about a host not yet
 /// approved, and records how each call ended.
 #[derive(Debug, Default)]

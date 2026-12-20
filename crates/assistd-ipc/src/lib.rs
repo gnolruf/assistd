@@ -26,7 +26,7 @@ mod voice;
 pub mod wakeword;
 
 pub use access::{Access, AccessAction};
-pub use agent::{AgentId, CompactionCut, LlmEvent, ToolCall};
+pub use agent::{AgentId, CompactionCut, LlmEvent, RelayCallId, ToolCall};
 pub use attachment::{Attachment, ImageAttachment, ImageMime};
 #[cfg(feature = "client")]
 pub use client::{DialogConnection, EventStream, IpcClient, IpcClientError};

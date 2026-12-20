@@ -81,7 +81,7 @@ impl TaskRunner {
         true
     }
 
-    /// Cancel every run and wait for each to record how it ended.
+    /// Cancel every run and wait for each to end.
     pub async fn stop(&self) {
         self.stopping.cancel();
         self.tracker.close();

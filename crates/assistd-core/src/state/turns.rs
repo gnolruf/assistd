@@ -320,6 +320,10 @@ impl TurnService {
         let turn = origin
             .into_turn_context(&id, &self.deps)
             .reading_into(self.active_branch_host_reads().await);
+        let turn = match &opened.persist {
+            Some(target) => turn.storing_relays_in(self.deps.transcript.relay_log(target)),
+            None => turn,
+        };
         let agent_task = self.spawn_agent_task(turn, opened.opening, plan, llm_tx, cancel.clone());
 
         let (speech, speech_rx) = SpeechPipeline::new(&self.deps.config.voice.synthesis);

@@ -6,10 +6,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
+use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tracing::warn;
 
-use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, TaskId};
+use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, RelayCallId, TaskId};
+use assistd_memory::StoredRelayCall;
 
 use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest, FileScope};
 use crate::{Quarantine, ToolRegistry};
@@ -39,6 +41,18 @@ pub trait SpareLanes: fmt::Debug + Send + Sync + 'static {
     async fn spare(&self) -> Box<dyn HeldLane>;
 }
 
+/// Where the `relay` calls of a turn's own agent are stored while they run.
+#[async_trait]
+pub trait RelayLog: fmt::Debug + Send + Sync + 'static {
+    /// Store that tool call `tool_call_id` started the plan `arguments` asks for, and
+    /// return what the call is stored as; `None` when it could not be stored.
+    async fn begin(&self, tool_call_id: &str, arguments: &Value) -> Option<RelayCallId>;
+
+    /// Stored call `call` as a later call of the same session resumes it; `None` when
+    /// the session holds no such call.
+    async fn stored(&self, call: RelayCallId) -> Option<StoredRelayCall>;
+}
+
 /// Whether tool calls have read this machine into a history, after which anything the model
 /// sends out could carry what they read. Clones share the answer.
 #[derive(Debug, Clone, Default)]
@@ -66,6 +80,11 @@ impl HostReads {
 #[derive(Debug, Clone, Default)]
 struct DeclineMessages(Arc<Mutex<Vec<String>>>);
 
+/// What an agent is told beside the result of its tool call in flight if the call is cut
+/// off. Clones share the note.
+#[derive(Debug, Clone, Default)]
+struct CutOffNote(Arc<Mutex<Option<String>>>);
+
 /// The ids an agent's loop gives the sub-agents its tool calls start. Clones share the count.
 #[derive(Debug, Clone, Default)]
 struct AgentIds(Arc<AtomicU32>);
@@ -86,6 +105,7 @@ struct CallStream {
 pub struct TurnContext {
     router: Option<Arc<ConfirmRouter>>,
     decline_messages: DeclineMessages,
+    cut_off_note: CutOffNote,
     agent_ids: AgentIds,
     call: Option<CallStream>,
     lane: Option<Arc<dyn YieldableLane>>,
@@ -102,6 +122,9 @@ pub struct TurnContext {
     /// The images sent with the task the turn's agent works on, in the order sent: the
     /// user's for the main agent, its brief's for a sub-agent.
     user_images: Arc<[Attachment]>,
+    /// `None` for a turn that is not persisted, and for a sub-agent, whose calls are
+    /// stored with its history.
+    relay_log: Option<Arc<dyn RelayLog>>,
 }
 
 impl Default for TurnContext {
@@ -109,6 +132,7 @@ impl Default for TurnContext {
         Self {
             router: None,
             decline_messages: DeclineMessages::default(),
+            cut_off_note: CutOffNote::default(),
             agent_ids: AgentIds::default(),
             call: None,
             lane: None,
@@ -118,6 +142,7 @@ impl Default for TurnContext {
             callers_host_reads: Vec::new(),
             quarantine: None,
             user_images: Arc::default(),
+            relay_log: None,
         }
     }
 }
@@ -157,6 +182,12 @@ impl TurnContext {
         self
     }
 
+    /// Store the `relay` calls of the turn's own agent in `log` while they run.
+    pub fn storing_relays_in(mut self, log: Arc<dyn RelayLog>) -> Self {
+        self.relay_log = Some(log);
+        self
+    }
+
     /// A turn whose agent was sent `images` with its task.
     pub fn with_user_images(mut self, images: &[Attachment]) -> Self {
         self.user_images = images.into();
@@ -173,6 +204,7 @@ impl TurnContext {
             host_reads,
             callers_host_reads,
             quarantine: Some(quarantine),
+            relay_log: None,
             ..self.clone()
         }
     }
@@ -182,6 +214,7 @@ impl TurnContext {
     /// call in flight.
     pub fn for_agent(mut self) -> Self {
         self.decline_messages = DeclineMessages::default();
+        self.cut_off_note = CutOffNote::default();
         self.agent_ids = AgentIds::default();
         self.call = None;
         self
@@ -230,6 +263,17 @@ impl TurnContext {
     /// What the user said when declining prompts since the last call, oldest first.
     pub fn take_decline_messages(&self) -> Vec<String> {
         std::mem::take(&mut self.decline_messages.0.lock())
+    }
+
+    /// Have the calling agent told `note` beside the result of its tool call in flight if
+    /// that call is cut off; `None` takes an earlier note back.
+    pub fn say_if_cut_off(&self, note: Option<String>) {
+        *self.cut_off_note.0.lock() = note;
+    }
+
+    /// What the agent is told of its tool call that just ended, if the call was cut off.
+    pub fn take_cut_off_note(&self) -> Option<String> {
+        self.cut_off_note.0.lock().take()
     }
 
     /// Note that a tool call read this machine into the turn's history.
@@ -338,6 +382,17 @@ impl TurnContext {
     /// Watch whether one of the turn's prompts waits for a later answer; `None` when none can.
     pub fn parked(&self) -> Option<watch::Receiver<bool>> {
         self.router.as_ref().map(|router| router.parked())
+    }
+
+    /// Where the `relay` calls of the turn's own agent are stored while they run; `None`
+    /// when they are stored with their results.
+    pub fn relay_log(&self) -> Option<&Arc<dyn RelayLog>> {
+        self.relay_log.as_ref()
+    }
+
+    /// The id the model gave the tool call in flight; `None` outside a tool call.
+    pub fn call_id(&self) -> Option<&str> {
+        self.call.as_ref().map(|call| call.call_id.as_str())
     }
 
     /// The tools the calling agent is offered; `None` outside a tool call.

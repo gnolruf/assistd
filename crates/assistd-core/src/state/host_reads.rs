@@ -52,7 +52,8 @@ async fn saved_host_reads(branch: BranchId, transcripts: &dyn TranscriptStore) -
     HostReads::known(seen)
 }
 
-fn rows_read_host(rows: &[HistoryRow]) -> bool {
+/// Whether a saved tool result among `rows` read this machine.
+pub(crate) fn rows_read_host(rows: &[HistoryRow]) -> bool {
     rows.iter().any(|row| {
         matches!(
             row.message.kind,

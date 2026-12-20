@@ -20,9 +20,9 @@ use crate::admission::queue::{Cancelled, QueueOpError};
 const TASK_QUEUE_EVENT_ID: &str = "task_queue";
 
 impl TaskService {
-    /// Reload the runs left waiting when the daemon last stopped, failing those it
-    /// stopped mid-run, prune old finished runs, then start queued runs as lanes free up and queue runs as time
-    /// and event triggers fire, until the task runner stops.
+    /// Reload the runs left waiting when the daemon last stopped, with those it stopped
+    /// mid-run for the first time, prune old finished runs, then start queued runs as lanes
+    /// free up and queue runs as triggers fire, until the task runner stops.
     pub async fn start_task_queue(self: &Arc<Self>) {
         self.reload_task_queue().await;
         self.prune_task_runs().await;

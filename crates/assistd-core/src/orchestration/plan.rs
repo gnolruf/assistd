@@ -16,13 +16,14 @@ use std::time::Instant;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span};
 
 use assistd_config::AgentSpec;
-use assistd_ipc::{Access, AgentId, HostName, LlmEvent, RelayStepEnd};
+use assistd_ipc::{Access, AgentId, HostName, LlmEvent, RelayCallId, RelayStepEnd};
 use assistd_llm::COMPACTION_TARGET_PERCENT;
 use assistd_tools::policy::on_blocking_pool;
 use assistd_tools::{
@@ -42,6 +43,7 @@ use super::report::{
     RelayReport, Returned, Reviewed, StepReport, SubAgentError, render_sharing, report_of,
     step_named,
 };
+use super::resume::{Reused, resume_hint};
 use super::{CallEnd, Orchestrator, RESULT_PERCENT};
 use crate::agent::kept::{self, SubAgent};
 use crate::agent::{AgentEnd, AgentTask, Permissions};
@@ -203,6 +205,15 @@ impl Failures {
     fn count(&self) -> usize {
         self.steps.len() + self.parts.len()
     }
+
+    /// The line that says how the plan stored as `stored_as` is resumed, led by a line
+    /// break; empty when no step failed, as a step that reported is not run again.
+    fn resume_line(&self, stored_as: Option<RelayCallId>) -> String {
+        match stored_as {
+            Some(call) if !self.steps.is_empty() => format!("\n{}", resume_hint(call)),
+            Some(_) | None => String::new(),
+        }
+    }
 }
 
 impl Display for Failures {
@@ -224,30 +235,55 @@ impl Display for Failures {
     }
 }
 
-/// A plan none of whose sinks reported.
+/// A plan none of whose sinks reported, with what its call is stored as while it runs.
 #[derive(Debug)]
-pub(super) struct PlanFailed(Failures);
+pub(super) struct PlanFailed {
+    failures: Failures,
+    stored_as: Option<RelayCallId>,
+}
 
 impl Display for PlanFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self(failures) = self;
-        failures.fmt(f)?;
-        let mut failed = failures.steps.iter().chain(&failures.parts);
+        self.failures.fmt(f)?;
+        let mut failed = self.failures.steps.iter().chain(&self.failures.parts);
         if failed.any(|failed| !failed.saved.is_empty()) {
             write!(f, "\n{SAVED_USE}")?;
         }
-        Ok(())
+        f.write_str(&self.failures.resume_line(self.stored_as))
     }
 }
 
 /// What a step hands a later one: its report, whether its history read this machine,
 /// which the report and the files it left could then carry, and what it was shown.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Handoff {
     report: RelayReport,
     read_host: bool,
     seen: SeenFiles,
 }
+
+impl Handoff {
+    /// The handoff as its run is stored with it; `None` when a path in it is not text.
+    fn stored(&self) -> Option<String> {
+        serde_json::to_string(self).ok()
+    }
+
+    /// The handoff a run was stored with as `stored`; `None` when it does not read as one.
+    pub(super) fn from_stored(stored: &str) -> Option<Self> {
+        serde_json::from_str(stored).ok()
+    }
+}
+
+/// A run's end that its turn is told as a report.
+pub(super) trait Reported: AsRef<RelayReport> {
+    /// The run's handoff as it is stored for a call that resumes its plan; `None` for a
+    /// run no plan takes up again.
+    fn handed_on(&self) -> Option<String> {
+        None
+    }
+}
+
+impl Reported for RelayReport {}
 
 /// A handoff a step is given, with what names its report among those given with it.
 #[derive(Debug, Clone)]
@@ -394,6 +430,12 @@ impl StepRun {
 impl AsRef<RelayReport> for StepRun {
     fn as_ref(&self) -> &RelayReport {
         &self.handoff.report
+    }
+}
+
+impl Reported for StepRun {
+    fn handed_on(&self) -> Option<String> {
+        self.handoff.stored()
     }
 }
 
@@ -592,6 +634,8 @@ struct PlanRun<'call> {
     announced: Mutex<usize>,
     /// How many runs in a row, the last to end, the model server failed.
     server_failures: AtomicUsize,
+    /// What the plan takes from the stored call it resumes.
+    reused: Reused,
 }
 
 impl PlanRun<'_> {
@@ -605,6 +649,9 @@ impl PlanRun<'_> {
         position: StepPosition,
         links: StepLinks,
     ) -> StepEnded {
+        if let Some(handoff) = self.reused.step(position.step) {
+            return self.reuse(position, handoff).await;
+        }
         match links.nothing_handed().map_or(mapped, Err) {
             Ok(Some(mapped)) => self.run_map(template, mapped, position, links).await,
             Ok(None) => self.run_seated(template, position, links).await,
@@ -612,17 +659,46 @@ impl PlanRun<'_> {
         }
     }
 
-    /// Run `work` as the part at `position` of a map step, unless it joins reports and
-    /// none came.
+    /// Run `work` as the part at `position` of a map step, unless `reused` is what it
+    /// hands on, or it joins reports and none came.
     async fn run_part(
         &self,
         work: Assignment,
         position: StepPosition,
         links: StepLinks,
+        reused: Option<Arc<Handoff>>,
     ) -> StepEnded {
-        match links.nothing_handed() {
-            Some(unmet) => self.not_started(position, unmet, &links).await,
-            None => self.run_seated(work, position, links).await,
+        match (reused, links.nothing_handed()) {
+            (Some(handoff), _) => self.reuse(position, handoff).await,
+            (None, Some(unmet)) => self.not_started(position, unmet, &links).await,
+            (None, None) => self.run_seated(work, position, links).await,
+        }
+    }
+
+    /// End the run at `position` with `handoff`, which the stored call this one resumes
+    /// holds for it, without starting it, and tell the turn.
+    async fn reuse(&self, position: StepPosition, handoff: Arc<Handoff>) -> StepEnded {
+        let number = position.number();
+        info!(target: "assistd::relay", number, "run not started: its stored report is handed on");
+        self.turn
+            .emit(LlmEvent::RelayStepEnded {
+                step: wire_number(number),
+                end: RelayStepEnd::Answered {
+                    answer_file: handoff.report.saved_as().to_path_buf(),
+                    reused: true,
+                },
+                duration_ms: 0,
+                handed_on: handoff.stored(),
+            })
+            .await;
+        StepEnded {
+            number,
+            touched: Vec::new(),
+            outcome: Ok(StepRun {
+                handoff,
+                sub_agent: None,
+            }),
+            failed_parts: Vec::new(),
         }
     }
 
@@ -646,6 +722,7 @@ impl PlanRun<'_> {
                     message: failed.to_string(),
                 },
                 duration_ms: 0,
+                handed_on: None,
             })
             .await;
         StepEnded {
@@ -694,6 +771,7 @@ impl PlanRun<'_> {
                 step: wire_number(position.step),
                 end,
                 duration_ms: saturating_millis(started_at.elapsed()),
+                handed_on: stored_handoff(outcome.as_ref().ok(), self.turn),
             })
             .await;
         StepEnded {
@@ -723,6 +801,7 @@ impl PlanRun<'_> {
         let items = self.items(items, template, search_only).await?;
         let item_count = items.len();
         let parts = map::parts(template, &join, items, self.orchestrator.join_fan_in());
+        let reused = self.reused.parts(position.step, &parts);
         let first = self.announce(position.step, item_count, &parts).await;
         let last = first + parts.len() - 1;
         let expansion = Expansion {
@@ -744,7 +823,8 @@ impl PlanRun<'_> {
         let start = |number: usize, part: Part, ended: &Handoffs| {
             let (part_position, part_links) =
                 expansion.part(number, &part.joins, ended, self.orchestrator);
-            self.run_part(part.work, part_position, part_links)
+            let reused = reused[number - first].clone();
+            self.run_part(part.work, part_position, part_links, reused)
         };
         let ended = run_in_order(waiting, |number| number != last, start, touched).await;
         Ok((last, ended))
@@ -944,14 +1024,16 @@ impl Orchestrator {
     /// reported. A sink's sub-agent is kept, and what the sub-agents touched joins `touched`.
     async fn run_steps(
         &self,
-        plan: Plan,
+        mut plan: Plan,
         turn: &TurnContext,
         touched: &mut Vec<Access>,
     ) -> Result<Returned, PlanFailed> {
         let steps = plan.rest.len() + 1;
         let handed_beside = plan.handed_beside();
         let sink_count = steps - handed_beside.len();
+        let stored_as = stored_call(&plan, turn).await;
         turn.emit(LlmEvent::RelayPlanned {
+            call: stored_as,
             steps: plan.steps().map(Step::plan).collect(),
         })
         .await;
@@ -961,6 +1043,7 @@ impl Orchestrator {
             seats: Seats::default(),
             announced: Mutex::new(steps),
             server_failures: AtomicUsize::new(0),
+            reused: mem::take(&mut plan.reused),
         };
         let waiting = (1..)
             .zip(plan.into_steps())
@@ -1001,7 +1084,10 @@ impl Orchestrator {
             parts: ended.failed_parts,
         };
         if ended.reported.is_empty() {
-            return Err(PlanFailed(failures));
+            return Err(PlanFailed {
+                failures,
+                stored_as,
+            });
         }
         let sinks: Returned = ended
             .reported
@@ -1015,7 +1101,8 @@ impl Orchestrator {
             0 => Ok(sinks),
             failed => {
                 info!(target: "assistd::relay", failed, "relay ended with runs that gave no report");
-                Ok(sinks.lacking(format!("{NO_REPORT_HEADING}\n{failures}")))
+                let resume = failures.resume_line(stored_as);
+                Ok(sinks.lacking(format!("{NO_REPORT_HEADING}\n{failures}{resume}")))
             }
         }
     }
@@ -1272,11 +1359,28 @@ fn joined_beside(parts: &[Part]) -> Vec<usize> {
     beside
 }
 
+/// Store that the tool call of `turn` in flight started `plan`, when its agent's calls
+/// are stored while they run, and have that agent told how to resume it if the call is
+/// cut off. Returns what the call is stored as.
+async fn stored_call(plan: &Plan, turn: &TurnContext) -> Option<RelayCallId> {
+    let (log, tool_call) = turn.relay_log().zip(turn.call_id())?;
+    let stored_as = log.begin(tool_call, &plan.arguments).await?;
+    turn.say_if_cut_off(Some(resume_hint(stored_as)));
+    Some(stored_as)
+}
+
+/// What the run that ended as `reported` is stored as handing on, when the calls of
+/// `turn`'s agent are stored while they run.
+fn stored_handoff(reported: Option<&impl Reported>, turn: &TurnContext) -> Option<String> {
+    turn.relay_log().and(reported)?.handed_on()
+}
+
 /// How a run that gave `outcome` ended, as events say it.
 fn step_end(outcome: Result<&impl AsRef<RelayReport>, &impl Display>) -> RelayStepEnd {
     match outcome {
         Ok(reported) => RelayStepEnd::Answered {
             answer_file: reported.as_ref().saved_as().to_path_buf(),
+            reused: false,
         },
         Err(error) => RelayStepEnd::Failed {
             message: error.to_string(),
@@ -1338,16 +1442,16 @@ fn starts_once_more<Reported>(outcome: &Result<Reported, StepFailed>) -> bool {
 /// Run `run` under its own span as the step, part or check at `position` of a call of `turn`,
 /// handed to a new sub-agent of `turn` of the kind named `kind`, telling `turn` when it
 /// starts and how it ends.
-pub(super) async fn run_as_step<F, Fut, Reported>(
+pub(super) async fn run_as_step<F, Fut, Ran>(
     position: StepPosition,
     kind: &str,
     turn: &TurnContext,
     run: F,
-) -> Result<Reported, StepFailed>
+) -> Result<Ran, StepFailed>
 where
     F: FnOnce(AgentId) -> Fut,
-    Fut: Future<Output = Result<Reported, RunError>>,
-    Reported: AsRef<RelayReport>,
+    Fut: Future<Output = Result<Ran, RunError>>,
+    Ran: Reported,
 {
     let span = info_span!(
         "relay_step",
@@ -1369,6 +1473,7 @@ where
         step: number,
         end: step_end(outcome.as_ref()),
         duration_ms: saturating_millis(started_at.elapsed()),
+        handed_on: stored_handoff(outcome.as_ref().ok(), turn),
     })
     .await;
     outcome.map_err(|source| StepFailed { position, source })

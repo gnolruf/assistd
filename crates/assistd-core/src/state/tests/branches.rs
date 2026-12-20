@@ -508,7 +508,7 @@ async fn a_relay_turn_replays_its_sub_agent_as_streamed_and_undo_leaves_nothing_
         RelayShown::Said(narration),
         RelayShown::Ran { .. },
         RelayShown::Said(answer),
-        RelayShown::Ended(1, RelayStepEnd::Answered { answer_file }),
+        RelayShown::Ended(1, RelayStepEnd::Answered { answer_file, .. }),
     ] = shown.as_slice()
     else {
         panic!("{shown:?}");
@@ -660,11 +660,13 @@ fn answered_run(reply: &str, own: Vec<PersistedAgentRun>) -> PersistedAgentRun {
         record: Some(AgentRunRecord {
             end: RelayStepEnd::Answered {
                 answer_file: "/data/relay.txt".into(),
+                reused: false,
             },
             duration_ms: 9,
             tokens: None,
             messages,
             summary: None,
+            handed_on: None,
         }),
     }
 }

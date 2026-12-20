@@ -1,11 +1,49 @@
-//! A sub-agent's run as stored: how it went, and its history as messages of its own,
-//! which belong to the tool result of the call that started it and to no branch.
+//! A `relay` call and its sub-agents' runs as stored: how each run went, and its history
+//! as messages of its own, which belong to the call that started it and to no branch.
 
 use chrono::{DateTime, Utc};
 
-use assistd_ipc::{RelayMap, RelayStepEnd, RelayVerdict};
+use assistd_ipc::{RelayCallId, RelayMap, RelayStepEnd, RelayVerdict};
 
-use crate::{BranchSummary, PersistedMessage, ToolTrace};
+use crate::{BranchSummary, PersistedMessage, PersistedToolCall, ToolTrace, TurnId};
+
+/// A `relay` call of a turn's own agent, as written when its plan starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRelayCall {
+    /// The id the model gave the tool call.
+    pub tool_call_id: String,
+    /// The plan the call asks for, as a later call resumes it, in JSON.
+    pub arguments: String,
+}
+
+/// A stored `relay` call as a later call resumes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRelayCall {
+    /// The plan the call asked for, in JSON.
+    pub arguments: String,
+    /// Its runs in number order, each without its history.
+    pub runs: Vec<PersistedAgentRun>,
+}
+
+/// How one run of a stored call ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedAgentRun {
+    /// The run's number in its call, counted from 1.
+    pub step: u32,
+    /// What a check made of the answer it read; `None` for any other run.
+    pub verdict: Option<RelayVerdict>,
+    pub record: AgentRunRecord,
+}
+
+/// A tool call of the newest step on a branch that was left without a result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnansweredCall {
+    /// The turn the step is part of.
+    pub turn: TurnId,
+    pub call: PersistedToolCall,
+    /// The stored `relay` call it started, when it started one.
+    pub relay: Option<RelayCallId>,
+}
 
 /// One sub-agent run a tool call planned: the plan's steps in order, then the parts its
 /// map steps turned into and the checks of its steps' answers, numbered on from the steps.
@@ -19,7 +57,7 @@ pub struct PersistedAgentRun {
     pub agent: String,
     /// The numbers, counted from 1, of the earlier runs whose reports it was handed.
     pub after: Vec<u32>,
-    /// What the run did; `None` when the plan ended before it started.
+    /// What the run did; `None` while it has not ended, and when its plan ended first.
     pub record: Option<AgentRunRecord>,
 }
 
@@ -51,6 +89,9 @@ pub struct AgentRunRecord {
     pub messages: Vec<RunMessage>,
     /// The latest compaction summary of its history; its seqs count `messages` from 0.
     pub summary: Option<BranchSummary>,
+    /// Its report as a call that resumes its plan hands it on, in JSON; `None` for a run
+    /// that gave none.
+    pub handed_on: Option<String>,
 }
 
 /// One message of a sub-agent's history.

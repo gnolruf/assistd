@@ -4,15 +4,19 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use async_trait::async_trait;
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::task::TaskTracker;
 use tracing::warn;
 
-use assistd_ipc::Component;
+use assistd_ipc::{Component, RelayCallId};
 use assistd_llm::CompactionCut;
 use assistd_memory::{
-    BranchId, PersistedMessage, SessionId, ToolTrace, TranscriptStore, TurnStats,
+    BranchId, NewRelayCall, PersistedMessage, SessionId, StoredRelayCall, ToolTrace,
+    TranscriptStore, TurnStats,
 };
+use assistd_tools::RelayLog;
 use assistd_utils::time::saturating_millis;
 
 use self::seq_ledger::SharedLedger;
@@ -20,13 +24,16 @@ use self::writer::{TranscriptWriter, WRITE_QUEUE_CAPACITY, WriteCommand};
 use crate::recovery::spawn_supervised;
 
 pub(crate) mod agent_runs;
+pub(crate) mod cut_off;
 pub(crate) mod messages;
 mod seq_ledger;
 mod session;
 mod writer;
 
+pub(crate) use self::cut_off::answer_cut_off_calls;
+pub use self::cut_off::answer_cut_off_relays;
 pub use self::session::SessionContext;
-pub(crate) use self::writer::PersistTarget;
+pub(crate) use self::writer::{PersistTarget, RunsWrite};
 
 /// The transcript of every turn: queues writes for the single writer task and
 /// tracks the background work that follows a turn.
@@ -106,6 +113,17 @@ impl TranscriptLog {
         target
     }
 
+    /// [`Self::open_task_run_turn`] for a turn that follows the turns already on `branch`.
+    pub(crate) async fn open_later_task_run_turn(
+        &self,
+        branch: BranchId,
+        prompt: PersistedMessage,
+    ) -> PersistTarget {
+        let ledger = SharedLedger::default();
+        self.open_turn(PersistTarget::new(branch, ledger), prompt)
+            .await
+    }
+
     /// The target that adds to the newest turn stored on `branch`, for a stretch of it with
     /// no prompt; `None` when the branch holds no turn. Hold the user-turn lock across
     /// the call, as for [`Self::drain_inflight`].
@@ -138,6 +156,19 @@ impl TranscriptLog {
     ) {
         let command = WriteCommand::Message { target, msg, trace };
         self.queue_write(command).await;
+    }
+
+    /// Queue `write` to the runs of a `relay` call stored while it runs.
+    pub(crate) async fn persist_runs(&self, write: RunsWrite) {
+        self.queue_write(WriteCommand::Runs(write)).await;
+    }
+
+    /// Where the `relay` calls of `target`'s turn are stored while they run.
+    pub(crate) fn relay_log(self: &Arc<Self>, target: &PersistTarget) -> Arc<dyn RelayLog> {
+        Arc::new(TurnRelayLog {
+            transcript: Arc::clone(self),
+            target: target.clone(),
+        })
     }
 
     /// Queue `stats` for `target`'s turn, ordered after its messages.
@@ -224,6 +255,47 @@ impl TranscriptLog {
     }
 }
 
+/// Stores the `relay` calls of one turn through the transcript's writer, so each is
+/// written after the messages its turn queued before it.
+#[derive(Debug)]
+struct TurnRelayLog {
+    transcript: Arc<TranscriptLog>,
+    target: PersistTarget,
+}
+
+#[async_trait]
+impl RelayLog for TurnRelayLog {
+    async fn begin(&self, tool_call_id: &str, arguments: &Value) -> Option<RelayCallId> {
+        let (stored_tx, stored_rx) = oneshot::channel();
+        let command = WriteCommand::BeginRelayCall {
+            target: self.target.clone(),
+            call: NewRelayCall {
+                tool_call_id: tool_call_id.to_owned(),
+                arguments: arguments.to_string(),
+            },
+            stored: stored_tx,
+        };
+        self.transcript.queue_write(command).await;
+        stored_rx.await.ok().flatten()
+    }
+
+    async fn stored(&self, call: RelayCallId) -> Option<StoredRelayCall> {
+        self.transcript.drain_inflight().await;
+        let store = self.transcript.store();
+        match store.relay_call(self.target.branch(), call).await {
+            Ok(stored) => stored,
+            Err(e) => {
+                warn!(
+                    target: "assistd::memory",
+                    error = %e,
+                    "reading a stored relay call failed; it cannot be resumed"
+                );
+                None
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -236,9 +308,10 @@ mod tests {
 
     use assistd_llm::CompactionCut;
     use assistd_memory::{
-        AppendedMessage, BranchHistory, BranchId, BranchInfo, BranchSummary, HistoryScope,
-        MemoryError, MessageId, OpenedTurn, PersistedAgentRun, PersistedMessage, PersistedToolCall,
-        ResumeCandidate, Seq, SessionId, TranscriptStore, TurnId, TurnStats, UndoOutcome,
+        AppendedMessage, BranchHistory, BranchId, BranchInfo, BranchSummary, EndedAgentRun,
+        HistoryScope, MemoryError, MessageId, OpenedTurn, PersistedAgentRun, PersistedMessage,
+        PersistedToolCall, ResumeCandidate, Seq, SessionId, TranscriptStore, TurnId, TurnStats,
+        UnansweredCall, UndoOutcome,
     };
 
     use super::*;
@@ -338,6 +411,44 @@ mod tests {
         ) -> assistd_memory::Result<HashMap<MessageId, Vec<PersistedAgentRun>>> {
             Ok(HashMap::new())
         }
+        async fn begin_relay_call(
+            &self,
+            _b: BranchId,
+            _t: TurnId,
+            _call: NewRelayCall,
+        ) -> assistd_memory::Result<RelayCallId> {
+            Ok(RelayCallId(1))
+        }
+        async fn plan_agent_runs(
+            &self,
+            _call: RelayCallId,
+            _runs: Vec<PersistedAgentRun>,
+        ) -> assistd_memory::Result<()> {
+            Ok(())
+        }
+        async fn end_agent_run(
+            &self,
+            _call: RelayCallId,
+            _ended: EndedAgentRun,
+        ) -> assistd_memory::Result<()> {
+            Ok(())
+        }
+        async fn relay_call(
+            &self,
+            _b: BranchId,
+            _call: RelayCallId,
+        ) -> assistd_memory::Result<Option<StoredRelayCall>> {
+            Ok(None)
+        }
+        async fn unanswered_calls(
+            &self,
+            _b: BranchId,
+        ) -> assistd_memory::Result<Vec<UnansweredCall>> {
+            Ok(Vec::new())
+        }
+        async fn branches_with_cut_off_relays(&self) -> assistd_memory::Result<Vec<BranchId>> {
+            Ok(Vec::new())
+        }
         async fn list_branches(&self) -> assistd_memory::Result<Vec<BranchInfo>> {
             Ok(Vec::new())
         }
@@ -421,7 +532,7 @@ mod tests {
         let call = PersistedToolCall {
             id: "call".into(),
             name: "run".into(),
-            arguments: serde_json::Value::Null,
+            arguments: Value::Null,
         };
         PersistedMessage::assistant_tool_calls(content, vec![call], None)
     }

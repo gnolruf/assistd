@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::warn;
 
@@ -81,7 +82,7 @@ impl SubAgentError {
 }
 
 /// How a sub-agent run that reported ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum RelayStatus {
     /// The run answered with its tools still on offer.
     Done,
@@ -105,7 +106,7 @@ impl RelayStatus {
 }
 
 /// Why a run's report is partial.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Shortfall {
     /// Its tools were withdrawn, and it answered from what it had.
     ToolsWithdrawn,
@@ -138,7 +139,7 @@ impl Shortfall {
 }
 
 /// How the review of a step's answer ended, after `rounds` checks of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Reviewed {
     pub(super) rounds: usize,
     pub(super) end: ReviewEnd,
@@ -186,7 +187,7 @@ impl Reviewed {
         let end = match &self.end {
             ReviewEnd::ChangesAsked { notes, unrevised } => ReviewEnd::ChangesAsked {
                 notes: Box::new(notes.relocated_by(seen_at)),
-                unrevised: *unrevised,
+                unrevised: unrevised.clone(),
             },
             end @ (ReviewEnd::Accepted | ReviewEnd::NoVerdict(_)) => end.clone(),
         };
@@ -198,7 +199,7 @@ impl Reviewed {
 }
 
 /// How the last round of a review ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum ReviewEnd {
     /// Its check accepted the answer.
     Accepted,
@@ -207,16 +208,16 @@ pub(super) enum ReviewEnd {
     /// gives.
     ChangesAsked {
         notes: Box<RelayReport>,
-        unrevised: Option<&'static str>,
+        unrevised: Option<Cow<'static, str>>,
     },
     /// Its check gave no verdict, for this reason.
-    NoVerdict(&'static str),
+    NoVerdict(Cow<'static, str>),
 }
 
 /// A sub-agent's last message, how its run and its review ended, the file the whole
 /// message was saved to, what was kept of its `out` directory, and the name its sub-agent
 /// can be continued under. The files are named as whoever is shown the report sees them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct RelayReport {
     status: RelayStatus,
     compactions: u32,

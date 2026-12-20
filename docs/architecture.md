@@ -586,17 +586,39 @@ so a tree of agents shows as one: among a running sub-agent's latest turns,
 and at every level once the block is expanded.
 The report's text is never drawn. The backend is dropped when the run ends,
 so none of it reaches the main history. Each run
-is stored with the relay's tool result: a row in `agent_runs`, which keeps its
+is stored as a row in `agent_runs`, which keeps its
 `after`, and its history as messages of its own, drafted from its events by
-the code that drafts a turn's and written in the tool result's transaction.
+the code that drafts a turn's. The runs hang off their call's row in
+`relay_calls`. A plan of the main agent or of a task run is stored as it runs:
+the orchestrator has the call's row written before it announces the plan, through
+the `RelayLog` its `TurnContext` carries, which queues the write behind the
+turn's messages, and `RelayPlanned` carries the row's id. The turn driver then
+queues the plan's rows when it is announced, a map step's parts and a step's
+checks as they are, and each run's outcome, answer file and history at its
+`RelayStepEnded`, which also carries what the run handed on. The tool result
+is linked to the call when it comes, and a run still going then is stored as
+stopped. Every other call is written whole in its tool result's transaction.
 A map step's row holds its list and its join and has no history; its parts
 are rows after the plan's steps, each naming the map step it is a run of.
 A check is such a row too, naming the step it checked and holding its
 verdict, and a reviewed step's history holds every turn it took, the
 revisions after the first answer.
 They sit on no branch and are never embedded. The runs a sub-agent's own relay
-started are stored the same way with that relay's tool result, which is a
-message of the sub-agent's run, so the rows form the tree that ran. Branch
+started are stored with that relay's tool result, which is a
+message of the sub-agent's run, so the rows form the tree that ran.
+
+A call cut off, or one some of whose steps gave no report, says in its result
+what it is stored as, and `relay {"resume": N}` runs that plan again from its
+stored arguments as a new call. A step is not started when its stored run
+reported and every step it waited on is taken the same way: its stored handoff
+is handed on as it was, and the turn is told only its end. A map step that had
+not reported is expanded again, and when its parts have the tasks they had, in
+the same order, each item and join that reported is taken likewise; a list
+that changed runs whole. A report taken from the earlier call names no
+sub-agent to `continue`, since none is kept across calls. Only the main agent
+and a task run resume; `resume` names a call of the same session. At start the
+daemon answers every tool call that a stored call's turn left without a
+result, as cut off, the `relay` among them naming its number. Branch
 replay sends them after
 the relay's `HistoryEntry` as the relay's own events again, the plan with each
 step's `after` as it was streamed, each map step's parts and each step's checks in the order
@@ -1117,8 +1139,9 @@ emitted them. This keeps the history deterministic and the
 A saved task runs through the same loop with no user present.
 `TaskRequest::Run` records a queued run and appends it to the `TaskQueue`,
 returning at once. The queue is FIFO, its order kept in `task_runs.queue_pos`;
-at startup runs still queued are reloaded in that order, while any left
-running are recorded as failed, since their side effects may have happened.
+at startup runs still queued are reloaded in that order. A run left running,
+which a restart cut off, is queued again once, ahead of the others, and
+recorded as failed when a restart cuts it off a second time.
 It is the queue every use of the model waits in, and
 [who runs when](#the-queue) says how it grants lanes: with one server slot a
 run shares the main lane with the user's turns, and with more it takes a lane
@@ -1200,7 +1223,12 @@ saved as a transcript session of its own, linked from its `task_runs` row; its
 turn's events are sent to no client. The main backend,
 its branch and the active session are never touched. `TaskRequest::Cancel`
 cancels a run the way `InterruptTurn` cancels a turn. A run still going at
-shutdown is recorded as failed. At startup and after each run ends, every task's
+shutdown is left as running, for the next start to queue again. Queued again,
+it goes on in the session it had: the tool calls left without a result are
+answered as cut off, its backend's history is replaced with the session's
+branch, and a new turn opens on a message that tells the agent of the restart,
+without the task's handoff. Its cut-off `relay` calls name their numbers, so
+the agent resumes those plans instead of running them again. At startup and after each run ends, every task's
 finished runs beyond its `kept_runs` (else `tasks.kept_runs`) are deleted with
 their sessions and saved relay answers, sparing the session the user is in.
 
@@ -1303,7 +1331,7 @@ does `Tool::reads_host`. A turn that starts planning is handed none,
 and the runs wait for the next turn. The same tool lists the session's
 runs, reads a result again and cancels a run. Pruning counts the one-off
 tasks' finished runs together against `tasks.kept_runs` and never deletes a
-run whose result its session is still owed; a run interrupted by a restart
+run whose result its session is still owed; a run a restart cut off twice
 is handed over as failed.
 
 ### Questions for the user (`raise`)

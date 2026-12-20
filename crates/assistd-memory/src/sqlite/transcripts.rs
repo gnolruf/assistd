@@ -10,13 +10,14 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction};
 use tracing::warn;
 
-use assistd_ipc::{Access, TaskId, TaskName, TaskRunId, TaskRunSummary};
+use assistd_ipc::{Access, RelayCallId, TaskId, TaskName, TaskRunId, TaskRunSummary};
 
 use crate::{
-    AppendedMessage, BranchHistory, BranchId, BranchInfo, BranchSummary, HistoryRow, HistoryScope,
-    MemoryError, MessageId, MessageKind, OpenedTurn, PersistedAgentRun, PersistedMessage,
-    PersistedRole, PersistedToolCall, Reasoning, Result, ResumeCandidate, Seq, SessionId,
-    ToolOutcome, ToolTrace, TranscriptStore, TurnId, TurnStats, UndoOutcome,
+    AppendedMessage, BranchHistory, BranchId, BranchInfo, BranchSummary, EndedAgentRun, HistoryRow,
+    HistoryScope, MemoryError, MessageId, MessageKind, NewRelayCall, OpenedTurn, PersistedAgentRun,
+    PersistedMessage, PersistedRole, PersistedToolCall, Reasoning, Result, ResumeCandidate, Seq,
+    SessionId, StoredRelayCall, ToolOutcome, ToolTrace, TranscriptStore, TurnId, TurnStats,
+    UnansweredCall, UndoOutcome,
 };
 
 use super::connection::{Erasing, SqliteHandle};
@@ -28,7 +29,10 @@ mod agent_runs;
 
 pub(super) use agent_runs::session_answer_files;
 use agent_runs::{
-    RunOwner, all_answer_files, branch_agent_runs, insert_agent_runs, unreferenced_answer_files,
+    ResultOwner, all_answer_files, begin_relay_call, branch_agent_runs,
+    branches_with_cut_off_relays, delete_unreferenced_calls, end_agent_run, insert_result_runs,
+    link_relay_call, plan_agent_runs, stored_relay_call, unanswered_calls, unnamed_answer_files,
+    unreferenced_answer_files,
 };
 
 /// The columns [`stored_message`] reads of a `messages` row `m`.
@@ -219,12 +223,15 @@ impl TranscriptStore for SqliteTranscriptStore {
                 let slot = claim_next_seq(tx, branch)?;
                 let appended = store_message(tx, branch, slot, turn, &row)?;
                 insert_accesses(tx, appended.id, &trace.accesses)?;
-                let owner = RunOwner {
+                if let Some(call) = trace.relay_call {
+                    link_relay_call(tx, call, appended.id)?;
+                }
+                let owner = ResultOwner {
                     message: appended.id,
                     session_rowid: slot.session_rowid,
                     turn,
                 };
-                insert_agent_runs(tx, owner, trace.agent_runs)?;
+                insert_result_runs(tx, owner, trace.agent_runs)?;
                 Ok(appended)
             })
             .await
@@ -244,6 +251,55 @@ impl TranscriptStore for SqliteTranscriptStore {
     ) -> Result<HashMap<MessageId, Vec<PersistedAgentRun>>> {
         self.handle
             .read_snapshot("load_agent_runs", move |tx| branch_agent_runs(tx, branch))
+            .await
+    }
+
+    async fn begin_relay_call(
+        &self,
+        branch: BranchId,
+        turn: TurnId,
+        call: NewRelayCall,
+    ) -> Result<RelayCallId> {
+        self.handle
+            .try_write(move |tx| begin_relay_call(tx, branch, turn, &call))
+            .await
+            .map_err(MemoryError::sqlite_or_missing(
+                "begin_relay_call",
+                MemoryError::BranchNotFound(branch),
+            ))
+    }
+
+    async fn plan_agent_runs(&self, call: RelayCallId, runs: Vec<PersistedAgentRun>) -> Result<()> {
+        self.handle
+            .write("plan_agent_runs", move |tx| plan_agent_runs(tx, call, runs))
+            .await
+    }
+
+    async fn end_agent_run(&self, call: RelayCallId, ended: EndedAgentRun) -> Result<()> {
+        self.handle
+            .write("end_agent_run", move |tx| end_agent_run(tx, call, ended))
+            .await
+    }
+
+    async fn relay_call(
+        &self,
+        branch: BranchId,
+        call: RelayCallId,
+    ) -> Result<Option<StoredRelayCall>> {
+        self.handle
+            .read_snapshot("relay_call", move |tx| stored_relay_call(tx, branch, call))
+            .await
+    }
+
+    async fn unanswered_calls(&self, branch: BranchId) -> Result<Vec<UnansweredCall>> {
+        self.handle
+            .read_snapshot("unanswered_calls", move |tx| unanswered_calls(tx, branch))
+            .await
+    }
+
+    async fn branches_with_cut_off_relays(&self) -> Result<Vec<BranchId>> {
+        self.handle
+            .read("branches_with_cut_off_relays", branches_with_cut_off_relays)
             .await
     }
 
@@ -453,8 +509,9 @@ impl TranscriptStore for SqliteTranscriptStore {
                        AND message_id IN (SELECT id FROM messages WHERE turn_id = ?2)",
                     rusqlite::params![branch, turn],
                 )?;
-                let released_answer_files = unreferenced_answer_files(tx, turn)?;
+                let unreferenced = unreferenced_answer_files(tx, turn)?;
                 let deleted_messages = delete_unreferenced_turn(tx, turn)?;
+                let released_answer_files = unnamed_answer_files(tx, unreferenced)?;
                 Ok(Erasing {
                     value: UndoOutcome {
                         removed_messages: removed as u64,
@@ -818,9 +875,10 @@ fn drop_summary_covering_turn(
 }
 
 /// Delete the turn's messages that no branch references any more, each with the
-/// sub-agent runs stored with it, then the turn itself once no message points at it;
-/// returns how many of the turn's own messages were deleted.
+/// sub-agent runs of the call it answers, then the turn itself once no message points at
+/// it; returns how many of the turn's own messages were deleted.
 fn delete_unreferenced_turn(tx: &Transaction<'_>, turn: TurnId) -> rusqlite::Result<usize> {
+    delete_unreferenced_calls(tx, turn)?;
     let deleted = tx.execute(
         "DELETE FROM messages
          WHERE turn_id = ?1 AND run_id IS NULL

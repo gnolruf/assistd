@@ -591,6 +591,7 @@ fn answered(step: u32, answer_file: &str, duration_ms: u64) -> EventBody {
         step,
         end: RelayStepEnd::Answered {
             answer_file: answer_file.into(),
+            reused: false,
         },
         duration_ms,
     }
@@ -1037,6 +1038,7 @@ fn a_finished_sub_agent_shows_how_it_ended_and_its_turns_only_when_expanded() {
         step: 1,
         end: RelayStepEnd::Answered {
             answer_file: "/data/relay-1.txt".into(),
+            reused: false,
         },
         duration_ms: 41_000,
     });

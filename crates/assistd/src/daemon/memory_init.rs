@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use assistd_core::branch_replay;
+use assistd_core::{answer_cut_off_relays, branch_replay};
 use assistd_llm::HistoryReplay;
 use assistd_memory::{
     BranchHistory, BranchId, HistoryScope, MemoryStore, MessageChunker, SessionId, SqliteHandle,
@@ -81,6 +81,7 @@ pub(super) async fn init(embedding_enabled: bool) -> Result<MemorySubsystem> {
 
     let transcripts = Arc::new(SqliteTranscriptStore::new(handle.clone()));
     let mem_store = Arc::new(MemoryStore::new(handle.clone()));
+    answer_cut_off_relays(transcripts.as_ref()).await;
     let (session_id, branch_id, resumed_history) =
         resume_or_start_unsaved_session(transcripts.as_ref(), &db_path).await;
     let relay_answer_files = transcripts

@@ -78,6 +78,7 @@ impl Agent {
             () = turn.cancel.cancelled() => None,
             r = self.as_caller(dispatch_tool_call(turn, call, self.host.tool_deadline)) => Some(r),
         };
+        let left_to_resume = turn.context.take_cut_off_note();
         let (result, read_host) = dispatched.unwrap_or_else(|| {
             warn!(
                 target: "assistd::agent",
@@ -85,10 +86,7 @@ impl Agent {
                 tool = %call.name,
                 "cancellation fired during tool dispatch; abandoning tool"
             );
-            (
-                cancelled_tool_result(call, "cancelled during dispatch"),
-                false,
-            )
+            (cut_off_tool_result(call, left_to_resume.as_deref()), false)
         });
         let result = quoting_decline_messages(result, turn.context.take_decline_messages());
         let cancelled_mid_dispatch = turn.cancel.is_cancelled();
@@ -177,6 +175,19 @@ fn cancelled_tool_result(call: &ToolCall, reason: &str) -> ToolOutput {
         &format!("[error] {}: agent turn {reason}.", call.name),
         Duration::ZERO,
     )
+}
+
+/// The result of `call` that the turn's cancellation cut off, with what the call said of
+/// picking up the work it left.
+fn cut_off_tool_result(call: &ToolCall, left_to_resume: Option<&str>) -> ToolOutput {
+    let cancelled = format!(
+        "[error] {}: agent turn cancelled during dispatch.",
+        call.name
+    );
+    match left_to_resume {
+        Some(note) => error_tool_result(&format!("{cancelled}\n{note}"), Duration::ZERO),
+        None => error_tool_result(&cancelled, Duration::ZERO),
+    }
 }
 
 fn error_tool_result(message: &str, duration: Duration) -> ToolOutput {

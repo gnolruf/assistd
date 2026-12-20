@@ -12,6 +12,9 @@ use crate::{
     SqliteSemanticStore,
 };
 
+/// Where the relay answer of [`call_cut_off`] is saved.
+const RELAY_ANSWER: &str = "/data/relays/s/relay-1.txt";
+
 /// The returned temp dir must outlive the store.
 async fn fresh_store() -> (SqliteTranscriptStore, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
@@ -501,11 +504,13 @@ fn nested_agent_runs() -> Vec<PersistedAgentRun> {
         record: Some(AgentRunRecord {
             end: RelayStepEnd::Answered {
                 answer_file: PathBuf::from("/data/relays/s/relay-2.txt"),
+                reused: false,
             },
             duration_ms: 7000,
             tokens: Some(1200),
             messages,
             summary: None,
+            handed_on: None,
         }),
     }]
 }
@@ -541,7 +546,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
                     Access::Read("/q/input/notes.md".into()),
                     Access::fetched("https://example.com/keys", Some("Keys")),
                 ],
-                agent_runs: Vec::new(),
+                ..ToolTrace::default()
             },
         },
         RunMessage {
@@ -571,11 +576,13 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             record: Some(AgentRunRecord {
                 end: RelayStepEnd::Answered {
                     answer_file: PathBuf::from("/data/relays/s/relay-1.txt"),
+                    reused: false,
                 },
                 duration_ms: 41_000,
                 tokens: Some(9000),
                 messages,
                 summary: Some(summary),
+                handed_on: None,
             }),
         },
         PersistedAgentRun {
@@ -592,6 +599,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
                 tokens: None,
                 messages: Vec::new(),
                 summary: None,
+                handed_on: None,
             }),
         },
         PersistedAgentRun {
@@ -714,6 +722,7 @@ async fn agent_runs_round_trip_off_the_branch_unchunked_follow_forks_and_go_with
     undone.released_answer_files.sort();
     assert_eq!(undone.released_answer_files, answer_files);
     for table in [
+        "relay_calls",
         "agent_runs",
         "agent_run_summaries",
         "messages",
@@ -722,6 +731,174 @@ async fn agent_runs_round_trip_off_the_branch_unchunked_follow_forks_and_go_with
     ] {
         assert_eq!(count_rows(&store, table).await, 0, "{table}");
     }
+}
+
+fn planned_run(task: &str) -> PersistedAgentRun {
+    PersistedAgentRun {
+        kind: RunKind::Step,
+        description: task.into(),
+        task: task.into(),
+        agent: "file_review".into(),
+        after: Vec::new(),
+        record: None,
+    }
+}
+
+fn ended_run(step: u32, end: RelayStepEnd, said: &str) -> EndedAgentRun {
+    let handed_on = matches!(end, RelayStepEnd::Answered { .. }).then(|| r#"{"answer":1}"#.into());
+    EndedAgentRun {
+        step,
+        verdict: None,
+        record: AgentRunRecord {
+            end,
+            duration_ms: 900,
+            tokens: None,
+            messages: vec![run_message(PersistedMessage::assistant_text(said, None))],
+            summary: None,
+            handed_on,
+        },
+    }
+}
+
+fn relay_result(call_id: &str) -> PersistedMessage {
+    let outcome = ToolOutcome {
+        exit_code: -1,
+        duration_ms: 0,
+    };
+    PersistedMessage::tool_result("[error] relay: cut off", call_id, "relay", outcome, false)
+}
+
+/// A stored `relay` call of two steps in a new turn on a new branch, asked for as tool
+/// call `c-1` beside a `run` call `c-2`: its first step failed, was started once more and
+/// answered into [`RELAY_ANSWER`], and neither call has a result.
+async fn call_cut_off(store: &SqliteTranscriptStore) -> (BranchId, TurnId, RelayCallId) {
+    let branch = store
+        .begin_session_with_main_branch(SessionId::new())
+        .await
+        .unwrap();
+    let opened = store.begin_turn(branch, PersistedMessage::user("research it"));
+    let turn = opened.await.unwrap().turn;
+    let requested = |id: &str, name: &str| PersistedToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments: serde_json::Value::Null,
+    };
+    let step = PersistedMessage::assistant_tool_calls(
+        "",
+        vec![requested("c-1", "relay"), requested("c-2", "run")],
+        None,
+    );
+    store
+        .append_message_to_branch(branch, turn, step)
+        .await
+        .unwrap();
+    let call = store
+        .begin_relay_call(branch, turn, new_relay_call("c-1"))
+        .await
+        .unwrap();
+    let plan = vec![planned_run("first"), planned_run("second")];
+    store.plan_agent_runs(call, plan).await.unwrap();
+    let failed = RelayStepEnd::Failed {
+        message: "server crashed".into(),
+    };
+    let answered = RelayStepEnd::Answered {
+        answer_file: RELAY_ANSWER.into(),
+        reused: false,
+    };
+    for ended in [
+        ended_run(1, failed, "first try"),
+        ended_run(1, answered, "second try"),
+    ] {
+        store.end_agent_run(call, ended).await.unwrap();
+    }
+    (branch, turn, call)
+}
+
+fn new_relay_call(tool_call_id: &str) -> NewRelayCall {
+    NewRelayCall {
+        tool_call_id: tool_call_id.into(),
+        arguments: r#"{"steps":[{},{}]}"#.into(),
+    }
+}
+
+#[tokio::test]
+async fn a_call_stored_as_it_runs_is_found_cut_off_and_read_to_resume_until_it_has_a_result() {
+    let (store, _temp) = fresh_store().await;
+    let (branch, turn, call) = call_cut_off(&store).await;
+
+    let unanswered = store.unanswered_calls(branch).await.unwrap();
+    let cut_off: Vec<_> = unanswered
+        .iter()
+        .map(|call| (call.call.id.as_str(), call.relay, call.turn))
+        .collect();
+    assert_eq!(cut_off, [("c-1", Some(call), turn), ("c-2", None, turn)]);
+    let cut_off_on = store.branches_with_cut_off_relays().await.unwrap();
+    assert_eq!(cut_off_on, [branch]);
+    let stored = store.relay_call(branch, call).await.unwrap().unwrap();
+    assert_eq!(stored.arguments, r#"{"steps":[{},{}]}"#);
+    let reports: Vec<_> = stored
+        .runs
+        .iter()
+        .map(|run| run.record.as_ref().and_then(|r| r.handed_on.as_deref()))
+        .collect();
+    assert_eq!(reports, [Some(r#"{"answer":1}"#), None]);
+    let other = store
+        .begin_session_with_main_branch(SessionId::new())
+        .await
+        .unwrap();
+    assert_eq!(store.relay_call(other, call).await.unwrap(), None);
+
+    let linked = ToolTrace {
+        relay_call: Some(call),
+        ..ToolTrace::default()
+    };
+    let result = store
+        .append_tool_result(branch, turn, relay_result("c-1"), linked)
+        .await
+        .unwrap();
+    let runs = store.load_agent_runs(branch).await.unwrap();
+    let said: Vec<Vec<&str>> = runs[&result.id]
+        .iter()
+        .map(|run| {
+            let messages = run.record.iter().flat_map(|record| &record.messages);
+            messages.map(|m| m.message.content.as_str()).collect()
+        })
+        .collect();
+    assert_eq!(said, [vec!["second try"], vec![]]);
+    let unanswered = store.unanswered_calls(branch).await.unwrap();
+    assert_eq!(unanswered.len(), 1, "{unanswered:?}");
+    let cut_off_on = store.branches_with_cut_off_relays().await.unwrap();
+    assert!(cut_off_on.is_empty(), "{cut_off_on:?}");
+}
+
+#[tokio::test]
+async fn an_answer_file_a_resumed_call_took_over_is_released_with_the_last_call_that_names_it() {
+    let (store, _temp) = fresh_store().await;
+    let (branch, _turn, _call) = call_cut_off(&store).await;
+    let later = store.begin_turn(branch, PersistedMessage::user("go on"));
+    let later = later.await.unwrap().turn;
+    assert!(store.unanswered_calls(branch).await.unwrap().is_empty());
+    let resumed = store
+        .begin_relay_call(branch, later, new_relay_call("c-3"))
+        .await
+        .unwrap();
+    let plan = vec![planned_run("first")];
+    store.plan_agent_runs(resumed, plan).await.unwrap();
+    let answered = RelayStepEnd::Answered {
+        answer_file: RELAY_ANSWER.into(),
+        reused: false,
+    };
+    let taken_over = ended_run(1, answered, "");
+    store.end_agent_run(resumed, taken_over).await.unwrap();
+
+    let undone = store.undo_last_turn(branch).await.unwrap();
+    assert!(
+        undone.released_answer_files.is_empty(),
+        "the call it resumed still names the file"
+    );
+    let undone = store.undo_last_turn(branch).await.unwrap();
+    assert_eq!(undone.released_answer_files, [PathBuf::from(RELAY_ANSWER)]);
+    assert_eq!(count_rows(&store, "relay_calls").await, 0);
 }
 
 #[tokio::test]
@@ -851,7 +1028,7 @@ async fn what_a_tool_call_touched_is_stored_with_its_result_until_no_branch_hold
                 title: Some("Tenancy law".into()),
             },
         ],
-        agent_runs: Vec::new(),
+        ..ToolTrace::default()
     };
     let result = PersistedMessage::tool_result("both read", "c-1", "run", outcome, true);
     let appended = store

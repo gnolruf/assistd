@@ -39,6 +39,7 @@ mod map;
 mod plan;
 mod quarantined;
 mod report;
+mod resume;
 mod sizing;
 #[cfg(test)]
 pub(crate) mod test_lane;
@@ -46,8 +47,9 @@ pub(crate) mod test_lane;
 pub use answers::AnswerDirs;
 pub(crate) use answers::delete_answer_files;
 pub(crate) use brief::USER_IMAGE_PREFIX;
-pub(crate) use call::MAX_RELAY_DEPTH;
+pub(crate) use call::{MAX_RELAY_DEPTH, Request};
 pub(crate) use report::{bytes_of, head_within, quoted_between, sanitised};
+pub(crate) use resume::{RESUME, resume_hint};
 pub(crate) use sizing::text_tokens;
 
 /// The result of a call whose web steps the user declined.
@@ -289,17 +291,22 @@ impl Orchestrator {
         u64::from(self.deps.subagent_context_tokens)
     }
 
-    /// The call `args` asks for, its paths resolved in `scope`, the calling agent's. Errors
+    /// What `args` asks for, its paths resolved in `scope`, the calling agent's. Errors
     /// name the argument that is missing, malformed or not allowed with the others, and
-    /// refuse a sub-agent a fork.
-    pub(crate) fn parse(&self, args: &Value, scope: &FileScope) -> Result<Call, ToolError> {
-        match Call::parse(args, &self.agents, scope, self.limits())? {
-            Call::Fork(_) if !self.serves_main_agent() => Err(ToolError::InvalidArgs(
+    /// refuse a sub-agent a fork or a stored call to resume.
+    pub(crate) fn parse(&self, args: &Value, scope: &FileScope) -> Result<Request, ToolError> {
+        let request = Request::parse(args, &self.agents, scope, self.limits())?;
+        let refused = match &request {
+            _ if self.serves_main_agent() => return Ok(request),
+            Request::Start(Call::Fork(_)) => {
                 "a sub-agent cannot fork: `agent` must name one of the kinds this tool lists"
-                    .into(),
-            )),
-            call => Ok(call),
-        }
+            }
+            Request::Resume(_) => {
+                "a sub-agent cannot resume a call: pass the steps to run in a new call"
+            }
+            Request::Start(Call::Plan(_) | Call::Continue(_)) => return Ok(request),
+        };
+        Err(ToolError::InvalidArgs(refused.into()))
     }
 
     /// Whether `call`'s result can carry this machine's data: a step is handed files or

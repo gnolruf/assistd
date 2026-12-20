@@ -46,6 +46,7 @@ impl Orchestrator {
         info!(target: "assistd::relay", sub_agent = %name, "relay continued");
         let spec = Arc::clone(&sub_agent.spec);
         turn.emit(LlmEvent::RelayPlanned {
+            call: None,
             steps: vec![brief.planned(spec.name.as_str(), Vec::new())],
         })
         .await;
