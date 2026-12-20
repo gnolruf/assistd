@@ -180,6 +180,7 @@ erDiagram
         text failure
         blob answer_file "the saved answer, set when answered"
         text report "JSON, what an answered run handed on, for a call that resumes its plan"
+        int reused "1 when the run was not run: its report is the resumed call's"
         int duration_ms
         int tokens
     }
@@ -318,10 +319,9 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   also keeps, in `report`, what it handed on: its report as later steps
   were shown it, whether it had read this machine and what its
   sub-agent was shown. A call that resumes the plan copies those rows
-  to its own in place of running them, so one answer file may be named
-  by runs of several calls, and is deleted with the last. Each planned
-  run gets a row, one that
-  never started with a NULL `outcome`, and each holds the few words the
+  to its own in place of running them, each marked `reused`, so one
+  answer file may be named by runs of several calls, and is deleted
+  with the last. Each planned run gets a row, one that never started with a NULL `outcome`, and each holds the few words the
   call named the work with and, in `after`, the `step` numbers of the
   runs whose reports it was handed: none for a fork, a follow-up and a
   step that starts from its task alone, so a plan is stored as the

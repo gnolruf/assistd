@@ -394,7 +394,8 @@ to run the same plan again without them. Their saved reports are handed to
 the later steps as they were, a map step runs only the items and joins that
 gave no report (when its list has changed, it runs whole), and the result is
 the plan's as if it had run through. A step is run again when a step it
-waited on is.
+waited on is. In the chat window a step that was not run again reads
+`Done (from an earlier call)`.
 
 A resumed plan runs as it was written. A step that failed over its own task
 will fail the same way, and the model is told to relay that work anew

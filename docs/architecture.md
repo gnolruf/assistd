@@ -595,7 +595,9 @@ the `RelayLog` its `TurnContext` carries, which queues the write behind the
 turn's messages, and `RelayPlanned` carries the row's id. The turn driver then
 queues the plan's rows when it is announced, a map step's parts and a step's
 checks as they are, and each run's outcome, answer file and history at its
-`RelayStepEnded`, which also carries what the run handed on. The tool result
+`RelayStepEnded`, which also carries what the run handed on. A step whose
+report a resuming call takes from the call it resumes ends without starting,
+as answered and `reused`, which is stored and replayed with it. The tool result
 is linked to the call when it comes, and a run still going then is stored as
 stopped. Every other call is written whole in its tool result's transaction.
 A map step's row holds its list and its join and has no history; its parts
