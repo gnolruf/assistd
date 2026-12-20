@@ -15,7 +15,10 @@ mod tasks;
 mod transcripts;
 mod vectors_schema;
 
-pub use agent_runs::{AgentRunRecord, PersistedAgentRun, RunKind, RunMessage};
+pub use agent_runs::{
+    AgentRunRecord, EndedAgentRun, NewRelayCall, PersistedAgentRun, RunKind, RunMessage,
+    StoredRelayCall, UnansweredCall,
+};
 pub use error::{BackendError, MemoryError, Result};
 pub use ids::{
     AccessId, BranchId, ChunkId, DocumentId, MemoryId, MessageId, SHORT_SESSION_ID_CHARS, Seq,

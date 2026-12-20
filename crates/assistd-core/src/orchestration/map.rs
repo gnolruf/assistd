@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use assistd_ipc::{RelayMap, RelayStepPlan};
@@ -337,7 +338,7 @@ impl ListFile {
 
 /// What a step's sub-agent was shown in its quarantine, by which a path it wrote is led
 /// back to the file it names.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct SeenFiles {
     input_dir: PathBuf,
     inputs: Vec<MountedInput>,
@@ -444,6 +445,14 @@ pub(super) struct Part {
 }
 
 impl Part {
+    /// The task the part is announced with: its item, or how it joins reports.
+    pub(super) fn task(&self) -> &str {
+        match &self.work.item {
+            Some(item) => &item.text,
+            None => &self.work.brief.task,
+        }
+    }
+
     /// The part as announced, with the map's first part numbered `first`.
     pub(super) fn plan(&self, first: usize) -> RelayStepPlan {
         let after = self
@@ -452,13 +461,9 @@ impl Part {
             .map(|joined| u32::try_from(first + joined).unwrap_or(u32::MAX))
             .collect();
         let brief = &self.work.brief;
-        let planned = brief.planned(self.work.spec.name.as_str(), after);
-        match &self.work.item {
-            Some(item) => RelayStepPlan {
-                task: item.text.clone(),
-                ..planned
-            },
-            None => planned,
+        RelayStepPlan {
+            task: self.task().to_owned(),
+            ..brief.planned(self.work.spec.name.as_str(), after)
         }
     }
 }

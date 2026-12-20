@@ -58,6 +58,6 @@ pub use state::{
     Subsystems, TurnOrigin, TurnService, VoiceService, branch_replay,
 };
 pub use tasks::{TaskError, TaskRunner, TaskService};
-pub use transcript::SessionContext;
+pub use transcript::{SessionContext, answer_cut_off_relays};
 pub use vision::VisionRevalidator;
 pub use vram::VramLedger;

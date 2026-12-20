@@ -5,10 +5,11 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, warn};
 
+use assistd_ipc::RelayCallId;
 use assistd_llm::CompactionCut;
 use assistd_memory::{
-    BranchId, HistoryScope, MemoryError, PersistedMessage, ToolTrace, TranscriptStore, TurnId,
-    TurnStats,
+    BranchId, EndedAgentRun, HistoryScope, MemoryError, NewRelayCall, PersistedAgentRun,
+    PersistedMessage, ToolTrace, TranscriptStore, TurnId, TurnStats,
 };
 
 use super::seq_ledger::{RowRole, SeqLedger, SharedLedger};
@@ -43,6 +44,24 @@ impl PersistTarget {
             ledger,
         }
     }
+
+    pub(super) fn branch(&self) -> BranchId {
+        self.branch
+    }
+}
+
+/// One change to the runs of a `relay` call that is stored while it runs.
+#[derive(Debug)]
+pub(crate) enum RunsWrite {
+    /// The call planned `runs`, numbered on from those it holds.
+    Planned {
+        call: RelayCallId,
+        runs: Vec<PersistedAgentRun>,
+    },
+    Ended {
+        call: RelayCallId,
+        ended: Box<EndedAgentRun>,
+    },
 }
 
 /// One step for the transcript writer.
@@ -72,6 +91,14 @@ pub(super) enum WriteCommand {
         cut: CompactionCut,
         duration_ms: u64,
     },
+    /// Store that `call` of the target's turn started, answering with what it is stored
+    /// as, `None` when it is not stored.
+    BeginRelayCall {
+        target: PersistTarget,
+        call: NewRelayCall,
+        stored: oneshot::Sender<Option<RelayCallId>>,
+    },
+    Runs(RunsWrite),
     /// Signal once every command queued before this one has been carried out.
     Barrier(oneshot::Sender<()>),
 }
@@ -113,10 +140,57 @@ impl TranscriptWriter {
                     self.record_summary(&target, summary, cut, duration_ms)
                         .await;
                 }
+                WriteCommand::BeginRelayCall {
+                    target,
+                    call,
+                    stored,
+                } => {
+                    let _ = stored.send(self.begin_relay_call(&target, call).await);
+                }
+                WriteCommand::Runs(write) => self.write_runs(write).await,
                 WriteCommand::Barrier(landed) => {
                     let _ = landed.send(());
                 }
             }
+        }
+    }
+
+    /// Store `call` as one of the target's turn; `None` when the turn was never opened or
+    /// the write failed, so the call's runs are stored with its result.
+    async fn begin_relay_call(
+        &mut self,
+        target: &PersistTarget,
+        call: NewRelayCall,
+    ) -> Option<RelayCallId> {
+        let turn = *target.turn.get()?;
+        self.transcripts
+            .begin_relay_call(target.branch, turn, call)
+            .await
+            .inspect_err(|e| {
+                self.failed_writes += 1;
+                warn!(
+                    target: "assistd::memory",
+                    error = %e,
+                    failed_writes = self.failed_writes,
+                    "failed to store a relay call as it starts; its plan cannot be resumed"
+                );
+            })
+            .ok()
+    }
+
+    async fn write_runs(&mut self, write: RunsWrite) {
+        let written = match write {
+            RunsWrite::Planned { call, runs } => self.transcripts.plan_agent_runs(call, runs).await,
+            RunsWrite::Ended { call, ended } => self.transcripts.end_agent_run(call, *ended).await,
+        };
+        if let Err(e) = written {
+            self.failed_writes += 1;
+            warn!(
+                target: "assistd::memory",
+                error = %e,
+                failed_writes = self.failed_writes,
+                "failed to store a relay call's runs as it ran (continuing)"
+            );
         }
     }
 

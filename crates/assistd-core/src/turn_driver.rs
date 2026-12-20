@@ -19,9 +19,9 @@ use assistd_voice::{
 };
 
 use crate::bus::EventSink;
-use crate::transcript::agent_runs::AgentRunsRecorder;
+use crate::transcript::agent_runs::CallRecorder;
 use crate::transcript::messages::{StepDraft, tool_result_message};
-use crate::transcript::{PersistTarget, TranscriptLog};
+use crate::transcript::{PersistTarget, RunsWrite, TranscriptLog};
 
 const LAST_DELTA_DEBOUNCE: Duration = Duration::from_millis(100);
 
@@ -109,7 +109,7 @@ struct TurnTranslator {
     step: StepDraft,
     awaiting_tool_result: bool,
     /// What the sub-agents of the running tool call have done.
-    agent_runs: AgentRunsRecorder,
+    agent_runs: CallRecorder,
     /// Backdated at start so the first `Delta` publishes `LastDelta` at once.
     last_emit_at: Instant,
     /// The text of the step that ended the turn, once it has.
@@ -158,7 +158,11 @@ impl TurnTranslator {
             | LlmEvent::RelayCheckVerdict { .. }
             | LlmEvent::RelayStepStarted { .. }
             | LlmEvent::RelayStepEnded { .. }
-            | LlmEvent::FromAgent { .. } => self.agent_runs.record(event),
+            | LlmEvent::FromAgent { .. } => {
+                if let Some(write) = self.agent_runs.record(event) {
+                    self.persist_runs(write).await;
+                }
+            }
             LlmEvent::ContextSize { tokens, total } => {
                 self.tokens.on_context_size(*tokens, *total);
             }
@@ -212,11 +216,22 @@ impl TurnTranslator {
     ) {
         self.awaiting_tool_result = false;
         let msg = tool_result_message(call_id, name, result, read_host);
+        let ended = self.agent_runs.finish();
+        for write in ended.stopped {
+            self.persist_runs(write).await;
+        }
         let trace = ToolTrace {
             accesses: accesses.to_vec(),
-            agent_runs: self.agent_runs.finish(),
+            agent_runs: ended.agent_runs,
+            relay_call: ended.relay_call,
         };
         self.persist_message(msg, Some(trace)).await;
+    }
+
+    async fn persist_runs(&self, write: RunsWrite) {
+        if self.persist.is_some() {
+            self.transcript.persist_runs(write).await;
+        }
     }
 
     async fn persist_summary(&self, summary: String, cut: CompactionCut, elapsed: Duration) {
@@ -295,7 +310,7 @@ impl TurnDriver {
             persist,
             step: StepDraft::default(),
             awaiting_tool_result: false,
-            agent_runs: AgentRunsRecorder::default(),
+            agent_runs: CallRecorder::default(),
             last_emit_at: Instant::now()
                 .checked_sub(LAST_DELTA_DEBOUNCE)
                 .unwrap_or_else(Instant::now),
@@ -430,7 +445,7 @@ fn wire_body(event: LlmEvent) -> Option<EventBody> {
             name,
             result: *result,
         },
-        LlmEvent::RelayPlanned { steps } => EventBody::RelayPlanned { steps },
+        LlmEvent::RelayPlanned { steps, .. } => EventBody::RelayPlanned { steps },
         LlmEvent::RelayMapExpanded { step, parts } => EventBody::RelayMapExpanded { step, parts },
         LlmEvent::RelayCheckPlanned { step, check } => EventBody::RelayCheckPlanned { step, check },
         LlmEvent::RelayCheckVerdict { check, verdict } => {
@@ -444,6 +459,7 @@ fn wire_body(event: LlmEvent) -> Option<EventBody> {
             step,
             end,
             duration_ms,
+            ..
         } => EventBody::RelayStepEnded {
             step,
             end,

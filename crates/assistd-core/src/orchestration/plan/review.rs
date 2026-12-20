@@ -2,6 +2,7 @@
 //! has reported, with a fresh checker each round and the step's sub-agent revising its
 //! answer in between.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::iter;
 use std::mem;
@@ -16,7 +17,7 @@ use assistd_ipc::{Access, AgentId, HostName, LlmEvent, RelayStepPlan, RelayVerdi
 use assistd_tools::{HostReads, TurnContext};
 
 use super::{
-    Assignment, Handed, Handoff, PartKind, PartPosition, PlanRun, StepFailed, StepLinks,
+    Assignment, Handed, Handoff, PartKind, PartPosition, PlanRun, Reported, StepFailed, StepLinks,
     StepPosition, StepRun, run_as_step, shown_in, starts_once_more, wire_number,
 };
 use crate::agent::AgentTask;
@@ -196,6 +197,8 @@ impl AsRef<RelayReport> for Checked {
     }
 }
 
+impl Reported for Checked {}
+
 /// The reply a verdict request is held to.
 #[derive(Deserialize)]
 struct VerdictReply {
@@ -232,8 +235,10 @@ impl ReviewedStep<'_> {
                     verdict: Some(RelayVerdict::Revise),
                     run: check,
                 }) => check.handoff,
-                Ok(Checked { verdict: None, .. }) => break ReviewEnd::NoVerdict(VERDICT_NOT_GIVEN),
-                Err(failed) => break ReviewEnd::NoVerdict(failed.source.told()),
+                Ok(Checked { verdict: None, .. }) => {
+                    break ReviewEnd::NoVerdict(VERDICT_NOT_GIVEN.into());
+                }
+                Err(failed) => break ReviewEnd::NoVerdict(failed.source.told().into()),
             };
             if round == self.review.rounds {
                 break changes_asked(notes, None);
@@ -412,7 +417,7 @@ impl ReviewedStep<'_> {
 fn changes_asked(notes: Arc<Handoff>, unrevised: Option<&'static str>) -> ReviewEnd {
     ReviewEnd::ChangesAsked {
         notes: Box::new(Arc::unwrap_or_clone(notes).report),
-        unrevised,
+        unrevised: unrevised.map(Cow::Borrowed),
     }
 }
 

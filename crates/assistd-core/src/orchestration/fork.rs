@@ -50,6 +50,7 @@ impl Orchestrator {
         };
         info!(target: "assistd::relay", "fork started");
         turn.emit(LlmEvent::RelayPlanned {
+            call: None,
             steps: vec![brief.planned(FORK_AGENT_NAME, Vec::new())],
         })
         .await;

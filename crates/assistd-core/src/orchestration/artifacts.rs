@@ -10,6 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
+use serde::{Deserialize, Serialize};
 
 use assistd_tools::policy::on_blocking_pool;
 use assistd_utils::text::human_size;
@@ -33,7 +34,7 @@ const MAX_DEPTH: usize = 16;
 const MAX_LEFT_NAMED: usize = 16;
 
 /// What was kept of one run's `out` directory, and what was not.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct OutFiles {
     /// Where the kept files are; it exists only when a file was kept.
     dir: PathBuf,
@@ -109,14 +110,14 @@ impl OutFiles {
 }
 
 /// A kept file: its path below the kept directory, and its size in bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct KeptFile {
     path: PathBuf,
     bytes: u64,
 }
 
 /// An entry that was not kept, by its path below `out`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct LeftBehind {
     path: PathBuf,
     why: WhyLeft,
@@ -139,7 +140,7 @@ impl LeftBehind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum WhyLeft {
     TooMany,
     /// Its bytes, which the files kept before it left no room for.

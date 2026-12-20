@@ -15,8 +15,8 @@ use assistd_ipc::{
 };
 
 use crate::{
-    MemoryError, PrunedRuns, RecoveredQueue, Result, RunStart, SessionId, TaskAuthor, TaskRecord,
-    TaskRunEnd, UndecodableTask, WaitingRun,
+    BranchId, MemoryError, PrunedRuns, RecoveredQueue, Result, RunStart, SessionId, TaskAuthor,
+    TaskRecord, TaskRunEnd, UndecodableTask, WaitingRun,
 };
 
 use super::connection::{Erasing, SqliteHandle};
@@ -254,6 +254,22 @@ impl TaskStore {
         run_updated(updated, run)
     }
 
+    /// The transcript session run `run` started in and its current branch; `None` for a
+    /// run that has not started.
+    pub async fn run_session(&self, run: TaskRunId) -> Result<Option<(SessionId, BranchId)>> {
+        self.handle
+            .read("task run_session", move |c| {
+                c.query_row(
+                    "SELECT uuid, current_branch_id FROM sessions
+                     WHERE task_run_id = ?1 AND current_branch_id IS NOT NULL",
+                    [run.0],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+            })
+            .await
+    }
+
     /// Mark waiting run `run` as running in transcript session `session`;
     /// [`MemoryError::TaskRunNotFound`] unless it is queued or suspended.
     pub async fn start_run(&self, run: TaskRunId, session: SessionId) -> Result<()> {
@@ -352,13 +368,15 @@ impl TaskStore {
             .map(drop)
     }
 
-    /// Fail every run left running or awaiting input with `reason`, requeue every
-    /// suspended run, and return the queue as it was left.
+    /// Queue again, first, every run a restart cut off for the first time, fail with
+    /// `reason` those one had cut off before, requeue every suspended run, and return the
+    /// queue as it was left.
     pub async fn recover_queue(&self, reason: String) -> Result<RecoveredQueue> {
         let now = now_millis();
         self.handle
             .write("task recover_queue", move |tx| {
                 fail_interrupted_runs(tx, &reason, now)?;
+                requeue_interrupted_runs(tx)?;
                 tx.execute(
                     "UPDATE task_runs SET state = ?1, suspend_reason = NULL WHERE state = ?2",
                     rusqlite::params![RUN_QUEUED, RUN_SUSPENDED],
@@ -674,12 +692,14 @@ fn waiting_runs(tx: &Transaction<'_>) -> rusqlite::Result<Vec<WaitingRun>> {
     .collect()
 }
 
-/// Fail with `reason` every run that started and has not finished.
+/// Fail with `reason` every run that started, has not finished and was queued again
+/// after an earlier restart.
 fn fail_interrupted_runs(tx: &Transaction<'_>, reason: &str, now: i64) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE task_runs
          SET state = ?1, suspend_reason = NULL, failure = ?2, ended_at = MAX(?3, queued_at)
-         WHERE state IN (?4, ?5) OR (state = ?6 AND started_at IS NOT NULL)",
+         WHERE restarted = 1
+           AND (state IN (?4, ?5) OR (state = ?6 AND started_at IS NOT NULL))",
         rusqlite::params![
             RUN_FAILED,
             reason,
@@ -688,6 +708,20 @@ fn fail_interrupted_runs(tx: &Transaction<'_>, reason: &str, now: i64) -> rusqli
             RUN_NEEDS_INPUT,
             RUN_SUSPENDED
         ],
+    )?;
+    Ok(())
+}
+
+/// Queue again, ahead of the runs waiting, every run that started and has not finished,
+/// marking each as restarted.
+fn requeue_interrupted_runs(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE task_runs
+         SET state = ?1, suspend_reason = NULL, started_at = NULL, restarted = 1,
+             queue_pos = (SELECT COALESCE(MIN(queue_pos), 0) - 1 FROM task_runs)
+         WHERE restarted = 0
+           AND (state IN (?2, ?3) OR (state = ?4 AND started_at IS NOT NULL))",
+        rusqlite::params![RUN_QUEUED, RUN_RUNNING, RUN_NEEDS_INPUT, RUN_SUSPENDED],
     )?;
     Ok(())
 }
@@ -1038,7 +1072,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queue_order_pause_and_interrupted_runs_survive_a_reopen() {
+    async fn queue_order_and_pause_survive_a_reopen_and_a_run_cut_off_is_queued_again_once() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("memory.db");
         let tasks = TaskStore::new(SqliteHandle::open(&path).await.unwrap());
@@ -1054,7 +1088,8 @@ mod tests {
         let [running, first, second, third, cancelled] = runs[..] else {
             unreachable!()
         };
-        tasks.start_run(running, SessionId::new()).await.unwrap();
+        let session = SessionId::new();
+        tasks.start_run(running, session).await.unwrap();
         tasks
             .set_run_waiting(first, Some(SuspendReason::GpuBusy))
             .await
@@ -1081,8 +1116,26 @@ mod tests {
             .iter()
             .map(|waiting| waiting.run)
             .collect();
-        assert_eq!(waiting, [third, first, second, late]);
+        assert_eq!(waiting, [running, third, first, second, late]);
         assert!(recovered.paused);
+        reopened.start_run(running, session).await.unwrap();
+        drop(reopened);
+
+        let reopened = TaskStore::new(SqliteHandle::open(&path).await.unwrap());
+        let recovered = reopened
+            .recover_queue("daemon stopped".into())
+            .await
+            .unwrap();
+        let waiting: Vec<_> = recovered
+            .waiting
+            .iter()
+            .map(|waiting| waiting.run)
+            .collect();
+        assert_eq!(
+            waiting,
+            [third, first, second, late],
+            "a run cut off a second time is failed"
+        );
         assert!(matches!(
             reopened.finish_run(running, TaskRunEnd::Cancelled).await,
             Err(MemoryError::TaskRunNotFound(_))
@@ -1154,6 +1207,7 @@ mod tests {
             record: Some(AgentRunRecord {
                 end: RelayStepEnd::Answered {
                     answer_file: PathBuf::from(answer),
+                    reused: false,
                 },
                 duration_ms: 1,
                 tokens: None,
@@ -1163,6 +1217,7 @@ mod tests {
                     trace: ToolTrace::default(),
                 }],
                 summary: None,
+                handed_on: None,
             }),
         };
         let result = PersistedMessage::tool_result("done", "c-1", "relay", outcome, true);

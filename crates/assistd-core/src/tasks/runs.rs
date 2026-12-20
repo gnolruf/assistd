@@ -11,10 +11,10 @@ use tracing::{Instrument, info, info_span, warn};
 
 use assistd_config::Config;
 use assistd_ipc::{ConfirmSource, EventBody, TaskEvent, TaskId, TaskRunId, TaskTrigger};
-use assistd_llm::{LlmEvent, SlotHolder};
+use assistd_llm::{LlmBackend, LlmEvent, SlotHolder};
 use assistd_memory::{
-    MemoryError, PersistedMessage, Result as MemoryResult, RunStart, SessionId, TaskAuthor,
-    TaskRecord, TaskRunEnd,
+    BranchHistory, BranchId, HistoryScope, MemoryError, PersistedMessage, Result as MemoryResult,
+    RunStart, SessionId, TaskAuthor, TaskRecord, TaskRunEnd,
 };
 use assistd_tools::{ConfirmRouter, HostReads, ToolRegistry, TurnContext, YieldableLane};
 
@@ -34,7 +34,9 @@ use crate::judge::{BackendJudgeModel, safety_judge};
 use crate::orchestration::delete_answer_files;
 use crate::presence::RequestGuard;
 use crate::relegate::RELEGATE;
-use crate::transcript::PersistTarget;
+use crate::state::branches::branch_replay;
+use crate::state::host_reads::rows_read_host;
+use crate::transcript::{PersistTarget, answer_cut_off_calls};
 use crate::turn_driver::TurnDriver;
 
 const EVENT_BUFFER: usize = 32;
@@ -58,7 +60,14 @@ const AGENT_TASK_PREAMBLE: &str = "You are working in the background on a brief 
      final reply the result, complete in itself: it is handed back to the assistant, which \
      sees nothing else of this run.";
 
-/// Why a run the daemon stopped mid-turn failed.
+/// Opens the turn of a run a restart cut off, after the history it had reached.
+const RESTARTED_PROMPT: &str = "The daemon restarted while you were working on this task, \
+     and the work above is as far as you got. A tool call that was running then has a \
+     result that says it was cut off. Carry on from there: do not repeat what is done, \
+     resume a relay plan that was cut off rather than relaying it again, and make your \
+     final reply the task's result, complete in itself.";
+
+/// Why a run the daemon stopped mid-turn a second time failed.
 pub(super) const DAEMON_STOPPED: &str = "the daemon stopped before the run finished";
 
 /// One run of a task: the request that queued it, the task, and the run's id.
@@ -66,6 +75,17 @@ struct TaskRunTurn {
     id: String,
     task: Box<TaskRecord>,
     run: TaskRunId,
+}
+
+/// How a run's turn opens.
+struct RunOpening {
+    /// Where the turn is written; `None` for a run that is not persisted.
+    persist: Option<PersistTarget>,
+    /// Whether the run goes on from the history a restart cut it off in, and not from
+    /// the task's prompt.
+    continued: bool,
+    /// What its history has read of this machine before its first step.
+    host_reads: HostReads,
 }
 
 impl TaskService {
@@ -129,8 +149,9 @@ impl TaskService {
         }
     }
 
-    /// Run the turn and record how it ended. Returns the final reply of a successful run
-    /// whose task announces it.
+    /// Run the turn and record how it ended, unless the daemon stopping cut it off: that
+    /// run is left as running, for the next start to queue again. Returns the final reply
+    /// of a successful run whose task announces it.
     async fn drive_task_run(
         self: &Arc<Self>,
         turn: &TaskRunTurn,
@@ -138,7 +159,10 @@ impl TaskService {
         registered: &RegisteredRun,
     ) -> Option<String> {
         let outcome = self.task_run_turn(turn, lease, &registered.cancel).await;
-        let end = run_end(outcome, registered);
+        let Some(end) = run_end(outcome, registered) else {
+            info!(target: "assistd::tasks", "task run cut off by the daemon stopping");
+            return None;
+        };
         let reply = match &end {
             TaskRunEnd::Succeeded { reply } if turn.task.spec.announce => Some(reply.clone()),
             _ => None,
@@ -222,15 +246,73 @@ impl TaskService {
             backend: Arc::clone(agent.history()),
             cancel: cancel.clone(),
         });
-        let persist = self.open_task_run_session(turn).await;
-        let host_reads = self.host_reads_at_start(turn.run).await;
-        let read = host_reads.clone();
-        let outcome = self
-            .unattended_turn(turn, agent, Arc::clone(&lane), persist, host_reads, cancel)
-            .await;
-        self.record_host_read(turn.run, &read).await;
+        let outcome = match self.open_task_run(turn, agent.history()).await {
+            Ok(opening) => {
+                let read = opening.host_reads.clone();
+                let outcome = self
+                    .unattended_turn(turn, agent, Arc::clone(&lane), opening, cancel)
+                    .await;
+                self.record_host_read(turn.run, &read).await;
+                outcome
+            }
+            Err(e) => Err(e),
+        };
         self.end_run_backend(holder, lane.on_main_lane()).await;
         outcome
+    }
+
+    /// Open the run's turn: in the session a restart cut it off in when it has one, with
+    /// `history` put back as that session holds it, else in a new session. Errors when a
+    /// run that was cut off cannot be put back.
+    async fn open_task_run(
+        &self,
+        turn: &TaskRunTurn,
+        history: &Arc<dyn LlmBackend>,
+    ) -> Result<RunOpening, TaskError> {
+        let cut_off_in = self.deps.store.run_session(turn.run).await?;
+        let (persist, continued, history_read_host) = match cut_off_in {
+            Some((session, branch)) => {
+                let (persist, read_host) = self
+                    .reopen_task_run_session(turn.run, session, branch, history)
+                    .await?;
+                (Some(persist), true, read_host)
+            }
+            None => (self.open_task_run_session(turn).await, false, false),
+        };
+        Ok(RunOpening {
+            persist,
+            continued,
+            host_reads: self.host_reads_at_start(turn.run, history_read_host).await,
+        })
+    }
+
+    /// Put run `run` back where a restart cut it off, in `session` on `branch`: answer the
+    /// calls left without a result, replace `history` with the branch, mark the run as
+    /// running and open its next turn. Returns that turn and whether the branch read this machine.
+    async fn reopen_task_run_session(
+        &self,
+        run: TaskRunId,
+        session: SessionId,
+        branch: BranchId,
+        history: &Arc<dyn LlmBackend>,
+    ) -> Result<(PersistTarget, bool), TaskError> {
+        let transcripts = self.deps.transcript.store();
+        let answered = answer_cut_off_calls(transcripts.as_ref(), branch).await?;
+        info!(target: "assistd::tasks", %branch, answered, "continuing a run a restart cut off");
+        let BranchHistory { summary, rows } =
+            transcripts.load_branch(branch, HistoryScope::Whole).await?;
+        let read_host = rows_read_host(&rows);
+        history
+            .replace_history(branch_replay(&rows, summary))
+            .await?;
+        self.deps.store.start_run(run, session).await?;
+        let prompt = PersistedMessage::user(RESTARTED_PROMPT);
+        let persist = self
+            .deps
+            .transcript
+            .open_later_task_run_turn(branch, prompt)
+            .await;
+        Ok((persist, read_host))
     }
 
     /// The main agent's tools less `relegate`: a run has no later turn to be handed a
@@ -333,9 +415,9 @@ impl TaskService {
     }
 
     /// What run `run`'s history counts as having read before its first step: this machine
-    /// when its prompt may carry what an agent read of it, when a changed path started it,
-    /// since whoever wrote there chose what the run reads, and when neither can be told.
-    async fn host_reads_at_start(&self, run: TaskRunId) -> HostReads {
+    /// when `history_read_host` says so, when its prompt may carry what an agent read of it,
+    /// when a changed path started it, and when how it began cannot be told.
+    async fn host_reads_at_start(&self, run: TaskRunId, history_read_host: bool) -> HostReads {
         let read_host = match self.deps.store.run_start(run).await {
             Ok(RunStart { trigger, read_host }) => {
                 let started_by_path = matches!(
@@ -356,27 +438,33 @@ impl TaskService {
                 true
             }
         };
-        HostReads::known(read_host)
+        HostReads::known(read_host || history_read_host)
     }
 
-    /// Run the task's prompt on `agent` on `lane`, persisting to `persist`, with
-    /// nothing sent to a client or spoken and its history starting from `host_reads`;
-    /// returns the final reply once the turn finished.
+    /// Run the task's turn as `opening` says on `agent` on `lane`, with nothing sent to a
+    /// client or spoken; returns the final reply once the turn finished.
     async fn unattended_turn(
         &self,
         turn: &TaskRunTurn,
         agent: Agent,
         lane: Arc<RunLane>,
-        persist: Option<PersistTarget>,
-        host_reads: HostReads,
+        opening: RunOpening,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, TaskError> {
         let (llm_tx, llm_rx) = mpsc::channel(EVENT_BUFFER);
-        let agent_task =
-            self.spawn_task_agent(turn, agent, lane, host_reads, llm_tx, cancel.clone());
+        let agent = agent.yielding_on(Arc::clone(&lane) as Arc<dyn YieldableLane>);
+        let context = self.task_turn_context(turn, lane, &opening);
+        let agent_task = self.spawn_task_agent(
+            turn,
+            agent,
+            context,
+            opening.continued,
+            llm_tx,
+            cancel.clone(),
+        );
         let transcript = Arc::clone(&self.deps.transcript);
         let unheard = EventSink::discarding();
-        let reply = TurnDriver::new(turn.id.clone(), transcript, persist, unheard)
+        let reply = TurnDriver::new(turn.id.clone(), transcript, opening.persist, unheard)
             .drive(llm_rx, cancel)
             .await;
         match agent_task.await {
@@ -386,19 +474,15 @@ impl TaskService {
         }
     }
 
-    /// Run `agent` with the main agent's tools from `host_reads`, each model step giving way to
-    /// the user on `lane`, every confirmation labelled as the run's and approved by the task's
-    /// mode or hosts, or parked. Errors before the first step on a handoff the daemon refuses.
-    fn spawn_task_agent(
+    /// The context of the run's turn on `lane`: every confirmation labelled as the run's
+    /// and approved by the task's mode or hosts, or parked, its history starting from the
+    /// reads of `opening`, and its `relay` calls stored as they run when it is persisted.
+    fn task_turn_context(
         &self,
         turn: &TaskRunTurn,
-        agent: Agent,
         lane: Arc<RunLane>,
-        host_reads: HostReads,
-        llm_tx: mpsc::Sender<LlmEvent>,
-        cancel: CancellationToken,
-    ) -> AbortOnDropHandle<Result<(), TaskError>> {
-        let agent = agent.yielding_on(Arc::clone(&lane) as Arc<dyn YieldableLane>);
+        opening: &RunOpening,
+    ) -> TurnContext {
         let source = ConfirmSource::Task {
             task: turn.task.id,
             run: turn.run,
@@ -408,7 +492,7 @@ impl TaskService {
         };
         let spec = &turn.task.spec;
         let prompt = spec.prompt.as_str().to_string();
-        let judge_model = BackendJudgeModel::for_prompt(Arc::clone(&self.deps.llm), prompt.clone());
+        let judge_model = BackendJudgeModel::for_prompt(Arc::clone(&self.deps.llm), prompt);
         let router = ConfirmRouter::for_task_run(
             turn.id.clone(),
             source,
@@ -419,8 +503,31 @@ impl TaskService {
         );
         let context = TurnContext::answered_by(router)
             .on_lane(lane)
-            .reading_into(host_reads);
-        let handoff = spec.handoff.clone();
+            .reading_into(opening.host_reads.clone());
+        match &opening.persist {
+            Some(target) => context.storing_relays_in(self.deps.transcript.relay_log(target)),
+            None => context,
+        }
+    }
+
+    /// Run `agent` in `context` with the main agent's tools: on the task's prompt and its
+    /// handoff, or when `continued` on from the history a restart cut the run off in.
+    /// Errors before the first step on a handoff the daemon refuses.
+    fn spawn_task_agent(
+        &self,
+        turn: &TaskRunTurn,
+        agent: Agent,
+        context: TurnContext,
+        continued: bool,
+        llm_tx: mpsc::Sender<LlmEvent>,
+        cancel: CancellationToken,
+    ) -> AbortOnDropHandle<Result<(), TaskError>> {
+        let spec = &turn.task.spec;
+        let (text, handoff) = if continued {
+            (RESTARTED_PROMPT.to_string(), None)
+        } else {
+            (spec.prompt.as_str().to_string(), spec.handoff.clone())
+        };
         let sub_agents = self.deps.sub_agents.clone();
         let agent_turn = async move {
             let handoff = match handoff {
@@ -428,7 +535,7 @@ impl TaskService {
                 None => None,
             };
             let task = AgentTask {
-                text: prompt,
+                text,
                 attachments: Vec::new(),
                 handoff,
             };
@@ -462,20 +569,22 @@ fn under_main_prompt(config: &Config, preamble: &str) -> String {
     }
 }
 
-/// How a run whose turn ended with `outcome` finished. A run cut short by shutdown
-/// without being cancelled on request failed.
-fn run_end(outcome: Result<Option<String>, TaskError>, registered: &RegisteredRun) -> TaskRunEnd {
-    match outcome {
+/// How a run whose turn ended with `outcome` finished; `None` for a run cut short by
+/// shutdown without being cancelled on request, which has not finished.
+fn run_end(
+    outcome: Result<Option<String>, TaskError>,
+    registered: &RegisteredRun,
+) -> Option<TaskRunEnd> {
+    let end = match outcome {
         Ok(Some(reply)) => TaskRunEnd::Succeeded { reply },
         _ if registered.cancel_requested() => TaskRunEnd::Cancelled,
-        _ if registered.cancel.is_cancelled() => TaskRunEnd::Failed {
-            reason: DAEMON_STOPPED.into(),
-        },
+        _ if registered.cancel.is_cancelled() => return None,
         Ok(None) => TaskRunEnd::Failed {
             reason: "the run ended without a reply".into(),
         },
         Err(e) => TaskRunEnd::Failed {
             reason: e.to_string(),
         },
-    }
+    };
+    Some(end)
 }

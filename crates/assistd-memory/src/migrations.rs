@@ -118,18 +118,38 @@ CREATE TABLE accesses (
 CREATE INDEX idx_accesses_message ON accesses(message_id);
 CREATE INDEX idx_accesses_target ON accesses(target);
 
--- One sub-agent run a `relay` tool result's call planned: the plan's steps in order,
--- then the parts its map steps turned into. `outcome` is 0 answered, 1 failed, NULL for
--- a run that never started; `answer_file` is where the whole answer was saved; `after`
--- is the JSON array of the `step`s whose reports it was handed. A map step holds its
--- list as the call named it in `map_over` and the task that joins the reports in
--- `map_join`; a part holds in `map_step` the `step` of the map it is one run of. A check
--- of a step's answer holds that step's `step` in `checked_step` and what it made of the
--- answer in `verdict`: 0 accept, 1 revise, NULL for none. Its messages are the `messages`
--- rows that name it.
+-- One `relay` call that planned sub-agent runs. A call of a turn's own agent is written
+-- when its plan starts: `tool_call_id` is the id the model gave the call, `arguments`
+-- the plan it asked for as a later call resumes it, and `message_id` its tool result,
+-- NULL until that is stored. A call a sub-agent made is written with that sub-agent's
+-- history, under its tool result there, and holds neither.
+CREATE TABLE relay_calls (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    turn_id      INTEGER NOT NULL,
+    message_id   INTEGER UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+    tool_call_id TEXT,
+    arguments    TEXT CHECK (json_valid(arguments)),
+    FOREIGN KEY (session_id, turn_id) REFERENCES turns(session_id, id),
+    CHECK ((tool_call_id IS NULL) = (arguments IS NULL)),
+    CHECK (arguments IS NOT NULL OR message_id IS NOT NULL)
+) STRICT;
+CREATE INDEX idx_relay_calls_session ON relay_calls(session_id);
+CREATE INDEX idx_relay_calls_turn ON relay_calls(turn_id);
+
+-- One sub-agent run a `relay` call planned: the plan's steps in order, then the parts
+-- its map steps turned into. `outcome` is 0 answered, 1 failed, NULL for a run that has
+-- not ended; `answer_file` is where the whole answer was saved, which a run of a call
+-- that resumed another shares with the run it was taken from; `report` is the report as
+-- a resuming call hands it on, in JSON; `after` is the JSON array of the `step`s whose
+-- reports it was handed. A map step holds its list as the call named it in `map_over`
+-- and the task that joins the reports in `map_join`; a part holds in `map_step` the
+-- `step` of the map it is one run of. A check of a step's answer holds that step's
+-- `step` in `checked_step` and what it made of the answer in `verdict`: 0 accept,
+-- 1 revise, NULL for none. Its messages are the `messages` rows that name it.
 CREATE TABLE agent_runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    call_id     INTEGER NOT NULL REFERENCES relay_calls(id) ON DELETE CASCADE,
     step        INTEGER NOT NULL CHECK (step >= 1),
     description TEXT NOT NULL,
     task        TEXT NOT NULL,
@@ -138,6 +158,8 @@ CREATE TABLE agent_runs (
     outcome     INTEGER CHECK (outcome BETWEEN 0 AND 1),
     failure     TEXT,
     answer_file BLOB CHECK (length(answer_file) > 0),
+    report      TEXT CHECK (json_valid(report)),
+    reused      INTEGER NOT NULL DEFAULT 0 CHECK (reused BETWEEN 0 AND 1),
     duration_ms INTEGER CHECK (duration_ms >= 0),
     tokens      INTEGER CHECK (tokens >= 0),
     map_over    TEXT,
@@ -145,13 +167,15 @@ CREATE TABLE agent_runs (
     map_step    INTEGER CHECK (map_step >= 1),
     checked_step INTEGER CHECK (checked_step >= 1),
     verdict     INTEGER CHECK (verdict BETWEEN 0 AND 1),
-    UNIQUE (message_id, step),
+    UNIQUE (call_id, step),
     CHECK ((map_over IS NULL) = (map_join IS NULL)),
     CHECK (map_step IS NULL OR map_over IS NULL),
     CHECK (checked_step IS NULL OR (map_step IS NULL AND map_over IS NULL)),
     CHECK (verdict IS NULL OR checked_step IS NOT NULL),
     CHECK ((outcome IS 1) = (failure IS NOT NULL)),
     CHECK ((outcome IS 0) = (answer_file IS NOT NULL)),
+    CHECK (report IS NULL OR outcome IS 0),
+    CHECK (reused = 0 OR outcome IS 0),
     CHECK ((outcome IS NULL) = (duration_ms IS NULL)),
     CHECK (outcome IS NOT NULL OR tokens IS NULL)
 ) STRICT;
@@ -216,7 +240,8 @@ CREATE INDEX idx_tasks_session ON tasks(session_id) WHERE session_id IS NOT NULL
 -- order, those with equal positions in id order. `read_host` is whether the run's history
 -- holds what was read from this machine: when queued what its prompt may carry, and once
 -- it ends what it read as well. `handed_at` is when its result was given to the agent of
--- its task's session, NULL until then and for a task with none.
+-- its task's session, NULL until then and for a task with none. `restarted` is set once
+-- a daemon restart cut the run off and it was queued again, which happens once.
 CREATE TABLE task_runs (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id        INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -231,6 +256,7 @@ CREATE TABLE task_runs (
     queue_pos      INTEGER NOT NULL DEFAULT 0,
     read_host      INTEGER NOT NULL DEFAULT 0 CHECK (read_host IN (0, 1)),
     handed_at      INTEGER,
+    restarted      INTEGER NOT NULL DEFAULT 0 CHECK (restarted IN (0, 1)),
     CHECK ((state = 2) = (suspend_reason IS NOT NULL)),
     CHECK ((state = 5) = (failure IS NOT NULL)),
     CHECK ((state = 4) = (reply IS NOT NULL)),

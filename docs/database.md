@@ -80,7 +80,9 @@ erDiagram
     messages ||--|{ branch_messages : "appears in"
     branches ||--o| branch_summaries : "compacted by"
     messages ||--o{ accesses : "touched"
-    messages ||--o{ agent_runs : "relayed by"
+    sessions ||--o{ relay_calls : "made in"
+    messages ||--o| relay_calls : "answered"
+    relay_calls ||--o{ agent_runs : "planned"
     agent_runs ||--o{ messages : "history of"
     agent_runs ||--o| agent_run_summaries : "compacted by"
     tasks ||--o{ task_runs : "ran as"
@@ -153,10 +155,18 @@ erDiagram
         blob target "a path, a URL, a session's uuid or a memory's key"
         text label "a fetched page's title"
     }
+    relay_calls {
+        int id PK "what `resume` names"
+        int session_id FK
+        int turn_id FK
+        int message_id FK "its tool result, NULL until that is stored"
+        text tool_call_id "set for a call stored while it runs"
+        text arguments "JSON, the plan as asked for; set with tool_call_id"
+    }
     agent_runs {
         int id PK
-        int message_id FK
-        int step "from 1, unique per message"
+        int call_id FK
+        int step "from 1, unique per call"
         text description "a few words naming the work"
         text task
         text agent "the kind of sub-agent, as web_research"
@@ -166,9 +176,11 @@ erDiagram
         int map_step "on a part, the step of its map"
         int checked_step "on a check, the step whose answer it checked"
         int verdict "a check's: 0 accept, 1 revise, NULL none given"
-        int outcome "0 answered, 1 failed, NULL never ran"
+        int outcome "0 answered, 1 failed, NULL not ended"
         text failure
         blob answer_file "the saved answer, set when answered"
+        text report "JSON, what an answered run handed on, for a call that resumes its plan"
+        int reused "1 when the run was not run: its report is the resumed call's"
         int duration_ms
         int tokens
     }
@@ -220,6 +232,7 @@ erDiagram
         int queue_pos "queued runs start in this order"
         int read_host "its history holds what was read from this machine"
         int handed_at "when its result was handed to its task's session"
+        int restarted "a restart cut it off and it was queued again"
     }
     task_queue {
         int id PK "always 0"
@@ -287,11 +300,26 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   address and a file by the words of its path. A target that is not
   UTF-8 has none, and neither has a session looked into or a memory
   saved.
-- **`agent_runs`**: the sub-agent runs behind a `relay` tool result,
-  hung off that result's `messages` row so forks share them and undo
-  deletes them with the message. Each planned run gets a row, one that
-  never started with a NULL `outcome`, and each holds the few words the
-  call named the work with and, in `after`, the `step` numbers of the
+- **`relay_calls`**: one row for each `relay` call that started
+  sub-agents, which its runs hang off. A plan the main agent or a task
+  run asks for is stored when it starts, with its turn, the id of its
+  tool call and its arguments, and `message_id` is set once the call's
+  tool result is stored; until then the call counts as cut off. Its
+  `id` is the number a result gives the model to pass as `resume`,
+  which holds within the session. Every other call, a fork, a follow-up
+  and a call a sub-agent makes, is stored with its tool result and has
+  no arguments. Forks of a branch share a call through its result's
+  message, and undo deletes the call with that message, or with its
+  turn when it has none.
+- **`agent_runs`**: the sub-agent runs of a `relay` call. An answered
+  run of a call stored while it runs keeps, in `report`, what it handed
+  on: its report as later steps were shown it, whether it had read this
+  machine and what its sub-agent was shown. A call that resumes the
+  plan copies those rows to its own in place of running them, each
+  marked `reused`, so one answer file may be named by runs of several
+  calls, and is deleted with the last. Each planned run gets a row, one
+  that has not ended with a NULL `outcome`, and each holds the few words
+  the call named the work with and, in `after`, the `step` numbers of the
   runs whose reports it was handed: none for a fork, a follow-up and a
   step that starts from its task alone, so a plan is stored as the
   graph it ran as. A map step's row holds its list and the task that
@@ -312,12 +340,13 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   sub-agent saw inside its quarantine. They take the session and turn
   of the relay's result and sit on no branch, so no branch history,
   compaction or undo count sees them, and the model never does. They
-  are written with the tool result in one transaction and replayed to
-  clients on resume. They are never cut into chunks, nor are their
+  are written when their run ends, or with the tool result for a call
+  that is not stored while it runs, and replayed to clients on resume.
+  They are never cut into chunks, nor are their
   accesses, since they come from untrusted files and pages. A sub-agent
   that relays leaves a `relay` tool result among its run's messages, and
-  the runs that call started hang off that row as the main agent's hang
-  off a branch's. So the rows form a tree under the branch message at
+  the runs that call started hang off that row's call as the main
+  agent's hang off a branch's. So the rows form a tree under the branch message at
   its root: a branch's runs are read by walking down from its messages,
   and deleting the root deletes every level beneath it.
 - **`agent_run_summaries`**: the latest compaction summary of a run's
@@ -345,8 +374,9 @@ reply. Deleting a task deletes its runs and their transcript sessions,
 except the active session, which stays as an ordinary one.
 A task also records who wrote its prompt and, when a session's agent
 started it, that session, whose agent is handed its runs' results; a run
-records when that happened and whether its history holds what was read
-from this machine. A `one_off` task is the kind the main agent adds with
+records when that happened, whether its history holds what was read
+from this machine, and in `restarted` whether a restart has cut it off
+once, after which it was queued again; a second time fails it. A `one_off` task is the kind the main agent adds with
 `relegate`: it has no triggers, is left out of the task list, need not
 have a unique name, and is deleted when its one run is pruned.
 **`task_queue`** has a row only once the queue has been paused or

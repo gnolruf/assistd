@@ -8,9 +8,12 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use assistd_ipc::{Access, TaskRunSummary};
+use assistd_ipc::{Access, RelayCallId, TaskRunSummary};
 
-use crate::{BranchId, MessageId, PersistedAgentRun, Result, Seq, SessionId, TurnId};
+use crate::{
+    BranchId, EndedAgentRun, MessageId, NewRelayCall, PersistedAgentRun, Result, Seq, SessionId,
+    StoredRelayCall, TurnId, UnansweredCall,
+};
 
 /// Role of a persisted message, stored as the `messages.role` code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -154,8 +157,11 @@ pub struct ToolOutcome {
 pub struct ToolTrace {
     /// What the call touched; it may miss things.
     pub accesses: Vec<Access>,
-    /// The sub-agent runs the call planned, in plan order.
+    /// The sub-agent runs the call planned, in plan order, when they are stored with
+    /// its result.
     pub agent_runs: Vec<PersistedAgentRun>,
+    /// The call the result belongs to, when its runs were stored as it ran.
+    pub relay_call: Option<RelayCallId>,
 }
 
 /// Per-branch metadata; `is_current_in_session` marks the session's current branch.
@@ -313,6 +319,37 @@ pub trait TranscriptStore: fmt::Debug + Send + Sync + 'static {
         &self,
         branch: BranchId,
     ) -> Result<HashMap<MessageId, Vec<PersistedAgentRun>>>;
+
+    /// Store that a `relay` call of `turn`, a turn of `branch`'s session, started, and
+    /// return what it is stored as. Errors with
+    /// [`MemoryError::BranchNotFound`](crate::MemoryError::BranchNotFound) when `branch` is missing.
+    async fn begin_relay_call(
+        &self,
+        branch: BranchId,
+        turn: TurnId,
+        call: NewRelayCall,
+    ) -> Result<RelayCallId>;
+
+    /// Add `runs` to stored call `call`, numbered on from the runs it holds.
+    async fn plan_agent_runs(&self, call: RelayCallId, runs: Vec<PersistedAgentRun>) -> Result<()>;
+
+    /// Record how a run of stored call `call` ended, in place of any earlier end of it.
+    async fn end_agent_run(&self, call: RelayCallId, ended: EndedAgentRun) -> Result<()>;
+
+    /// Stored call `call` when it is one of `branch`'s session that a later call can
+    /// resume; `None` for any other.
+    async fn relay_call(
+        &self,
+        branch: BranchId,
+        call: RelayCallId,
+    ) -> Result<Option<StoredRelayCall>>;
+
+    /// The tool calls of the newest step on `branch` that have no result; none when a
+    /// message of another kind follows that step.
+    async fn unanswered_calls(&self, branch: BranchId) -> Result<Vec<UnansweredCall>>;
+
+    /// The branches that hold the turn of a stored `relay` call with no tool result.
+    async fn branches_with_cut_off_relays(&self) -> Result<Vec<BranchId>>;
 
     /// Every branch of every session, most recently active first, then by
     /// branch id; one whose stored row no longer decodes is left out.

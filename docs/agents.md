@@ -383,6 +383,26 @@ A sub-agent inside a task run pauses when the run gives the model to you: a
 command it is running finishes, it stops before its next model step, and it
 goes on from there when the run resumes.
 
+## Resuming a plan
+
+A plan is saved as it runs: its steps when it starts, and each step's report,
+whole answer and history when that step ends. So a plan that was cut off, by
+Ctrl-C, by the daemon stopping or by the model server failing under some of
+its steps, has not lost the steps that reported. The result of such a call
+gives the call a number, and the model can pass that number back as `resume`
+to run the same plan again without them. Their saved reports are handed to
+the later steps as they were, a map step runs only the items and joins that
+gave no report (when its list has changed, it runs whole), and the result is
+the plan's as if it had run through. A step is run again when a step it
+waited on is. In the chat window a step that was not run again reads
+`Done (from an earlier call)`.
+
+A resumed plan runs as it was written. A step that failed over its own task
+will fail the same way, and the model is told to relay that work anew
+instead. The sub-agents of the earlier call are gone with its turn, so a
+report taken from it cannot be followed up with `continue`. Only the main
+agent and a task run resume, and only a plan of their own session.
+
 ## Background runs
 
 A relay holds its turn until every sub-agent has reported. For work you
@@ -427,5 +447,7 @@ again and cancel a run.
 A finished run is kept with its session as a task's runs are,
 `tasks.kept_runs` of them across all one-off tasks, and never deleted before
 its result has been handed over; its task goes with it. A run cut short by a
-daemon restart is reported as failed. Sub-agents, forks and task runs cannot
+daemon restart is queued again and goes on in its session from where it had
+got to, resuming a plan that was cut off; cut short a second time, it is
+reported as failed. Sub-agents, forks and task runs cannot
 start background runs, and neither can a turn while it is planning.

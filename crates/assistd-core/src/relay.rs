@@ -13,7 +13,9 @@ use assistd_llm::ToolCall;
 use assistd_tools::{FileScope, Tool, ToolError, ToolOutput, TurnContext};
 
 use crate::agent::{AcceptedHandoff, McpAccess, OfferedAgents, Permissions};
-use crate::orchestration::{Orchestrator, RelayDeps, RelayPolicy, USER_IMAGE_PREFIX};
+use crate::orchestration::{
+    Orchestrator, RESUME, RelayDeps, RelayPolicy, Request, USER_IMAGE_PREFIX,
+};
 
 pub(crate) const RELAY: &str = "relay";
 
@@ -157,6 +159,16 @@ const DESCRIPTION_CONTINUE: &str = "A report with a `continue` line names its su
      less than a new relay but is not free: the sub-agent's history may be processed \
      again. After this turn the name is refused; start a new relay then.";
 
+const DESCRIPTION_RESUME: &str = "A plan is stored as it runs, with each report as it comes. \
+     When a call was cut off, by the user or by a restart, or some of its runs gave no \
+     report for a reason that has passed, such as the model server failing, its result \
+     names the call's number: pass `resume` with that number and nothing else to run the \
+     same plan without the runs that reported. Their reports are handed on as they were \
+     stored, a map step runs only its items that gave no report, and what comes back is the \
+     result of the whole plan. A run that failed over its own task fails the same way \
+     again: relay that work anew, with a task that avoids the failure. The sub-agents of \
+     the earlier call are gone, so a report taken from it has no `continue` line.";
+
 /// Opens the description a sub-agent is given of its own `relay`.
 const SUB_AGENT_INTRO: &str = "Hand a part of your task to a sub-agent of your own and get \
      its final message back, so that what it reads and tries stays out of your context. It \
@@ -280,7 +292,7 @@ impl RelayTool {
     fn main_agent_description(&self) -> String {
         let budget = self.orchestrator.subagent_context_tokens();
         format!(
-            "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}{DESCRIPTION_BRIEF}\n{DESCRIPTION_REPORTS}\n{DESCRIPTION_STEPS}\n{DESCRIPTION_MAP}\n{}\n{DESCRIPTION_REVIEW}\n{}\n{DESCRIPTION_CONTINUE}\nEach sub-agent's context holds about {}k tokens (roughly {} KB of \
+            "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}{DESCRIPTION_BRIEF}\n{DESCRIPTION_REPORTS}\n{DESCRIPTION_STEPS}\n{DESCRIPTION_MAP}\n{}\n{DESCRIPTION_REVIEW}\n{}\n{DESCRIPTION_CONTINUE}\n{DESCRIPTION_RESUME}\nEach sub-agent's context holds about {}k tokens (roughly {} KB of \
              text). It can read past that by compacting its history, but loses detail each \
              time, so give each relay about {}k tokens to read at most: check how big the \
              inputs are first (for example with `wc -c`), leave out build output and \
@@ -359,11 +371,21 @@ impl Tool for RelayTool {
                             whole answer and files this step is handed. Left out, it is the \
                             step before this one; [] hands it nothing."
         });
-        if self.orchestrator.serves_main_agent() {
+        let resumes = self.orchestrator.serves_main_agent();
+        if resumes {
             agents.push(FORK_AGENT_NAME);
         }
         let single = step_schema(&agents, &checkers, max_rounds);
         let mut properties = single["properties"].clone();
+        if resumes {
+            properties[RESUME] = json!({
+                "type": "integer",
+                "minimum": 1,
+                "description": "The number a relay result of this session gave its call, to \
+                                run what is left of that call's plan; pass nothing else \
+                                with it."
+            });
+        }
         properties["continue"] = json!({
             "type": "string",
             "description": "The name a relay report of this turn gave its sub-agent, to send \
@@ -400,20 +422,28 @@ impl Tool for RelayTool {
 
     /// Which data a call brings back does not depend on where its paths resolve.
     fn reads_host(&self, args: &Value) -> bool {
-        self.orchestrator
-            .parse(args, &FileScope::Host)
-            .is_ok_and(|call| self.orchestrator.brings_host_data(&call))
+        match self.orchestrator.parse(args, &FileScope::Host) {
+            Ok(Request::Start(call)) => self.orchestrator.brings_host_data(&call),
+            Ok(Request::Resume(_)) | Err(_) => false,
+        }
     }
 
     #[tracing::instrument(skip_all, fields(agents = tracing::field::Empty))]
     async fn invoke(&self, turn: &TurnContext, args: Value) -> Result<ToolOutput, ToolError> {
         let start = Instant::now();
-        let call = self.orchestrator.parse(&args, &turn.file_scope())?;
+        let (call, resumes) = match self.orchestrator.parse(&args, &turn.file_scope())? {
+            Request::Start(call) => (call, false),
+            Request::Resume(stored) => (self.orchestrator.resume(stored, turn).await?, true),
+        };
+        let read_host = resumes && self.orchestrator.brings_host_data(&call);
         let end = match self.orchestrator.check(&call, turn).await? {
             Some(refused) => refused,
             None => self.orchestrator.run(call, turn).await,
         };
-        Ok(self.orchestrator.render(end, start.elapsed()))
+        Ok(ToolOutput {
+            read_host,
+            ..self.orchestrator.render(end, start.elapsed())
+        })
     }
 }
 
@@ -634,12 +664,14 @@ pub(crate) mod tests {
     use tokio_util::sync::CancellationToken;
 
     use assistd_config::{AgentCatalog, AgentsConfig, Config, ToolsOutputConfig};
-    use assistd_ipc::{Access, Event, EventBody, Handoff, RAISE_TOOL, RelayStepEnd};
+    use assistd_ipc::{Access, Event, EventBody, Handoff, RAISE_TOOL, RelayCallId, RelayStepEnd};
     use assistd_llm::{
         Gate, LlmBackend, LlmError, ScriptedBackend, SlotAssignment, SlotDir, SlotHolder,
         SlotStash, Step, ToolCall,
     };
-    use assistd_memory::{SessionId, SqliteHandle, SqliteTranscriptStore};
+    use assistd_memory::{
+        PersistedMessage, SessionId, SqliteHandle, SqliteTranscriptStore, TranscriptStore,
+    };
     use assistd_tools::test_support::{DenyAllGate, bash_policy, inert_sandbox};
     use assistd_tools::{
         ApprovalGate, Approvals, HostReads, MountedInput, OutputCap, PresentSpec, Quarantine,
@@ -652,7 +684,7 @@ pub(crate) mod tests {
     use crate::orchestration::test_lane::{OneSpareLane, ScriptedLane};
     use crate::orchestration::{AnswerDirs, MAX_RELAY_DEPTH, PlanLimits, WEB_RELAY_DECLINED};
     use crate::raise::RaiseTool;
-    use crate::transcript::{SessionContext, TranscriptLog};
+    use crate::transcript::{PersistTarget, SessionContext, TranscriptLog};
     use crate::turn_driver::TurnDriver;
 
     /// A relay tool whose sub-agents would run beside `parent`, which has none to hand out.
@@ -744,10 +776,12 @@ pub(crate) mod tests {
             ..handoff("file_review", &[&project.path().to_string_lossy()])
         };
         let searched = handoff_call(&directory, "find the bug", 0);
-        let call = tool
+        let parsed = tool
             .orchestrator
-            .parse(&searched.arguments, &FileScope::Host)
-            .unwrap();
+            .parse(&searched.arguments, &FileScope::Host);
+        let Ok(Request::Start(call)) = parsed else {
+            panic!("the handoff's call starts a sub-agent: {parsed:?}");
+        };
         let refusal = tool
             .orchestrator
             .check(&call, &TurnContext::default())
@@ -2446,6 +2480,98 @@ pub(crate) mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    /// The result of `relay` running `args` as tool call `c-relay` of the turn stored at
+    /// `target`, with what the call streams driven into `transcript`.
+    async fn invoke_in_stored_turn(
+        relay: &RelayTool,
+        transcript: &Arc<TranscriptLog>,
+        target: &PersistTarget,
+        args: Value,
+    ) -> ToolOutput {
+        let stored = Some(target.clone());
+        let unheard = EventSink::discarding();
+        let driver = TurnDriver::new("q".into(), Arc::clone(transcript), stored, unheard);
+        let (turn_tx, turn_rx) = mpsc::channel(8);
+        let relayed = async {
+            let turn = TurnContext::default()
+                .in_call(turn_tx, "c-relay", Arc::default())
+                .storing_relays_in(transcript.relay_log(target));
+            relay.invoke(&turn, args).await.unwrap()
+        };
+        let cancel = CancellationToken::new();
+        let (output, _reply) = tokio::join!(relayed, driver.drive(turn_rx, &cancel));
+        output
+    }
+
+    #[tokio::test]
+    async fn a_resumed_plan_runs_only_what_gave_no_report_and_hands_on_the_stored_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = SqliteHandle::open(&dir.path().join("memory.db"))
+            .await
+            .unwrap();
+        let store = Arc::new(SqliteTranscriptStore::new(handle));
+        let session = SessionId::new();
+        let branch = store.begin_session_with_main_branch(session).await.unwrap();
+        let transcript = Arc::new(TranscriptLog::new(
+            store,
+            Arc::new(SessionContext::new(session, Some(branch))),
+        ));
+        let prompt = PersistedMessage::user("where are the keys");
+        let target = transcript.open_user_turn(branch, prompt).await;
+        let replying = |text: &str| Arc::new(ScriptedBackend::new([Step::reply(text)]));
+        let down = || sub_agent_failing_with(LlmError::Unavailable("model unloaded".into()));
+        let (item_again, join_again) = (
+            replying("The back door key is in the shed."),
+            replying("Both keys are found."),
+        );
+        let parent = sub_agents_handed_out(&[
+            replying("There are two doors."),
+            replying("The front door key is under the mat."),
+            down(),
+            down(),
+            Arc::clone(&item_again),
+            Arc::clone(&join_again),
+        ]);
+        let relay = relay_tool(&parent, dir.path());
+        let plan = json!({"steps": [
+            {"description": "doors", "task": "count the doors", "inputs": [], "agent": "file_review"},
+            {"description": "keys", "task": "find its key", "inputs": [], "agent": "file_review",
+             "over": ["front door", "back door"], "join": "say where both keys are"},
+        ]});
+
+        let cut_short = invoke_in_stored_turn(&relay, &transcript, &target, plan).await;
+        assert_ne!(cut_short.exit_code, 0, "{}", cut_short.output);
+        assert!(
+            cut_short.output.contains(r#"relay {"resume": 1}"#),
+            "{}",
+            cut_short.output
+        );
+        let resume = json!({"resume": 1});
+        let resumed = invoke_in_stored_turn(&relay, &transcript, &target, resume).await;
+
+        assert_eq!(resumed.exit_code, 0, "{}", resumed.output);
+        assert!(
+            resumed.output.contains("Both keys are found."),
+            "{}",
+            resumed.output
+        );
+        let item_task = &item_again.seen().users[0];
+        assert!(item_task.contains("> back door"), "{item_task}");
+        assert!(item_task.contains("There are two doors."), "{item_task}");
+        let joined = &join_again.seen().users[0];
+        assert!(joined.contains("under the mat."), "{joined}");
+        assert!(joined.contains("in the shed."), "{joined}");
+        let stored = transcript.relay_log(&target).stored(RelayCallId(2)).await;
+        let reused: Vec<bool> = stored
+            .expect("the resuming call is stored")
+            .runs
+            .iter()
+            .map(|run| run.record.as_ref().map(|record| &record.end))
+            .map(|end| matches!(end, Some(RelayStepEnd::Answered { reused: true, .. })))
+            .collect();
+        assert_eq!(reused, [true, false, true, false, false]);
     }
 
     fn sub_agent_failing_with(error: LlmError) -> Arc<ScriptedBackend> {

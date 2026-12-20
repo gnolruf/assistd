@@ -37,8 +37,9 @@ pub struct RelayMap {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RelayStepEnd {
-    /// It reported, and what it wrote is saved whole in `answer_file`.
-    Answered { answer_file: PathBuf },
+    /// It reported, and what it wrote is saved whole in `answer_file`. `reused` when the
+    /// step did not run: its report is the one it gave the call this one resumes.
+    Answered { answer_file: PathBuf, reused: bool },
     /// It ended without a report.
     Failed { message: String },
 }

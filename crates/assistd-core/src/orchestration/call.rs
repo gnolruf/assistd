@@ -1,5 +1,5 @@
 //! A `relay` call as parsed: a plan of steps, each handed to a kind of sub-agent, a fork's
-//! brief, or a follow-up to a sub-agent the calling run kept.
+//! brief, a follow-up to a sub-agent the calling run kept, or the stored call to resume.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,13 +7,14 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use assistd_config::{AgentSpec, AgentTool, FORK_AGENT_NAME};
-use assistd_ipc::{HostName, RelayStepPlan};
+use assistd_ipc::{HostName, RelayCallId, RelayStepPlan};
 use assistd_tools::{FileScope, MountedInput, ToolError};
 
 use super::PlanLimits;
 use super::brief::{Brief, parse_inputs};
 use super::map::Map;
 use super::plan::{Assignment, Review};
+use super::resume::{RESUME, Reused};
 use crate::agent::kept;
 
 /// Most levels of sub-agents below the main agent. An agent at the last is not offered
@@ -23,7 +24,32 @@ pub(crate) const MAX_RELAY_DEPTH: usize = 4;
 /// What a continuing call may not pass: the sub-agent is as its first relay made it.
 const FIXED_BY_FIRST_RELAY: [&str; 5] = ["agent", "inputs", "sites", "steps", "over"];
 
-/// One validated `relay` call.
+/// What a `relay` call asks for.
+#[derive(Debug)]
+pub(crate) enum Request {
+    Start(Call),
+    /// Run what is left of the plan that the stored call with this id started.
+    Resume(RelayCallId),
+}
+
+impl Request {
+    /// Takes the stored call a lone `resume` names, else the call [`Call::parse`] reads.
+    pub(super) fn parse(
+        args: &Value,
+        agents: &[Arc<AgentSpec>],
+        scope: &FileScope,
+        limits: PlanLimits,
+    ) -> Result<Self, ToolError> {
+        if has_field(args, RESUME) {
+            return resumed_call(args)
+                .map(Self::Resume)
+                .map_err(ToolError::InvalidArgs);
+        }
+        Call::parse(args, agents, scope, limits).map(Self::Start)
+    }
+}
+
+/// One validated `relay` call that starts agents.
 #[derive(Debug)]
 pub(crate) enum Call {
     Plan(Box<Plan>),
@@ -93,12 +119,16 @@ impl Call {
 pub(crate) struct Plan {
     pub(super) first: Step,
     pub(super) rest: Vec<Step>,
+    /// The arguments the plan was read from, which its call is stored with.
+    pub(super) arguments: Value,
+    /// What the plan takes from the stored call it resumes; nothing for a new plan.
+    pub(super) reused: Reused,
 }
 
 impl Plan {
     /// Takes either `steps` or a single step's `description`, `task`, `inputs` and `agent`.
     /// Refuses `over` or `join` beside `steps`: they belong to the step run over the list.
-    fn parse(
+    pub(super) fn parse(
         args: &Value,
         agents: &[Arc<AgentSpec>],
         scope: &FileScope,
@@ -129,6 +159,8 @@ impl Plan {
         Ok(Self {
             first,
             rest: steps.collect(),
+            arguments: args.clone(),
+            reused: Reused::default(),
         })
     }
 
@@ -472,6 +504,27 @@ fn not_an_earlier_step(named: &Value, number: usize) -> String {
 /// Whether `args` gives `field` a value.
 fn has_field(args: &Value, field: &str) -> bool {
     args.get(field).is_some_and(|value| !value.is_null())
+}
+
+/// The stored call `args` names to resume. Errors when `resume` is not a call's number,
+/// or is passed beside anything else.
+fn resumed_call(args: &Value) -> Result<RelayCallId, String> {
+    let alone = args.as_object().is_some_and(|fields| {
+        fields
+            .iter()
+            .all(|(field, value)| field == RESUME || value.is_null())
+    });
+    if !alone {
+        return Err(format!(
+            "`{RESUME}` is passed alone: the plan runs as its call stored it. Use: a new \
+             call with its own steps for any other work"
+        ));
+    }
+    args[RESUME]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .map(RelayCallId)
+        .ok_or_else(|| format!("`{RESUME}` must be the number a relay result gave its call"))
 }
 
 /// Whether `args` gives `field` a value other than an empty list.

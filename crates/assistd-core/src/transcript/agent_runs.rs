@@ -1,29 +1,98 @@
 //! The sub-agent runs of an agent's tool call in flight, recorded from what the call and
-//! its sub-agents stream into the runs stored with the call's tool result.
+//! its sub-agents stream into the runs stored for the call: each as it ends for a call of
+//! the turn's own agent, and with the call's tool result for any other.
 
 use std::mem;
 use std::time::Instant;
 
 use chrono::Utc;
 
-use assistd_ipc::{AgentId, LlmEvent, RelayStepEnd, RelayStepPlan};
+use assistd_ipc::{AgentId, LlmEvent, RelayCallId, RelayStepEnd, RelayStepPlan};
 use assistd_memory::{
-    AgentRunRecord, BranchSummary, PersistedAgentRun, PersistedMessage, RunKind, RunMessage, Seq,
-    ToolTrace,
+    AgentRunRecord, BranchSummary, EndedAgentRun, PersistedAgentRun, PersistedMessage, RunKind,
+    RunMessage, Seq, ToolTrace,
 };
 use assistd_utils::time::saturating_millis;
 
+use super::RunsWrite;
 use super::messages::{StepDraft, tool_result_message};
 use super::seq_ledger::{RowRole, SeqLedger};
 
 /// How a run still going when its tool call ended is stored.
 const STOPPED_MESSAGE: &str = "stopped before it reported";
 
+/// The tool call in flight of a turn's own agent: its runs, and what the call is stored
+/// as when its runs are stored while it runs.
+#[derive(Default)]
+pub(crate) struct CallRecorder {
+    stored: Option<RelayCallId>,
+    runs: AgentRunsRecorder,
+}
+
+/// What is left to store of a call that has ended.
+pub(crate) struct EndedCall {
+    /// The ends of the runs still going, for a call stored while it ran; they go before
+    /// its result.
+    pub(crate) stopped: Vec<RunsWrite>,
+    /// The call's runs, when they are stored with its result.
+    pub(crate) agent_runs: Vec<PersistedAgentRun>,
+    /// What the call was stored as while it ran.
+    pub(crate) relay_call: Option<RelayCallId>,
+}
+
+impl CallRecorder {
+    /// Record `event` of the turn's agent, and return what it changes of the runs of a
+    /// call stored while it runs.
+    pub(crate) fn record(&mut self, event: &LlmEvent) -> Option<RunsWrite> {
+        if let LlmEvent::RelayPlanned { call, .. } = event {
+            self.stored = *call;
+        }
+        let announced = match event {
+            LlmEvent::RelayPlanned { .. } => 0,
+            _ => self.runs.runs.len(),
+        };
+        let ended = self.runs.record(event);
+        let call = self.stored?;
+        match event {
+            LlmEvent::RelayPlanned { .. }
+            | LlmEvent::RelayMapExpanded { .. }
+            | LlmEvent::RelayCheckPlanned { .. } => Some(RunsWrite::Planned {
+                call,
+                runs: self.runs.planned_from(announced),
+            }),
+            LlmEvent::RelayStepEnded { .. } => ended
+                .and_then(|step| self.runs.take_ended(step))
+                .map(|ended| RunsWrite::Ended {
+                    call,
+                    ended: Box::new(ended),
+                }),
+            _ => None,
+        }
+    }
+
+    /// What is left to store now that the call has ended, leaving no runs; a run still
+    /// going is stored as stopped.
+    pub(crate) fn finish(&mut self) -> EndedCall {
+        match self.stored.take() {
+            Some(call) => EndedCall {
+                stopped: self.runs.stop_running(call),
+                agent_runs: Vec::new(),
+                relay_call: Some(call),
+            },
+            None => EndedCall {
+                stopped: Vec::new(),
+                agent_runs: self.runs.finish(),
+                relay_call: None,
+            },
+        }
+    }
+}
+
 /// The runs an agent's tool call in flight planned and what each has done so far: its
 /// plan's steps, then the parts of each map step as it turned into them and each check
 /// of a step's answer as it was announced; none until the call announces its plan.
 #[derive(Default)]
-pub(crate) struct AgentRunsRecorder {
+struct AgentRunsRecorder {
     runs: Vec<RunRecorder>,
 }
 
@@ -58,15 +127,17 @@ enum RunProgress {
     Ended {
         end: RelayStepEnd,
         duration_ms: u64,
+        handed_on: Option<String>,
     },
 }
 
 impl AgentRunsRecorder {
     /// Record `event` of the agent whose call this is when it is the call's own or one
-    /// of its sub-agents'; any other is ignored, as is one about an unknown run.
-    pub(crate) fn record(&mut self, event: &LlmEvent) {
+    /// of its sub-agents'; any other is ignored, as is one about an unknown run. Returns
+    /// the number of the run the event ended.
+    fn record(&mut self, event: &LlmEvent) -> Option<u32> {
         match event {
-            LlmEvent::RelayPlanned { steps } => {
+            LlmEvent::RelayPlanned { steps, .. } => {
                 self.runs = steps.iter().map(RunRecorder::planned).collect();
             }
             LlmEvent::RelayMapExpanded { step, parts } => {
@@ -104,7 +175,15 @@ impl AgentRunsRecorder {
                 step,
                 end,
                 duration_ms,
-            } => self.end(*step, end, *duration_ms),
+                handed_on,
+            } => {
+                let ended = RunProgress::Ended {
+                    end: end.clone(),
+                    duration_ms: *duration_ms,
+                    handed_on: handed_on.clone(),
+                };
+                return self.end(*step, ended).then_some(*step);
+            }
             LlmEvent::FromAgent { agent, event, .. } => {
                 if let Some(run) = self.run_of(*agent) {
                     run.record(event);
@@ -112,19 +191,43 @@ impl AgentRunsRecorder {
             }
             _ => {}
         }
+        None
     }
 
-    /// End run `step`, counted from 1, unless it has ended.
-    fn end(&mut self, step: u32, end: &RelayStepEnd, duration_ms: u64) {
-        let Some(run) = self.run_mut(step) else {
-            return;
-        };
-        if !matches!(run.progress, RunProgress::Ended { .. }) {
-            run.progress = RunProgress::Ended {
-                end: end.clone(),
-                duration_ms,
-            };
+    /// End run `step`, counted from 1, as `ended` unless it has ended; whether it did.
+    fn end(&mut self, step: u32, ended: RunProgress) -> bool {
+        match self.run_mut(step) {
+            Some(run) if !matches!(run.progress, RunProgress::Ended { .. }) => {
+                run.progress = ended;
+                true
+            }
+            _ => false,
         }
+    }
+
+    /// The runs announced from position `from` on, as planned.
+    fn planned_from(&self, from: usize) -> Vec<PersistedAgentRun> {
+        let announced = self.runs.iter().skip(from);
+        announced.map(RunRecorder::as_planned).collect()
+    }
+
+    /// How run `step` ended, with the history it is stored with, which it gives up.
+    fn take_ended(&mut self, step: u32) -> Option<EndedAgentRun> {
+        self.run_mut(step)?.take_ended(step)
+    }
+
+    /// End every run still going as stopped, leaving no runs, and return those ends as
+    /// writes to stored call `call`.
+    fn stop_running(&mut self, call: RelayCallId) -> Vec<RunsWrite> {
+        let runs = mem::take(&mut self.runs);
+        (1..)
+            .zip(runs)
+            .filter_map(|(step, mut run)| {
+                run.stop()?;
+                let ended = Box::new(run.take_ended(step)?);
+                Some(RunsWrite::Ended { call, ended })
+            })
+            .collect()
     }
 
     /// The run sub-agent `agent` is on, if any.
@@ -141,7 +244,7 @@ impl AgentRunsRecorder {
 
     /// The runs as stored now that their call has ended, leaving none; one still going
     /// is stored as stopped.
-    pub(crate) fn finish(&mut self) -> Vec<PersistedAgentRun> {
+    fn finish(&mut self) -> Vec<PersistedAgentRun> {
         mem::take(&mut self.runs)
             .into_iter()
             .map(RunRecorder::finish)
@@ -212,6 +315,7 @@ impl RunRecorder {
                 let trace = ToolTrace {
                     accesses: accesses.clone(),
                     agent_runs: self.agent_runs.finish(),
+                    relay_call: None,
                 };
                 self.push_leaving(message, trace);
             }
@@ -239,7 +343,9 @@ impl RunRecorder {
             | LlmEvent::RelayCheckVerdict { .. }
             | LlmEvent::RelayStepStarted { .. }
             | LlmEvent::RelayStepEnded { .. }
-            | LlmEvent::FromAgent { .. } => self.agent_runs.record(event),
+            | LlmEvent::FromAgent { .. } => {
+                self.agent_runs.record(event);
+            }
             LlmEvent::StepStarted | LlmEvent::ToolCall { .. } | LlmEvent::Status { .. } => {}
         }
     }
@@ -259,32 +365,77 @@ impl RunRecorder {
         });
     }
 
-    fn finish(self) -> PersistedAgentRun {
-        let ended = match self.progress {
-            RunProgress::Pending => None,
-            RunProgress::Running { started_at, .. } | RunProgress::Expanded { started_at } => {
-                Some((
-                    RelayStepEnd::Failed {
-                        message: STOPPED_MESSAGE.into(),
-                    },
-                    saturating_millis(started_at.elapsed()),
-                ))
-            }
-            RunProgress::Ended { end, duration_ms } => Some((end, duration_ms)),
-        };
+    /// The run as announced, with nothing of what it did.
+    fn as_planned(&self) -> PersistedAgentRun {
         PersistedAgentRun {
+            kind: self.kind.clone(),
+            description: self.description.clone(),
+            task: self.task.clone(),
+            agent: self.agent.clone(),
+            after: self.after.clone(),
+            record: None,
+        }
+    }
+
+    /// End the run as stopped when it is still going; `None` for one that is not.
+    fn stop(&mut self) -> Option<()> {
+        let (RunProgress::Running { started_at, .. } | RunProgress::Expanded { started_at }) =
+            self.progress
+        else {
+            return None;
+        };
+        self.progress = RunProgress::Ended {
+            end: RelayStepEnd::Failed {
+                message: STOPPED_MESSAGE.into(),
+            },
+            duration_ms: saturating_millis(started_at.elapsed()),
+            handed_on: None,
+        };
+        Some(())
+    }
+
+    /// What the run did, which it gives up; `None` for a run that has not ended.
+    fn take_record(&mut self) -> Option<AgentRunRecord> {
+        let RunProgress::Ended {
+            end,
+            duration_ms,
+            handed_on,
+        } = &self.progress
+        else {
+            return None;
+        };
+        Some(AgentRunRecord {
+            end: end.clone(),
+            duration_ms: *duration_ms,
+            tokens: self.tokens.take(),
+            messages: mem::take(&mut self.messages),
+            summary: self.summary.take(),
+            handed_on: handed_on.clone(),
+        })
+    }
+
+    /// How the run, numbered `step`, ended, with what it did.
+    fn take_ended(&mut self, step: u32) -> Option<EndedAgentRun> {
+        let verdict = match self.kind {
+            RunKind::Check { verdict, .. } => verdict,
+            RunKind::Step | RunKind::Map(_) | RunKind::Part { .. } => None,
+        };
+        Some(EndedAgentRun {
+            step,
+            verdict,
+            record: self.take_record()?,
+        })
+    }
+
+    fn finish(mut self) -> PersistedAgentRun {
+        let _ = self.stop();
+        PersistedAgentRun {
+            record: self.take_record(),
             kind: self.kind,
             description: self.description,
             task: self.task,
             agent: self.agent,
             after: self.after,
-            record: ended.map(|(end, duration_ms)| AgentRunRecord {
-                end,
-                duration_ms,
-                tokens: self.tokens,
-                messages: self.messages,
-                summary: self.summary,
-            }),
         }
     }
 }
@@ -311,7 +462,7 @@ mod tests {
                 map: None,
             })
             .collect();
-        LlmEvent::RelayPlanned { steps }
+        LlmEvent::RelayPlanned { call: None, steps }
     }
 
     fn started(step: u32, agent: AgentId) -> LlmEvent {
@@ -323,8 +474,10 @@ mod tests {
             step,
             end: RelayStepEnd::Answered {
                 answer_file: answer_file.into(),
+                reused: false,
             },
             duration_ms,
+            handed_on: None,
         }
     }
 
@@ -473,7 +626,8 @@ mod tests {
         assert_eq!(
             nested.end,
             RelayStepEnd::Answered {
-                answer_file: "/data/relay-2.txt".into()
+                answer_file: "/data/relay-2.txt".into(),
+                reused: false,
             }
         );
         let nested_history: Vec<_> = nested

@@ -36,6 +36,7 @@ const MAP_LIST_LEAD: usize = 4;
 /// Marks a sub-agent that neither waits on another step nor is waited on.
 const UNORDERED_MARKER: &str = ">";
 const NOT_RUN: &str = " · not run";
+const REUSED: &str = "from an earlier call";
 const STOPPED_MESSAGE: &str = "stopped before it reported";
 
 /// Every sub-agent one `relay` call planned: its plan's steps in order, then the parts
@@ -397,14 +398,24 @@ impl RelayStepTrace {
         }
     }
 
+    /// `Done (1 tool use · 9s)` for a run that reported after `elapsed`, or `Done (from an
+    /// earlier call)` for a step whose report was `reused`.
+    fn answered_text(&self, elapsed: Duration, reused: bool) -> String {
+        if reused {
+            format!("{} ({REUSED})", self.answered_as())
+        } else {
+            format!("{} ({})", self.answered_as(), self.stats(elapsed))
+        }
+    }
+
     /// ` · Done (1 tool use · 9s)` or ` · Failed` once it has ended, for a line that has
     /// no rows beneath it to say so.
     fn ended_tail(&self) -> String {
         match &self.state {
             StepState::Finished {
                 elapsed,
-                outcome: RelayStepEnd::Answered { .. },
-            } => format!(" · {} ({})", self.answered_as(), self.stats(*elapsed)),
+                outcome: RelayStepEnd::Answered { reused, .. },
+            } => format!(" · {}", self.answered_text(*elapsed, *reused)),
             StepState::Finished {
                 outcome: RelayStepEnd::Failed { .. },
                 ..
@@ -462,12 +473,14 @@ impl RelayStepTrace {
             }
             StepState::Finished {
                 elapsed,
-                outcome: RelayStepEnd::Answered { answer_file },
+                outcome:
+                    RelayStepEnd::Answered {
+                        answer_file,
+                        reused,
+                    },
             } => {
-                let done = DetailRow::cut(
-                    format!("{} ({})", self.answered_as(), self.stats(*elapsed)),
-                    theme.meta_style(),
-                );
+                let done =
+                    DetailRow::cut(self.answered_text(*elapsed, *reused), theme.meta_style());
                 if all {
                     vec![done, report_row(answer_file, theme)]
                 } else {

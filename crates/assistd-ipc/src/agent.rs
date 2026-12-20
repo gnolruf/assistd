@@ -24,6 +24,17 @@ impl fmt::Display for AgentId {
     }
 }
 
+/// A stored `relay` call's row id, which a later call names to resume its plan.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(transparent)]
+pub struct RelayCallId(pub i64);
+
+impl fmt::Display for RelayCallId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// One tool call the model requested during a step.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolCall {
@@ -75,8 +86,12 @@ pub enum LlmEvent {
         accesses: Vec<Access>,
     },
     /// The `relay` tool call in flight validated its plan; a single-task relay is a plan
-    /// of one step.
-    RelayPlanned { steps: Vec<RelayStepPlan> },
+    /// of one step. `call` is what the call is stored as while it runs, `None` when its
+    /// runs are stored with its result.
+    RelayPlanned {
+        call: Option<RelayCallId>,
+        steps: Vec<RelayStepPlan>,
+    },
     /// Map step `step` of the running relay's plan turned into `parts`, numbered on from
     /// the last step or part announced: its items, then the sub-agents that join them.
     RelayMapExpanded {
@@ -92,11 +107,13 @@ pub enum LlmEvent {
     /// sub-agent `agent`. A step that ended as failed may start once more, with a new one.
     RelayStepStarted { step: u32, agent: AgentId },
     /// Step `step` of the running relay's plan ended, `duration_ms` after it started. One
-    /// that never started ends as failed.
+    /// that never started ends as failed, or as answered with a report taken from the call
+    /// this one resumes. `handed_on` is the report as stored for a resuming call, in JSON.
     RelayStepEnded {
         step: u32,
         end: RelayStepEnd,
         duration_ms: u64,
+        handed_on: Option<String>,
     },
     /// The task a sub-agent's run was handed, streamed before its first step.
     Task { text: String },
