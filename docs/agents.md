@@ -254,6 +254,46 @@ rows at a time around the one under way; only that one shows its tool calls.
 Expand the block to see every run. An item that fails is named to its join in
 place of a report and listed in the result, and the others are joined.
 
+## Reviews
+
+A step can have its answer checked before it comes back. The model adds
+`review` to the step: the kind of agent that checks, what the answer must
+pass, and how many rounds it may take:
+
+```json
+{"description": "Find the double-upload bug", "task": "...",
+ "inputs": ["~/app/src"], "agent": "file_review",
+ "review": {"agent": "file_review", "rounds": 2,
+            "check": "The cause named is in the code at the lines given."}}
+```
+
+- **A round.** When the step's sub-agent has answered, a fresh sub-agent of
+  the review's kind reads the answer, with the step's `inputs` and `sites`
+  when its kind takes them, and writes what it found. It is then asked for a
+  verdict, accept or revise.
+- **A revision.** On revise, the checker's notes go to the step's sub-agent,
+  which answers again; the new answer replaces the old one and a fresh
+  checker reads it, told what the last check asked for.
+- **The end.** The review stops at the first accept or after the last round.
+  The step's report says `reviewed: accepted after 2 rounds`, or that the
+  answer was not accepted, with the last check's notes beneath it. An answer
+  that was not accepted still comes back; the model is told to read the notes
+  before relying on it.
+- **How many.** `[agents] max_review_rounds` is the most rounds one review
+  takes, 3 unless you change it, and what a review takes when it names no
+  number. With `1` an answer is checked once and never revised.
+
+A map step and a fork take no review. A checker that reaches the web is held
+to the same rules as a web step: it asks before fetching once it has been
+handed what read this machine, and after a voice turn's plan it reads only the
+sites you agreed to.
+
+The chat window shows where a review stands on the step's line, such as
+`checking, round 2`, and lists the checks beneath the step while it runs, each
+ending with its verdict. Expand the block to read what a checker did. Every
+round is another sub-agent's run, and often another turn of the step's, so a
+reviewed step takes a good deal longer than a plain one.
+
 ## Sub-agents that relay
 
 A sub-agent can hand work on only when its file says so. No built-in agent

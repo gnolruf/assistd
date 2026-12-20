@@ -20,8 +20,8 @@ use super::seq_ledger::{RowRole, SeqLedger};
 const STOPPED_MESSAGE: &str = "stopped before it reported";
 
 /// The runs an agent's tool call in flight planned and what each has done so far: its
-/// plan's steps, then the parts of each map step as it turned into them; none until the
-/// call announces its plan.
+/// plan's steps, then the parts of each map step as it turned into them and each check
+/// of a step's answer as it was announced; none until the call announces its plan.
 #[derive(Default)]
 pub(crate) struct AgentRunsRecorder {
     runs: Vec<RunRecorder>,
@@ -80,6 +80,20 @@ impl AgentRunsRecorder {
                     .iter()
                     .map(|part| RunRecorder::pending(part, RunKind::Part { of }));
                 self.runs.extend(parts);
+            }
+            LlmEvent::RelayCheckPlanned { step, check } => {
+                let kind = RunKind::Check {
+                    of: *step,
+                    verdict: None,
+                };
+                self.runs.push(RunRecorder::pending(check, kind));
+            }
+            LlmEvent::RelayCheckVerdict { check, verdict } => {
+                if let Some(RunKind::Check { verdict: given, .. }) =
+                    self.run_mut(*check).map(|run| &mut run.kind)
+                {
+                    *given = Some(*verdict);
+                }
             }
             LlmEvent::RelayStepStarted { step, agent } => {
                 if let Some(run) = self.run_mut(*step) {
@@ -221,6 +235,8 @@ impl RunRecorder {
             }
             LlmEvent::RelayPlanned { .. }
             | LlmEvent::RelayMapExpanded { .. }
+            | LlmEvent::RelayCheckPlanned { .. }
+            | LlmEvent::RelayCheckVerdict { .. }
             | LlmEvent::RelayStepStarted { .. }
             | LlmEvent::RelayStepEnded { .. }
             | LlmEvent::FromAgent { .. } => self.agent_runs.record(event),

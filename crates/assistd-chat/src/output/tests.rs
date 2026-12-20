@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use assistd_config::{ThemeColor, ThemeConfig};
-use assistd_ipc::{RelayMap, RelayStepEnd, ToolReport};
+use assistd_ipc::{RelayMap, RelayStepEnd, RelayVerdict, ToolReport};
 use ratatui_image::picker::Picker;
 
 use super::*;
@@ -693,6 +693,77 @@ fn a_sub_agents_own_relay_is_drawn_as_its_sub_agents_indented_under_its_line() {
             "  Both are fine.",
             "  Done (2 tool uses · 30s)",
             "  report saved to /data/relay-1.txt",
+            "",
+        ]
+    );
+}
+
+#[test]
+fn a_reviewed_step_lists_its_checks_while_it_runs_and_says_how_its_review_ended() {
+    let planned = |description: &str, after: &[u32]| RelayStepPlan {
+        description: description.into(),
+        task: description.into(),
+        agent: "file_review".into(),
+        after: after.to_vec(),
+        map: None,
+    };
+    let started = |step, agent| EventBody::RelayStepStarted {
+        step,
+        sub_agent: AgentId(agent),
+    };
+    let checked = |round: u32| EventBody::RelayCheckPlanned {
+        step: 1,
+        check: planned(&format!("check, round {round}"), &[1]),
+    };
+    let verdict = |check, verdict| EventBody::RelayCheckVerdict { check, verdict };
+    let mut p = OutputPane::new();
+    p.apply_agent_event(EventBody::ToolCall {
+        name: "relay".into(),
+        args: serde_json::json!({ "task": "find it" }),
+    });
+    p.apply_agent_event(EventBody::RelayPlanned {
+        steps: vec![planned("find it", &[])],
+    });
+    p.apply_agent_event(started(1, 1));
+    p.apply_agent_event(checked(1));
+    p.apply_agent_event(started(2, 2));
+    p.apply_sub_agent_event(&[AgentId(2)], run_call("cat cache.rs"));
+    assert_eq!(
+        rendered_lines(&mut p, 70, 10),
+        [
+            "> file_review · find it · checking, round 1 · 0 tool uses · 0s",
+            "  > file_review · check, round 1 · 1 tool use · 0s",
+            "    $ cat cache.rs …",
+            "",
+        ]
+    );
+
+    p.apply_sub_agent_event(&[AgentId(2)], run_result());
+    p.apply_agent_event(verdict(2, RelayVerdict::Revise));
+    p.apply_agent_event(answered(2, "/data/relay-check.txt", 4_000));
+    p.apply_sub_agent_event(&[AgentId(1)], run_call("cat cache.rs"));
+    assert_eq!(
+        rendered_lines(&mut p, 70, 10),
+        [
+            "> file_review · find it · revising, round 1 · 1 tool use · 0s",
+            "  $ cat cache.rs …",
+            "  > file_review · check, round 1 · Revise (1 tool use · 4s)",
+            "",
+        ]
+    );
+
+    p.apply_sub_agent_event(&[AgentId(1)], run_result());
+    p.apply_agent_event(checked(2));
+    p.apply_agent_event(started(3, 3));
+    p.apply_agent_event(verdict(3, RelayVerdict::Accept));
+    p.apply_agent_event(answered(3, "/data/relay-check.txt", 2_000));
+    p.apply_agent_event(answered(1, "/data/relay-1.txt", 30_000));
+    p.apply_agent_event(run_result());
+    assert_eq!(
+        rendered_lines(&mut p, 70, 10),
+        [
+            "> file_review · find it · accepted after 2 rounds",
+            "  Done (1 tool use · 30s)",
             "",
         ]
     );

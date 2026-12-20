@@ -547,7 +547,13 @@ with the item as its task, then the joins, each with the parts it joins in
 `after`. A part is numbered on from the plan's last step or the last part
 announced before it, so the events that start and end a step carry a part
 unchanged, and the map step ends with an event of its own once its last part
-has. The TUI reduces a
+has. A step with a review stays running until the review is over. Each round's
+check is announced with `RelayCheckPlanned`, which names the step and gives the
+check as a run numbered on as a part is, with what it checks for as its task
+and the step in `after`; it starts and ends as a step does, and
+`RelayCheckVerdict` gives what it made of the answer before it ends. A
+revision is the next turn of the step's own sub-agent, under the id it
+started with. The TUI reduces a
 sub-agent's events with the code that reduces a turn's and draws the `relay`
 tool block from them: one line per sub-agent, numbered when its step waits on
 another or is waited on, with the steps it is handed (`after 1, 2`, or
@@ -561,6 +567,11 @@ turns under it. The list takes at most fifteen rows, kept around the part
 that is running, with a row for those cut above (`… 4 earlier`) and one for
 those cut below. Once the step ends the list goes, and expanding the block
 shows every part with its turns.
+A step under review says where the review stands on its own line (`checking,
+round 2`, `revising, round 1`, then `accepted after 2 rounds` or `not accepted
+after 3 rounds`). While it runs its checks are listed beneath its own turns, a
+running one with its latest turns and an ended one with its verdict; once the
+step ends they go, and expanding the block shows each with its turns.
 A turn that is itself a relay is drawn as that relay's sub-agents, indented
 under the line of the sub-agent that called it and marked by the same rules,
 so a tree of agents shows as one: among a running sub-agent's latest turns,
@@ -572,12 +583,17 @@ is stored with the relay's tool result: a row in `agent_runs`, which keeps its
 the code that drafts a turn's and written in the tool result's transaction.
 A map step's row holds its list and its join and has no history; its parts
 are rows after the plan's steps, each naming the map step it is a run of.
+A check is such a row too, naming the step it checked and holding its
+verdict, and a reviewed step's history holds every turn it took, the
+revisions after the first answer.
 They sit on no branch and are never embedded. The runs a sub-agent's own relay
 started are stored the same way with that relay's tool result, which is a
 message of the sub-agent's run, so the rows form the tree that ran. Branch
 replay sends them after
 the relay's `HistoryEntry` as the relay's own events again, the plan with each
-step's `after` as it was streamed, each map step's parts, and each stored message as a `HistoryEntry`
+step's `after` as it was streamed, each map step's parts and each step's checks in the order
+they were numbered, then each run that started, a step's checks after the step
+and each with its verdict, and each stored message as a `HistoryEntry`
 that carries the path to its sub-agent, the stored step numbers standing in
 for the ids; the runs under a run's `relay` message follow that message.
 
@@ -920,7 +936,39 @@ steps, on the plan's seats, and fail as steps do: a join is told which of its
 parts gave no report and is not started when none did, and the step fails
 only when its last part gives no report.
 
-`PlanLimits` carries the two `[agents]` settings to the parser and into the
+A step with `review` has its answer checked before it ends, by `ReviewedStep`
+in the seat the step holds. `review` names the kind of sub-agent that checks,
+what to check for, and the most rounds: `agents.max_review_rounds` when it
+names none, and more than that is refused before anything starts, as is a
+review on a map step, on a fork and with `continue`. A round starts a fresh
+checker in a quarantine of its own, as a later step would be started: it is
+handed the step's report, saved answer and kept files, the step's `inputs`
+when its kind reads files and the step's `sites` when it reaches the web, and
+from the second round the report of the check before it. Its task quotes the
+step's task as what the answer was given for, then what to check for. The
+checker's final message is its notes. The daemon then asks for the verdict
+with one more request over the checker's history, held by grammar to
+`{"verdict": "accept" | "revise"}` (`complete_with_schema`, thinking off, the
+history unchanged), through `Seat::asked` so that it decodes where the checker
+did and gives way to a user turn as a run does. On `revise` with a round left,
+the notes go to the step's sub-agent as a follow-up, rendered as a report with
+the check's answer file mounted among its inputs; its next final message
+replaces the answer, and the answer file it replaces is deleted. The review
+ends at the first `accept`, or after the last round's check, or when a round
+cannot be finished: a check that fails after being started once more, a
+verdict request that fails, or a step whose sub-agent cannot take another
+turn. The step's report then carries a `reviewed` line under `status`:
+accepted after how many rounds, not accepted, or not finished and why. When
+the last check asked for changes the answer does not have, its notes follow
+the answer in the report, cut to 400 tokens with the file that holds the whole
+of them named and mounted wherever the report goes. A check is not a step of
+the plan: it cannot be named in `after`, a failed one fails only the review,
+never the step, and it counts among the runs the server failed in a row
+without being held back by that count. A web checker is confirmed and held to
+the agreed sites before the plan starts as a web step is, with what it checks
+for shown beside the step's task.
+
+`PlanLimits` carries the three `[agents]` settings to the parser and into the
 tool's description, which gives the model three sizes to plan within: a small
 task a tenth of `max_plan_steps` and at least 3, a medium one three tenths and
 at least 6, a large one all of it, with what to count to tell them apart and
@@ -965,6 +1013,8 @@ this machine:
 | Brief      | caller to a new sub-agent                       | `task` as its first message; `inputs` mounted read-only; `attachments`        | `inputs` refused past twice the history budget unless `search_only`   | A web step asks once when the caller has read this machine. Images start the sub-agent as having read it, and so does a calling sub-agent that has. |
 | Handoff    | a step to a later step that names it in `after` | the rendered `RelayReport` under the task; its answer file and `out/` mounted | 25% of the budget, shared by need among the reports one step is handed | `Handoff::read_host` of any step it names starts the step as having read this machine.                                                       |
 | Result     | a sink to the caller                            | the rendered `RelayReport` as the tool result                                 | 25%, shared by need among the sinks                                   | The call is a host read when any step could reach host data, itself or through the sub-agents it may start. The answer saves under `relays-host-free/` only when neither the sub-agent nor any agent up the chain of callers had read any. |
+| Check      | a reviewed step to each round's checker         | the step's rendered `RelayReport` under the check's task, then the report of the check before; their answer files and `out/` mounted, with the step's `inputs` | as a handoff; the checker's own report is held to 400 tokens | `Handoff::read_host` of the step or of the earlier check starts the checker as having read this machine. |
+| Revision   | a checker to the step's sub-agent               | the check's rendered `RelayReport` as its next user message; the check's answer file and `out/` mounted | 25% of the budget | A check that read this machine marks the step's sub-agent as having read it from then on. |
 | Follow-up  | caller to a kept sub-agent                      | `task` as its next user message                                               | none                                                                  | as a brief                                                                                                                                   |
 | Fork       | caller to a fork                                | a copy of the history, then the brief                                         | the whole history                                                     | shares the caller's `HostReads`                                                                                                              |
 | Compaction | a history to itself                             | a summary in place of the folded messages                                     | trims to 40% of the room; the summary to `chat.summary_target_tokens` | The main branch's is recomputed from every saved row, summarized or not. A sub-agent's `HostReads` lives outside its history.                |

@@ -40,7 +40,7 @@ pub use permission::{ConfirmSource, PermissionMode, PlanMode, PlanVerdict};
 pub use presence::{DownloadProgress, PresenceState, PresenceTarget};
 pub use question::{Question, QuestionAnswer, RAISE_TOOL};
 pub use readiness::{ComponentReadiness, StartupComponent, StartupReadiness};
-pub use relay::{Handoff, OfferedAgent, RelayMap, RelayStepEnd, RelayStepPlan};
+pub use relay::{Handoff, OfferedAgent, RelayMap, RelayStepEnd, RelayStepPlan, RelayVerdict};
 pub use request::{Request, RequestBody, SubscribeFilter};
 pub use search::{SearchKind, SearchPlace};
 pub use socket::socket_path;

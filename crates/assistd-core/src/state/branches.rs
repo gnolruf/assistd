@@ -7,7 +7,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use tracing::{debug, warn};
 
-use assistd_ipc::{AgentId, Event, EventBody, RelayStepPlan};
+use assistd_ipc::{AgentId, Event, EventBody, RelayStepPlan, RelayVerdict};
 use assistd_llm::{
     HistoryEntry, HistoryReplay, HistoryRole, LlmBackend, OneShotReply, SlotHolder, SlotStash,
     Thinking, ToolCallRecord,
@@ -62,63 +62,104 @@ struct RelayReplay<'a> {
 
 impl RelayReplay<'_> {
     /// Add `runs`, stored with the `relay` row last added for the agent `caller` leads
-    /// to: their plan, the parts each map step turned into, then each run that started,
-    /// a map step's parts before its own end.
+    /// to: their plan, each step's parts and checks, then each run that started, a map
+    /// step's parts before its own end and a step's checks after it.
     fn push_runs(&mut self, caller: &[AgentId], runs: Vec<PersistedAgentRun>) {
-        let (parts, steps): (Vec<_>, Vec<_>) = (1u32..)
+        let (steps, under): (Vec<_>, Vec<_>) = (1u32..)
             .zip(runs)
-            .partition(|(_, run)| matches!(run.kind, RunKind::Part { .. }));
+            .partition(|(_, run)| matches!(run.kind, RunKind::Step | RunKind::Map(_)));
         let plan = steps.iter().map(|(_, run)| planned(run)).collect();
         self.push(caller, EventBody::RelayPlanned { steps: plan });
-        let mut parts_of = self.push_expansions(caller, parts);
+        let mut under = self.push_announced(caller, under);
         for (step, run) in steps {
-            for (part, run) in parts_of.remove(&step).unwrap_or_default() {
-                if let Some(record) = run.record {
-                    self.push_run(caller, part, record);
-                }
-            }
+            let under = under.remove(&step).unwrap_or_default();
             match (run.kind, run.record) {
-                (RunKind::Map(_), Some(record)) => {
-                    let ended = EventBody::RelayStepEnded {
-                        step,
-                        end: record.end,
-                        duration_ms: record.duration_ms,
-                    };
-                    self.push(caller, ended);
+                (RunKind::Map(_), record) => {
+                    self.push_runs_under(caller, under);
+                    if let Some(record) = record {
+                        let ended = EventBody::RelayStepEnded {
+                            step,
+                            end: record.end,
+                            duration_ms: record.duration_ms,
+                        };
+                        self.push(caller, ended);
+                    }
                 }
-                (_, Some(record)) => self.push_run(caller, step, record),
-                (_, None) => {}
+                (_, record) => {
+                    if let Some(record) = record {
+                        self.push_run(caller, step, record, None);
+                    }
+                    self.push_runs_under(caller, under);
+                }
             }
         }
     }
 
-    /// Announce the map steps that `parts`, numbered runs in stored order, are the parts
-    /// of, in the order they turned into them, and return each map step's parts.
-    fn push_expansions(
+    /// Announce `under`, numbered runs in stored order that are a part of a map step or
+    /// a check of a step's answer, as their relay did, and return them by that step.
+    fn push_announced(
         &mut self,
         caller: &[AgentId],
-        parts: Vec<(u32, PersistedAgentRun)>,
+        under: Vec<(u32, PersistedAgentRun)>,
     ) -> HashMap<u32, Vec<(u32, PersistedAgentRun)>> {
-        let mut expansions: Vec<(u32, Vec<(u32, PersistedAgentRun)>)> = Vec::new();
-        for (number, part) in parts {
-            let RunKind::Part { of } = part.kind else {
-                continue;
+        let mut by_step: HashMap<u32, Vec<(u32, PersistedAgentRun)>> = HashMap::new();
+        let mut expanding: Option<(u32, Vec<RelayStepPlan>)> = None;
+        for (number, run) in under {
+            let of = match run.kind {
+                RunKind::Part { of } => {
+                    match &mut expanding {
+                        Some((map, parts)) if *map == of => parts.push(planned(&run)),
+                        _ => {
+                            let expanded = expanding.replace((of, vec![planned(&run)]));
+                            self.push_expansion(caller, expanded);
+                        }
+                    }
+                    of
+                }
+                RunKind::Check { of, .. } => {
+                    self.push_expansion(caller, expanding.take());
+                    let check = planned(&run);
+                    self.push(caller, EventBody::RelayCheckPlanned { step: of, check });
+                    of
+                }
+                RunKind::Step | RunKind::Map(_) => continue,
             };
-            match expansions.last_mut() {
-                Some((map, parts)) if *map == of => parts.push((number, part)),
-                _ => expansions.push((of, vec![(number, part)])),
+            by_step.entry(of).or_default().push((number, run));
+        }
+        self.push_expansion(caller, expanding);
+        by_step
+    }
+
+    fn push_expansion(&mut self, caller: &[AgentId], expanded: Option<(u32, Vec<RelayStepPlan>)>) {
+        if let Some((step, parts)) = expanded {
+            self.push(caller, EventBody::RelayMapExpanded { step, parts });
+        }
+    }
+
+    /// Add each of `under`, the numbered runs under one step, that started, a check with
+    /// the verdict it gave.
+    fn push_runs_under(&mut self, caller: &[AgentId], under: Vec<(u32, PersistedAgentRun)>) {
+        for (number, run) in under {
+            let verdict = match run.kind {
+                RunKind::Check { verdict, .. } => verdict,
+                _ => None,
+            };
+            if let Some(record) = run.record {
+                self.push_run(caller, number, record, verdict);
             }
         }
-        for (step, parts) in &expansions {
-            let parts = parts.iter().map(|(_, part)| planned(part)).collect();
-            self.push(caller, EventBody::RelayMapExpanded { step: *step, parts });
-        }
-        expansions.into_iter().collect()
     }
 
     /// Add run `step` of a relay of `caller`'s as its sub-agent `step`'s: the history
-    /// after the task as that sub-agent's events, each `relay` row followed by its runs.
-    fn push_run(&mut self, caller: &[AgentId], step: u32, record: AgentRunRecord) {
+    /// after the task as that sub-agent's events, each `relay` row followed by its runs,
+    /// and before its end the `verdict` a check gave.
+    fn push_run(
+        &mut self,
+        caller: &[AgentId],
+        step: u32,
+        record: AgentRunRecord,
+        verdict: Option<RelayVerdict>,
+    ) {
         let sub_agent = AgentId(step);
         let runner = [caller, &[sub_agent]].concat();
         self.push(caller, EventBody::RelayStepStarted { step, sub_agent });
@@ -148,6 +189,10 @@ impl RelayReplay<'_> {
                 total: tokens,
             };
             self.push(&runner, total);
+        }
+        if let Some(verdict) = verdict {
+            let check = step;
+            self.push(caller, EventBody::RelayCheckVerdict { check, verdict });
         }
         let ended = EventBody::RelayStepEnded {
             step,
@@ -750,7 +795,7 @@ fn planned(run: &PersistedAgentRun) -> RelayStepPlan {
         after: run.after.clone(),
         map: match &run.kind {
             RunKind::Map(map) => Some(map.clone()),
-            RunKind::Step | RunKind::Part { .. } => None,
+            RunKind::Step | RunKind::Part { .. } | RunKind::Check { .. } => None,
         },
     }
 }

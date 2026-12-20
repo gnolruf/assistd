@@ -1,7 +1,8 @@
 //! A relay's sub-agents, drawn in place of the `relay` tool block: one line each behind a
 //! marker, the latest turns of a running one beneath it, and how each ended. A turn that
-//! is itself a relay is drawn as its own sub-agents, indented, and a map step as one line
-//! that counts its items, with a numbered list of its runs beneath while it runs.
+//! is itself a relay is drawn as its own sub-agents, indented, a map step as one line
+//! that counts its items, with a numbered list of its runs beneath while it runs, and a
+//! step under review with the checks of its answer beneath.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -12,7 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use textwrap::core::display_width;
 
-use assistd_ipc::{AgentId, EventBody, RelayStepEnd, RelayStepPlan};
+use assistd_ipc::{AgentId, EventBody, RelayStepEnd, RelayStepPlan, RelayVerdict};
 use assistd_utils::terminal_text::escape_controls_single_line;
 
 use super::{
@@ -38,7 +39,8 @@ const NOT_RUN: &str = " · not run";
 const STOPPED_MESSAGE: &str = "stopped before it reported";
 
 /// Every sub-agent one `relay` call planned: its plan's steps in order, then the parts
-/// its map steps turned into, each numbered by its place here.
+/// its map steps turned into and the checks of its steps' answers, each numbered by its
+/// place here.
 pub(crate) struct RelayRun {
     steps: Vec<RelayStepTrace>,
 }
@@ -81,6 +83,23 @@ impl RelayRun {
         self.steps.extend(parts);
     }
 
+    /// Add `check`, a check of the answer of step `step`, numbered on from the last step
+    /// or part known.
+    pub(super) fn check(&mut self, step: u32, check: RelayStepPlan) {
+        let known = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
+        self.steps.push(RelayStepTrace {
+            checks: Some(step),
+            ..RelayStepTrace::pending(check, known.saturating_add(1), false)
+        });
+    }
+
+    /// Record the verdict run `check`, counted from 1, gave; an unknown run is ignored.
+    pub(super) fn give_verdict(&mut self, check: u32, verdict: RelayVerdict) {
+        if let Some(trace) = self.step_mut(check) {
+            trace.verdict = Some(verdict);
+        }
+    }
+
     /// Hand step `step`, counted from 1, to sub-agent `agent`; an unknown step is ignored.
     pub(super) fn start(&mut self, step: u32, agent: AgentId) {
         if let Some(trace) = self.step_mut(step) {
@@ -116,6 +135,40 @@ impl RelayRun {
         self.steps
             .iter()
             .filter(move |part| part.part.is_some_and(|part| part.of == step))
+    }
+
+    fn checks_of(&self, step: u32) -> impl Iterator<Item = &RelayStepTrace> {
+        self.steps
+            .iter()
+            .filter(move |check| check.checks == Some(step))
+    }
+
+    /// Where the review of `step`'s answer stands, by its latest check: ` · checking,
+    /// round 2` while that runs, then what it made of the answer. Nothing for a step no
+    /// check was announced for.
+    fn review_progress(&self, step: &RelayStepTrace) -> String {
+        let Some((earlier, latest)) = self.checks_of(step.step).enumerate().last() else {
+            return String::new();
+        };
+        let rounds = earlier + 1;
+        let after = match rounds {
+            1 => "after 1 round".to_string(),
+            rounds => format!("after {rounds} rounds"),
+        };
+        let step_ended = matches!(step.state, StepState::Finished { .. });
+        match (&latest.state, latest.verdict) {
+            (StepState::Finished { .. }, Some(RelayVerdict::Accept)) => {
+                format!(" · accepted {after}")
+            }
+            (StepState::Finished { .. }, Some(RelayVerdict::Revise)) if step_ended => {
+                format!(" · not accepted {after}")
+            }
+            (StepState::Finished { .. }, Some(RelayVerdict::Revise)) => {
+                format!(" · revising, round {rounds}")
+            }
+            (StepState::Finished { .. }, None) => format!(" · no verdict in round {rounds}"),
+            _ => format!(" · checking, round {rounds}"),
+        }
     }
 
     /// ` · 12 of 30` for map step `step` once it has turned into its items, the parts
@@ -158,8 +211,8 @@ impl RelayRun {
     }
 }
 
-/// One plan step, or one part of a map step: what it is for, where it stands, and what
-/// its sub-agent did.
+/// One plan step, one part of a map step, or one check of a step's answer: what it is
+/// for, where it stands, and what its sub-agent did.
 struct RelayStepTrace {
     description: String,
     agent: String,
@@ -169,6 +222,10 @@ struct RelayStepTrace {
     over: Option<String>,
     /// Where a part stands in its map step.
     part: Option<MapPart>,
+    /// The step whose answer a check checks, by its position in the plan.
+    checks: Option<u32>,
+    /// What a check made of the answer, once it has said.
+    verdict: Option<RelayVerdict>,
     /// The positions of the steps whose reports it is handed.
     after: Vec<u32>,
     /// It waits on another step or another waits on it, so it is marked with its position.
@@ -188,6 +245,8 @@ impl RelayStepTrace {
             step,
             over: planned.map.map(|map| map.over),
             part: None,
+            checks: None,
+            verdict: None,
             after: planned.after,
             linked,
             state: StepState::Pending,
@@ -328,6 +387,16 @@ impl RelayStepTrace {
         }
     }
 
+    /// How a run that reported is said to have ended: a check by its verdict.
+    fn answered_as(&self) -> &'static str {
+        match (self.checks, self.verdict) {
+            (None, _) => "Done",
+            (Some(_), Some(RelayVerdict::Accept)) => "Accepted",
+            (Some(_), Some(RelayVerdict::Revise)) => "Revise",
+            (Some(_), None) => "No verdict",
+        }
+    }
+
     /// ` · Done (1 tool use · 9s)` or ` · Failed` once it has ended, for a line that has
     /// no rows beneath it to say so.
     fn ended_tail(&self) -> String {
@@ -335,7 +404,7 @@ impl RelayStepTrace {
             StepState::Finished {
                 elapsed,
                 outcome: RelayStepEnd::Answered { .. },
-            } => format!(" · Done ({})", self.stats(*elapsed)),
+            } => format!(" · {} ({})", self.answered_as(), self.stats(*elapsed)),
             StepState::Finished {
                 outcome: RelayStepEnd::Failed { .. },
                 ..
@@ -396,7 +465,7 @@ impl RelayStepTrace {
                 outcome: RelayStepEnd::Answered { answer_file },
             } => {
                 let done = DetailRow::cut(
-                    format!("Done ({})", self.stats(*elapsed)),
+                    format!("{} ({})", self.answered_as(), self.stats(*elapsed)),
                     theme.meta_style(),
                 );
                 if all {
@@ -522,14 +591,14 @@ fn push_sub_agents(
     let planned: Vec<&RelayStepTrace> = run
         .steps
         .iter()
-        .filter(|step| step.part.is_none())
+        .filter(|step| step.part.is_none() && step.checks.is_none())
         .collect();
     push_steps(out, run, &planned, ended, indent, layout);
 }
 
-/// Draw `steps` of `run`, whose tool call has `ended` or not, `indent` columns in, a map
-/// step's parts under it. A part of a collapsed tree is one line that says how it ended,
-/// with rows beneath it only while it runs.
+/// Draw `steps` of `run`, whose tool call has `ended` or not, `indent` columns in, each
+/// with its parts and its checks under it. A part or a check of a collapsed tree is one
+/// line that says how it ended, with rows beneath it only while it runs.
 fn push_steps(
     out: &mut Vec<Line<'static>>,
     run: &RelayRun,
@@ -552,8 +621,13 @@ fn push_steps(
             format!("{:indent$}{marker:marker_cols$}", ""),
             step.marker_style(layout.theme),
         )];
-        let listed = layout.collapsed && step.part.is_some();
-        let mut tail = format!("{}{}", run.map_progress(step), step.tail(ended));
+        let listed = layout.collapsed && (step.part.is_some() || step.checks.is_some());
+        let mut tail = format!(
+            "{}{}{}",
+            run.map_progress(step),
+            run.review_progress(step),
+            step.tail(ended)
+        );
         if listed {
             tail.push_str(&step.ended_tail());
         }
@@ -571,7 +645,25 @@ fn push_steps(
                 }
             }
         }
+        push_checks(out, run, step, ended, beneath, layout);
     }
+}
+
+/// Draw the checks of the answer of `step`, a step of `run`: all of them in an expanded
+/// tree, and in a collapsed one only while the step is under way.
+fn push_checks(
+    out: &mut Vec<Line<'static>>,
+    run: &RelayRun,
+    step: &RelayStepTrace,
+    ended: bool,
+    indent: usize,
+    layout: TreeLayout<'_>,
+) {
+    if layout.collapsed && !matches!(step.state, StepState::Running { .. }) {
+        return;
+    }
+    let checks: Vec<&RelayStepTrace> = run.checks_of(step.step).collect();
+    push_steps(out, run, &checks, ended, indent, layout);
 }
 
 /// Draw the parts of `map`, a step of `run`: all of them in an expanded tree; in a

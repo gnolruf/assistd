@@ -128,6 +128,26 @@ const DESCRIPTION_MAP: &str = "For the same work on every item of a list, write 
      test\", \"inputs\": [], \"join\": \"...\", \"over\": {\"step\": 1, \"file\": \
      \"tests.txt\"}, \"task\": \"...\"}]}";
 
+const DESCRIPTION_REVIEW: &str = "To have an answer checked before it comes back, give a \
+     step `review`: the `agent` that checks, the `check` its answer must pass, and the most \
+     `rounds`. When the step's sub-agent has answered, a fresh sub-agent of that kind reads \
+     the report, the whole answer and the files, with the step's `inputs` and `sites` when \
+     its kind takes them, and accepts the answer or asks for changes. Its notes then go to \
+     the step's sub-agent, which revises its answer, and a fresh checker reads the new one. \
+     Write `check` as the few things that must hold and can be tested against the sources, \
+     such as that every claim names the file and line it rests on; the checker is shown the \
+     step's task and its answer, so do not repeat them. The step's report gains a `reviewed` \
+     line: accepted after how many rounds, or not accepted, with the last check's notes \
+     under the answer. An answer that was not accepted is still the sub-agent's answer: read \
+     the notes before you rely on it, and continue the sub-agent if what they ask for \
+     matters. Every round is another sub-agent's run and often a revision, so ask for a \
+     review where a wrong answer costs more than that, not on every step. A step with \
+     `over` and a fork take no `review`. Name `review` before `task`, as here:\n\
+     {\"agent\": \"file_review\", \"description\": \"Find the double-upload bug\", \
+     \"inputs\": [\"~/projects/app/src\"], \"review\": {\"agent\": \"file_review\", \"check\": \
+     \"The cause named is in the code at the lines given, and it explains two PUTs with one \
+     request id.\", \"rounds\": 2}, \"task\": \"...\"}";
+
 const DESCRIPTION_CONTINUE: &str = "A report with a `continue` line names its sub-agent, \
      which is kept until this turn ends with what it read, its notes and its files. When a \
      report leaves something out or stopped short, ask that sub-agent rather than starting \
@@ -166,6 +186,12 @@ const SUB_AGENT_MAP: &str = "For the same work on every item of a list, give one
      `task` with its item beneath and the item as a file when it is one, so write `task` \
      for a single item. `join` is the task of the sub-agents that combine the reports into \
      the one the step returns; they see only `join` and the reports.";
+
+const SUB_AGENT_REVIEW: &str = "A step may carry `review`, {\"agent\", \"check\", \"rounds\"}: \
+     once the step's sub-agent has answered, a fresh sub-agent of that kind checks the \
+     answer for `check` and accepts it or asks for changes, which the step's sub-agent then \
+     makes before a fresh checker reads it again. The report says in a `reviewed` line \
+     whether the answer was accepted, with the last check's notes under it when it was not.";
 
 const SUB_AGENT_CONTINUE: &str = "A report with a `continue` line names its sub-agent, which \
      is kept until you give your final message: to ask it more, pass `continue` with that \
@@ -241,10 +267,20 @@ impl RelayTool {
         )
     }
 
+    /// What the model is told of how many rounds a review takes.
+    fn review_rounds_described(&self) -> String {
+        format!(
+            "A review takes at most {} rounds, which is also what it takes when `rounds` is \
+             left out; a check that still asks for changes in the last one ends it as not \
+             accepted.",
+            self.orchestrator.limits().max_review_rounds()
+        )
+    }
+
     fn main_agent_description(&self) -> String {
         let budget = self.orchestrator.subagent_context_tokens();
         format!(
-            "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}{DESCRIPTION_BRIEF}\n{DESCRIPTION_REPORTS}\n{DESCRIPTION_STEPS}\n{DESCRIPTION_MAP}\n{}\n{DESCRIPTION_CONTINUE}\nEach sub-agent's context holds about {}k tokens (roughly {} KB of \
+            "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}{DESCRIPTION_BRIEF}\n{DESCRIPTION_REPORTS}\n{DESCRIPTION_STEPS}\n{DESCRIPTION_MAP}\n{}\n{DESCRIPTION_REVIEW}\n{}\n{DESCRIPTION_CONTINUE}\nEach sub-agent's context holds about {}k tokens (roughly {} KB of \
              text). It can read past that by compacting its history, but loses detail each \
              time, so give each relay about {}k tokens to read at most: check how big the \
              inputs are first (for example with `wc -c`), leave out build output and \
@@ -256,6 +292,7 @@ impl RelayTool {
              true because the task only searches them.",
             self.agents_described(),
             self.plan_sizes_described(),
+            self.review_rounds_described(),
             budget / 1000,
             budget * 4 / 1000,
             self.orchestrator.input_target_tokens() / 1000,
@@ -277,13 +314,14 @@ impl RelayTool {
              with one step that joins the others. A step that fails does not end the \
              others: a later step is told which of its steps gave no report, and the \
              result lists each such step with its error under the reports that came \
-             back.\n{SUB_AGENT_MAP}\n{}\n{SUB_AGENT_CONTINUE}\nGive each \
+             back.\n{SUB_AGENT_MAP}\n{}\n{SUB_AGENT_REVIEW} {}\n{SUB_AGENT_CONTINUE}\nGive each \
              sub-agent about {}k tokens to read at most, and split larger work along its \
              natural parts. A step whose files hold more than about {}k tokens is refused \
              with a list of their largest parts, unless it sets \"search_only\": true \
              because the task only searches them.",
             self.agents_described(),
             self.plan_sizes_described(),
+            self.review_rounds_described(),
             self.orchestrator.input_target_tokens() / 1000,
             self.orchestrator.input_limit_tokens() / 1000,
         )
@@ -311,7 +349,9 @@ impl Tool for RelayTool {
             .iter()
             .map(|spec| spec.name.as_str())
             .collect();
-        let mut step = step_schema(&agents);
+        let max_rounds = self.orchestrator.limits().max_review_rounds();
+        let checkers = agents.clone();
+        let mut step = step_schema(&agents, &checkers, max_rounds);
         step["properties"]["after"] = json!({
             "type": "array",
             "items": {"type": "integer", "minimum": 1},
@@ -322,7 +362,7 @@ impl Tool for RelayTool {
         if self.orchestrator.serves_main_agent() {
             agents.push(FORK_AGENT_NAME);
         }
-        let single = step_schema(&agents);
+        let single = step_schema(&agents, &checkers, max_rounds);
         let mut properties = single["properties"].clone();
         properties["continue"] = json!({
             "type": "string",
@@ -407,8 +447,9 @@ fn handoff_description(text: &str) -> String {
     }
 }
 
-/// The schema of one step run by an agent named in `agents`.
-fn step_schema(agents: &[&str]) -> Value {
+/// The schema of one step run by an agent named in `agents`, whose answer one named in
+/// `checkers` may check over at most `max_rounds` rounds.
+fn step_schema(agents: &[&str], checkers: &[&str], max_rounds: usize) -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -474,6 +515,7 @@ fn step_schema(agents: &[&str]) -> Value {
                 "type": "string",
                 "description": "With `over`: the task that joins the items' reports into one."
             },
+            "review": review_schema(checkers, max_rounds),
             "search_only": {
                 "type": "boolean",
                 "description": "True when the task only searches its inputs, \
@@ -490,6 +532,38 @@ fn step_schema(agents: &[&str]) -> Value {
             }
         },
         "required": ["description", "task", "inputs", "agent"]
+    })
+}
+
+/// The schema of a step's `review`: a check by an agent named in `checkers` over at most
+/// `max_rounds` rounds.
+fn review_schema(checkers: &[&str], max_rounds: usize) -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "agent": {
+                "type": "string",
+                "enum": checkers,
+                "description": "The kind of sub-agent that checks the answer."
+            },
+            "check": {
+                "type": "string",
+                "description": "What the answer must pass: the few things that \
+                                must hold, each testable against the sources."
+            },
+            "rounds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": max_rounds,
+                "description": "The most rounds, each a check and, when it asks \
+                                for changes, a revision. Left out, the most allowed."
+            }
+        },
+        "required": ["agent", "check"],
+        "description": "Has the step's answer checked by fresh sub-agents before \
+                        the step ends, and revised by its own sub-agent on what \
+                        they ask for. Not with `over`."
     })
 }
 
@@ -2224,6 +2298,154 @@ pub(crate) mod tests {
         );
         assert!(on_item("the preface").ends_with("> the preface"));
         assert!(on_item("/etc/hostname").ends_with("> /etc/hostname"));
+    }
+
+    /// A checker that reports `notes` and, asked for its verdict, gives `verdict`.
+    fn checker_saying(notes: &str, verdict: &str) -> Arc<ScriptedBackend> {
+        let verdict = json!({ "verdict": verdict }).to_string();
+        Arc::new(
+            ScriptedBackend::default()
+                .then_replying(notes)
+                .answering_schemas(verdict),
+        )
+    }
+
+    fn saved_answers(dir: &Path) -> usize {
+        let sessions = std::fs::read_dir(dir.join("answers-host-free")).unwrap();
+        sessions
+            .flat_map(|session| std::fs::read_dir(session.unwrap().path()).unwrap())
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_reviewed_step_is_revised_on_a_checkers_notes_until_one_accepts_or_the_rounds_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let reviewed = |rounds: u32| {
+            json!({
+                "description": "find it",
+                "task": "find the cause\nof the race",
+                "inputs": [],
+                "agent": "file_review",
+                "review": {"agent": "file_review", "check": "the line exists", "rounds": rounds},
+            })
+        };
+        let worker = Arc::new(ScriptedBackend::new([
+            Step::reply("The lock is missing at cache.rs:12."),
+            Step::reply("The lock is missing at cache.rs:21."),
+        ]));
+        let checkers = [
+            checker_saying("Line 12 is a comment; the write is at line 21.", "revise"),
+            checker_saying("Line 21 holds the write.", "accept"),
+        ];
+        let sub_agents = [worker.clone(), checkers[0].clone(), checkers[1].clone()];
+        let relay = relay_tool(&sub_agents_handed_out(&sub_agents), dir.path());
+
+        let output = relay
+            .invoke(&TurnContext::default(), reviewed(3))
+            .await
+            .unwrap();
+
+        let result = &output.output;
+        assert!(
+            result.contains("> reviewed: accepted after 2 rounds\n")
+                && result.contains("> The lock is missing at cache.rs:21.")
+                && !result.contains("cache.rs:12"),
+            "{result}"
+        );
+        let [task, revision] = worker.seen().users.try_into().unwrap();
+        assert_eq!(task, "find the cause\nof the race");
+        assert!(
+            revision.contains("> Line 12 is a comment; the write is at line 21."),
+            "{revision}"
+        );
+        let [first, second] = checkers.map(|checker| checker.seen().users.concat());
+        assert!(
+            first.contains("\n> find the cause\n> of the race\n")
+                && first.contains("\nthe line exists\n")
+                && first.contains("[report of step 1]")
+                && first.contains("> The lock is missing at cache.rs:12."),
+            "{first}"
+        );
+        assert!(
+            second.contains("> The lock is missing at cache.rs:21.")
+                && second.contains("[report of the check before yours]")
+                && second.contains("> Line 12 is a comment"),
+            "{second}"
+        );
+        assert_eq!(
+            saved_answers(dir.path()),
+            3,
+            "the answer the revision replaced is deleted"
+        );
+
+        let worker = Arc::new(ScriptedBackend::default().then_replying("It is at cache.rs:12."));
+        let sub_agents = [
+            worker.clone(),
+            checker_saying("Line 12 is a comment.", "revise"),
+        ];
+        let relay = relay_tool(&sub_agents_handed_out(&sub_agents), dir.path());
+
+        let output = relay
+            .invoke(&TurnContext::default(), reviewed(1))
+            .await
+            .unwrap();
+
+        let result = &output.output;
+        assert!(
+            result.contains("> reviewed: not accepted after 1 round, the most this review takes")
+                && result.contains("> It is at cache.rs:12.")
+                && result.contains("> [notes of the last check")
+                && result.contains("> Line 12 is a comment."),
+            "{result}"
+        );
+        assert_eq!(
+            worker.seen().users.len(),
+            1,
+            "no round was left to revise in"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_review_on_a_map_step_by_an_unknown_agent_or_over_too_many_rounds_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = Arc::new(ScriptedBackend::default());
+        let relay = relay_tool(&parent, dir.path());
+        let step = |review: Value, over: Value| {
+            let join = if over.is_null() {
+                Value::Null
+            } else {
+                json!("merge")
+            };
+            json!({
+                "description": "d",
+                "task": "t",
+                "inputs": [],
+                "agent": "file_review",
+                "review": review,
+                "over": over,
+                "join": join,
+            })
+        };
+        let by = |agent: &str, rounds: u32| json!({"agent": agent, "check": "c", "rounds": rounds});
+        for (review, over, refusal) in [
+            (by("file_review", 1), json!(["a", "b"]), "takes no `review`"),
+            (by("fork", 1), Value::Null, "`review.agent` must be one of"),
+            (by("file_review", 4), Value::Null, "`review.rounds` must be"),
+            (
+                json!({"agent": "file_review"}),
+                Value::Null,
+                "`review.check`",
+            ),
+        ] {
+            let refused = relay
+                .invoke(&TurnContext::default(), step(review, over))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&refused, ToolError::InvalidArgs(message) if message.contains(refusal)),
+                "{refused:?}"
+            );
+        }
     }
 
     fn sub_agent_failing_with(error: LlmError) -> Arc<ScriptedBackend> {

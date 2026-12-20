@@ -10,7 +10,7 @@ use crate::{
     AgentId, Component, ComponentReadiness, ConfirmSource, DocumentActivity, DocumentPass,
     DocumentPassCounts, DocumentRootStatus, ListenPhase, McpServerState, McpTransportKind,
     ModeRecommendation, OfferedAgent, PageTranscriptionStatus, PermissionMode, Plan, PresenceState,
-    Question, RelayStepEnd, RelayStepPlan, SearchPlace, StartupComponent, StatusKind,
+    Question, RelayStepEnd, RelayStepPlan, RelayVerdict, SearchPlace, StartupComponent, StatusKind,
     StatusSeverity, TaskId, TaskName, TaskPrompt, TaskQueueSnapshot, TaskRunId, TaskRunRecord,
     TaskRunState, TaskRunSummary, TaskSpec, TokenRevocation, ToolReport, VoiceCaptureState,
 };
@@ -141,6 +141,8 @@ impl Event {
             EventBody::ContextSize { .. } => EventKind::ContextSize,
             EventBody::RelayPlanned { .. }
             | EventBody::RelayMapExpanded { .. }
+            | EventBody::RelayCheckPlanned { .. }
+            | EventBody::RelayCheckVerdict { .. }
             | EventBody::RelayStepStarted { .. }
             | EventBody::RelayStepEnded { .. } => EventKind::Relay,
             EventBody::TaskQueue { .. } => EventKind::TaskQueue,
@@ -340,6 +342,13 @@ pub enum EventBody {
         step: u32,
         parts: Vec<RelayStepPlan>,
     },
+    /// The answer of step `step` of that relay's plan is checked by `check`, which starts
+    /// and ends as steps do, numbered on from the last step or part announced. Between its
+    /// checks the step's sub-agent revises the answer, and the step ends after the last.
+    RelayCheckPlanned { step: u32, check: RelayStepPlan },
+    /// Run `check` of that relay, the check of a step's answer, gave `verdict`. A check
+    /// that ends without one gave none.
+    RelayCheckVerdict { check: u32, verdict: RelayVerdict },
     /// Step `step` of that relay's plan, counted from 1, handed its task to `sub_agent`,
     /// whose output follows in events whose `agent` is this event's with `sub_agent` added.
     /// A step that ended as failed may start once more, with a new `sub_agent`.

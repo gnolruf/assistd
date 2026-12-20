@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Access, Component, RelayStepEnd, RelayStepPlan, StatusKind, StatusSeverity, ToolReport,
+    Access, Component, RelayStepEnd, RelayStepPlan, RelayVerdict, StatusKind, StatusSeverity,
+    ToolReport,
 };
 
 /// A sub-agent of one agent's turn, numbered from 1 in the order that agent started them.
@@ -82,6 +83,11 @@ pub enum LlmEvent {
         step: u32,
         parts: Vec<RelayStepPlan>,
     },
+    /// The answer of step `step` of the running relay's plan is checked by `check`, a run
+    /// numbered on from the last step or part announced. The step ends after its checks.
+    RelayCheckPlanned { step: u32, check: RelayStepPlan },
+    /// Run `check`, the check of a step's answer, gave `verdict`.
+    RelayCheckVerdict { check: u32, verdict: RelayVerdict },
     /// Step `step` of the running relay's plan, counted from 1, handed its task to
     /// sub-agent `agent`. A step that ended as failed may start once more, with a new one.
     RelayStepStarted { step: u32, agent: AgentId },

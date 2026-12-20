@@ -1,7 +1,8 @@
 //! Running a plan: each step a sub-agent started in a new quarantine once the earlier
 //! steps it names have ended, handed their reports, as many at once as have a lane, and
 //! one that fails leaving the others going. A map step is a sub-agent per item of its
-//! list, then those that join their reports.
+//! list, then those that join their reports, and a step with a review ends once its
+//! answer has been checked.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Write as _};
@@ -38,11 +39,18 @@ use super::lane::{Seat, Seats};
 use super::map::{self, Item, ListFile, Map, Over, Part, SeenFiles, Written, check_items};
 use super::quarantined::{SubAgentWorld, mounted_at, outside_quarantine, subagent_host_reads};
 use super::report::{
-    RelayReport, Returned, StepReport, SubAgentError, render_sharing, report_of, step_named,
+    RelayReport, Returned, Reviewed, StepReport, SubAgentError, render_sharing, report_of,
+    step_named,
 };
 use super::{CallEnd, Orchestrator, RESULT_PERCENT};
 use crate::agent::kept::{self, SubAgent};
 use crate::agent::{AgentEnd, AgentTask, Permissions};
+
+use review::ReviewedStep;
+
+mod review;
+
+pub(super) use review::Review;
 
 /// Introduces the reports a step is handed in its task.
 const HANDOFF_INTRO: &str = "Earlier steps of this plan gave the reports below, each under \
@@ -234,7 +242,7 @@ impl Display for PlanFailed {
 
 /// What a step hands a later one: its report, whether its history read this machine,
 /// which the report and the files it left could then carry, and what it was shown.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Handoff {
     report: RelayReport,
     read_host: bool,
@@ -282,15 +290,13 @@ impl StepLinks {
     fn saved(&self) -> Vec<(String, Vec<PathBuf>)> {
         self.handed
             .iter()
-            .map(|handed| {
-                let saved = handed.handoff.report.saved_paths().collect();
-                (handed.named.clone(), saved)
-            })
+            .map(|handed| (handed.named.clone(), handed.handoff.report.saved_paths()))
             .collect()
     }
 }
 
-/// Where a step stands in its plan, counted from 1, and a part of a map step in its step.
+/// Where a step stands in its plan, counted from 1, and a part of a map step or a check
+/// of its answer in its step.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StepPosition {
     pub(super) step: usize,
@@ -317,6 +323,7 @@ impl StepPosition {
         let part = self.part.map(|part| match part.kind {
             PartKind::Item { item, items } => format!("item {item} of {items}"),
             PartKind::Join => "joining its items' reports".to_string(),
+            PartKind::Check { round } => format!("check of round {round}"),
         });
         let lead: Vec<String> = step.into_iter().chain(part).collect();
         if lead.is_empty() {
@@ -327,7 +334,7 @@ impl StepPosition {
     }
 }
 
-/// Where a part stands in its map step.
+/// Where a part stands in its map step, or a check in its step's review.
 #[derive(Debug, Clone, Copy)]
 struct PartPosition {
     /// The number events give it, which follows on from the plan's steps.
@@ -343,13 +350,17 @@ enum PartKind {
         items: usize,
     },
     Join,
+    /// The check of a step's answer in round `round` of its review, counted from 1.
+    Check {
+        round: usize,
+    },
 }
 
 /// A run that reported: what it hands on, and its sub-agent when the run ended with the
 /// model's own answer, which is when its history can take another turn.
 #[derive(Debug)]
 pub(super) struct StepRun {
-    handoff: Handoff,
+    handoff: Arc<Handoff>,
     sub_agent: Option<SubAgent>,
 }
 
@@ -357,13 +368,25 @@ impl StepRun {
     /// The run's report. Its sub-agent, if the run left one to continue, is kept by the
     /// calling run under `name`, or a new name without one, which the report then gives.
     pub(super) fn into_report(self, name: Option<String>) -> RelayReport {
-        let report = self.handoff.report;
+        let report = Arc::unwrap_or_clone(self.handoff).report;
         match self
             .sub_agent
             .and_then(|sub_agent| kept::keep(name, sub_agent))
         {
             Some(name) => report.continued_as(name),
             None => report,
+        }
+    }
+
+    /// This run with its report saying the review of its answer ended as `reviewed`.
+    fn reviewed(self, reviewed: Reviewed) -> Self {
+        let handoff = Arc::unwrap_or_clone(self.handoff);
+        Self {
+            handoff: Arc::new(Handoff {
+                report: handoff.report.reviewed(reviewed),
+                ..handoff
+            }),
+            sub_agent: self.sub_agent,
         }
     }
 }
@@ -437,6 +460,8 @@ pub(super) struct Assignment {
     pub(super) sites: Vec<HostName>,
     /// The one of a map step's items it is run on.
     pub(super) item: Option<Item>,
+    /// How its answer is checked before its step ends; never set on a part or a check.
+    pub(super) review: Option<Review>,
 }
 
 /// A map step about to run: how its reports are joined, and where its items come from.
@@ -789,10 +814,7 @@ impl PlanRun<'_> {
         let mut outcome = self
             .run_once(&work, position, &links, &seat, &mut touched)
             .await;
-        if let Err(failed) = &outcome
-            && failed.source.failed_by_server()
-        {
-            info!(target: "assistd::relay", error = %failed, "run failed by the model server; starting it once more");
+        if starts_once_more(&outcome) {
             outcome = self
                 .run_once(&work, position, &links, &seat, &mut touched)
                 .await;
@@ -808,7 +830,7 @@ impl PlanRun<'_> {
 
     /// Count a run that ended with `outcome` among those in a row the model server
     /// failed: a report ends the row, and a failure of the run's own leaves it.
-    fn count_server_failure(&self, outcome: &Result<StepRun, StepFailed>) {
+    fn count_server_failure<Reported>(&self, outcome: &Result<Reported, StepFailed>) {
         match outcome {
             Ok(_) => self.server_failures.store(0, Ordering::Relaxed),
             Err(failed) if failed.source.failed_by_server() => {
@@ -818,7 +840,8 @@ impl PlanRun<'_> {
         }
     }
 
-    /// Run a new sub-agent on `work` in `seat` as the run at `position`.
+    /// Run a new sub-agent on `work` in `seat` as the run at `position`, which ends once
+    /// the answer it reports has been through the review `work` carries, if any.
     async fn run_once(
         &self,
         work: &Assignment,
@@ -827,9 +850,24 @@ impl PlanRun<'_> {
         seat: &Seat<'_>,
         touched: &mut Vec<Access>,
     ) -> Result<StepRun, StepFailed> {
-        run_as_step(position, work.spec.name.as_str(), self.turn, |agent| {
-            self.orchestrator
+        let kind = work.spec.name.as_str();
+        run_as_step(position, kind, self.turn, move |agent| async move {
+            let run = self
+                .orchestrator
                 .run_subagent(work, links, agent, seat, self.turn, touched)
+                .await?;
+            let Some(review) = &work.review else {
+                return Ok(run);
+            };
+            let step = ReviewedStep {
+                plan: self,
+                work,
+                review,
+                position,
+                agent,
+                seat,
+            };
+            Ok(step.review(run, touched).await)
         })
         .await
     }
@@ -892,11 +930,11 @@ impl Orchestrator {
         let report = shown_to_caller(report, turn).await?;
         let seen = SeenFiles::of(&sub_agent.quarantine);
         Ok(StepRun {
-            handoff: Handoff {
+            handoff: Arc::new(Handoff {
                 report,
                 read_host,
                 seen,
-            },
+            }),
             sub_agent: answered.then_some(sub_agent),
         })
     }
@@ -1186,7 +1224,7 @@ where
         ended.failed_parts.extend(run.failed_parts);
         match run.outcome {
             Ok(reported) if handed_on(run.number) => {
-                handed.insert(run.number, Ok(Arc::new(reported.handoff)));
+                handed.insert(run.number, Ok(reported.handoff));
             }
             Ok(reported) => {
                 ended.reported.insert(run.number, reported);
@@ -1257,25 +1295,47 @@ async fn shown_to_caller(
     report: RelayReport,
     turn: &TurnContext,
 ) -> Result<RelayReport, QuarantineError> {
-    let Some(caller) = turn.quarantine().cloned() else {
-        return Ok(report);
-    };
-    let saved: Vec<PathBuf> = report.saved_paths().collect();
+    match turn.quarantine() {
+        Some(caller) => shown_in(&report, Arc::clone(caller)).await,
+        None => Ok(report),
+    }
+}
+
+/// `report` as the agent in `quarantine` is shown it: its saved answer and kept directory
+/// mounted among that agent's inputs, and named where it sees them.
+async fn shown_in(
+    report: &RelayReport,
+    quarantine: Arc<Quarantine>,
+) -> Result<RelayReport, QuarantineError> {
+    let saved = report.saved_on_host();
     let seen = on_blocking_pool(move || {
         saved
             .into_iter()
-            .map(|saved| Ok((caller.show_also(&saved)?, saved)))
+            .map(|(named, on_host)| Ok((named, quarantine.show_also(&on_host)?)))
             .collect::<Result<Vec<_>, QuarantineError>>()
     })
     .await?;
     Ok(report.relocated(|saved| {
         seen.iter()
-            .find(|(_, on_host)| on_host == saved)
-            .map_or_else(|| saved.to_path_buf(), |(seen_at, _)| seen_at.clone())
+            .find(|(named, _)| named == saved)
+            .map_or_else(|| saved.to_path_buf(), |(_, seen_at)| seen_at.clone())
     }))
 }
 
-/// Run `run` under its own span as the step or part at `position` of a call of `turn`,
+/// Whether a run that ended with `outcome` is started once more: the model server failed
+/// it, so a fresh one may report.
+fn starts_once_more<Reported>(outcome: &Result<Reported, StepFailed>) -> bool {
+    let Err(failed) = outcome else {
+        return false;
+    };
+    let by_server = failed.source.failed_by_server();
+    if by_server {
+        info!(target: "assistd::relay", error = %failed, "run failed by the model server; starting it once more");
+    }
+    by_server
+}
+
+/// Run `run` under its own span as the step, part or check at `position` of a call of `turn`,
 /// handed to a new sub-agent of `turn` of the kind named `kind`, telling `turn` when it
 /// starts and how it ends.
 pub(super) async fn run_as_step<F, Fut, Reported>(

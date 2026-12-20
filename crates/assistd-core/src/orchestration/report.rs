@@ -15,7 +15,7 @@ use assistd_tools::MountedInput;
 use assistd_tools::policy::on_blocking_pool;
 use assistd_utils::text::{human_size, is_format, is_line_separator, neutralise_template_tokens};
 
-use super::answers::create_saved_file;
+use super::answers::{create_saved_file, kept_out_dir};
 use super::artifacts::OutFiles;
 use crate::agent::{AgentEnd, AgentOutcome, Written};
 
@@ -33,6 +33,10 @@ const NOTES_HEADING: &str =
 
 /// Heads the message in a saved answer that also holds working notes.
 const MESSAGE_HEADING: &str = "[last message]";
+
+/// Most tokens of a check's notes shown under the answer they are about, which is what
+/// a checker is told its report is sure to be shown at.
+pub(super) const CHECK_NOTES_TOKENS: u32 = 400;
 
 /// Why a sub-agent run ended with nothing to report.
 #[derive(Debug, Error)]
@@ -133,10 +137,85 @@ impl Shortfall {
     }
 }
 
-/// A sub-agent's last message, how its run ended, how many times the run's history was
-/// compacted, the file the whole message was saved to after its working notes, what was
-/// kept of its `out` directory, and the name its sub-agent can be continued under, if it
-/// was kept. The files are named as whoever is shown the report sees them.
+/// How the review of a step's answer ended, after `rounds` checks of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Reviewed {
+    pub(super) rounds: usize,
+    pub(super) end: ReviewEnd,
+}
+
+impl Reviewed {
+    /// The report's `reviewed` line.
+    fn line(&self) -> String {
+        let rounds = match self.rounds {
+            1 => "1 round".to_string(),
+            rounds => format!("{rounds} rounds"),
+        };
+        let round = self.rounds;
+        match &self.end {
+            ReviewEnd::Accepted => format!("reviewed: accepted after {rounds}"),
+            ReviewEnd::ChangesAsked {
+                unrevised: None, ..
+            } => format!(
+                "reviewed: not accepted after {rounds}, the most this review takes; the \
+                 last check's notes follow the answer"
+            ),
+            ReviewEnd::ChangesAsked {
+                unrevised: Some(why),
+                ..
+            } => format!(
+                "reviewed: not accepted in round {round}, and the answer was not revised: \
+                 {why}; that check's notes follow the answer"
+            ),
+            ReviewEnd::NoVerdict(why) => {
+                format!("reviewed: not finished, the check of round {round} gave no verdict: {why}")
+            }
+        }
+    }
+
+    /// The report of the last check, when the answer lacks the changes it asked for.
+    fn notes(&self) -> Option<&RelayReport> {
+        match &self.end {
+            ReviewEnd::ChangesAsked { notes, .. } => Some(notes),
+            ReviewEnd::Accepted | ReviewEnd::NoVerdict(_) => None,
+        }
+    }
+
+    /// This with the files of the last check's report named where `seen_at` puts them.
+    fn relocated(&self, seen_at: &dyn Fn(&Path) -> PathBuf) -> Self {
+        let end = match &self.end {
+            ReviewEnd::ChangesAsked { notes, unrevised } => ReviewEnd::ChangesAsked {
+                notes: Box::new(notes.relocated_by(seen_at)),
+                unrevised: *unrevised,
+            },
+            end @ (ReviewEnd::Accepted | ReviewEnd::NoVerdict(_)) => end.clone(),
+        };
+        Self {
+            rounds: self.rounds,
+            end,
+        }
+    }
+}
+
+/// How the last round of a review ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ReviewEnd {
+    /// Its check accepted the answer.
+    Accepted,
+    /// Its check asked for changes, in `notes`, that the answer does not have: no round
+    /// was left to make them in, or the answer was not revised, for the reason `unrevised`
+    /// gives.
+    ChangesAsked {
+        notes: Box<RelayReport>,
+        unrevised: Option<&'static str>,
+    },
+    /// Its check gave no verdict, for this reason.
+    NoVerdict(&'static str),
+}
+
+/// A sub-agent's last message, how its run and its review ended, the file the whole
+/// message was saved to, what was kept of its `out` directory, and the name its sub-agent
+/// can be continued under. The files are named as whoever is shown the report sees them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RelayReport {
     status: RelayStatus,
@@ -147,6 +226,7 @@ pub(super) struct RelayReport {
     /// The saved answer as the report names it.
     artifacts: PathBuf,
     out: OutFiles,
+    reviewed: Option<Reviewed>,
     continues: Option<String>,
 }
 
@@ -166,7 +246,16 @@ impl RelayReport {
             artifacts: saved_as.clone(),
             saved_as,
             out: OutFiles::default(),
+            reviewed: None,
             continues: None,
+        }
+    }
+
+    /// This report saying its answer's review ended as `reviewed`.
+    pub(super) fn reviewed(self, reviewed: Reviewed) -> Self {
+        Self {
+            reviewed: Some(reviewed),
+            ..self
         }
     }
 
@@ -200,18 +289,45 @@ impl RelayReport {
     }
 
     /// What of the run is saved for a later step to be handed: the answer file, and the
-    /// directory of the files kept of its `out` when any was.
-    pub(super) fn saved_paths(&self) -> impl Iterator<Item = PathBuf> {
+    /// directory of the files kept of its `out` when any was; then the same of the last
+    /// check of its answer, when the report carries that check's notes.
+    pub(super) fn saved_paths(&self) -> Vec<PathBuf> {
+        let notes = self.check_notes();
+        let own = self.own_saved().map(Path::to_path_buf);
+        own.chain(notes.into_iter().flat_map(Self::saved_paths))
+            .collect()
+    }
+
+    /// The answer file and the kept directory, each as the report names it and as it is
+    /// on this machine, then those of the check whose notes it carries.
+    pub(super) fn saved_on_host(&self) -> Vec<(PathBuf, PathBuf)> {
+        let notes = self.check_notes();
+        let on_host = [self.saved_as.clone(), kept_out_dir(&self.saved_as)];
+        let own = self.own_saved().map(Path::to_path_buf).zip(on_host);
+        own.chain(notes.into_iter().flat_map(Self::saved_on_host))
+            .collect()
+    }
+
+    fn check_notes(&self) -> Option<&Self> {
+        self.reviewed.as_ref().and_then(Reviewed::notes)
+    }
+
+    /// The answer file, and the kept directory when any file was kept, as the report
+    /// names them.
+    fn own_saved(&self) -> impl Iterator<Item = &Path> {
         [Some(self.artifacts.as_path()), self.out.dir()]
             .into_iter()
             .flatten()
-            .map(Path::to_path_buf)
     }
 
     /// This report with the answer file and the kept directory each named where `seen_at`
-    /// puts it, such as where a later step or a calling sub-agent sees them, in the
-    /// answer's paths to the kept files too.
+    /// puts it, such as where a later step sees them, in the answer's paths to the kept
+    /// files too, and the same for the check whose notes it carries.
     pub(super) fn relocated(&self, seen_at: impl Fn(&Path) -> PathBuf) -> Self {
+        self.relocated_by(&seen_at)
+    }
+
+    fn relocated_by(&self, seen_at: &dyn Fn(&Path) -> PathBuf) -> Self {
         let (out, answer) = match self.out.dir() {
             Some(dir) => {
                 let out = self.out.relocated(seen_at(dir));
@@ -227,6 +343,10 @@ impl RelayReport {
             saved_as: self.saved_as.clone(),
             artifacts: seen_at(&self.artifacts),
             out,
+            reviewed: self
+                .reviewed
+                .as_ref()
+                .map(|reviewed| reviewed.relocated(seen_at)),
             continues: self.continues.clone(),
         }
     }
@@ -249,31 +369,55 @@ impl RelayReport {
         }
     }
 
-    /// The tokens the answer takes when shown whole.
+    /// The report's `reviewed` line, which a report of an answer no checker read lacks.
+    fn reviewed_line(&self) -> String {
+        self.reviewed
+            .as_ref()
+            .map_or_else(String::new, |reviewed| format!("\n{}", reviewed.line()))
+    }
+
+    /// The last check's report as the notes under the answer, shown up to
+    /// `budget_tokens`; `None` unless the answer lacks the changes that check asked for.
+    fn notes_shown(&self, budget_tokens: u32) -> Option<String> {
+        let notes = self.check_notes()?;
+        let text = sanitised(&notes.answer);
+        let shown = head_within(&text, bytes_of(budget_tokens.min(CHECK_NOTES_TOKENS)));
+        let cut = if shown.len() < text.len() {
+            ", cut here"
+        } else {
+            ""
+        };
+        Some(format!(
+            "[notes of the last check{cut}: written by the sub-agent that checked the answer \
+             above. The whole of them is in {}]\n{shown}",
+            notes.artifacts.display()
+        ))
+    }
+
+    /// The tokens the answer takes when shown whole, with the notes under it.
     fn answer_tokens(&self) -> u32 {
-        let tokens = sanitised(&self.answer).len().div_ceil(BYTES_PER_TOKEN);
-        u32::try_from(tokens).unwrap_or(u32::MAX)
+        let notes = self.check_notes();
+        let notes_tokens = notes.map_or(0, |notes| tokens_of(&notes.answer));
+        tokens_of(&self.answer).saturating_add(notes_tokens.min(CHECK_NOTES_TOKENS))
     }
 
     /// The report as tool-result text: an untrusted-data header, every line quoted with
-    /// `> `, a `compacted` line when the run compacted its history, the kept files under
-    /// the `artifacts` line, a `continue` line when the sub-agent was kept, and an end
-    /// marker. The answer is sanitised and cut at a line near `budget_tokens`, then a
-    /// line says what is left.
+    /// `> `, and an end marker. The answer is sanitised and cut at a line near
+    /// `budget_tokens`, less what an unmet check's notes take under it.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
+        let notes = self.notes_shown(budget_tokens / 2);
+        let notes_bytes = notes.as_ref().map_or(0, String::len);
         let answer = sanitised(&self.answer);
-        let budget = usize::try_from(budget_tokens)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(BYTES_PER_TOKEN);
-        let shown = head_within(&answer, budget);
+        let shown = head_within(&answer, bytes_of(budget_tokens).saturating_sub(notes_bytes));
         let artifacts = self.artifacts.display();
         let continues = self
             .continues
             .as_ref()
             .map_or_else(String::new, |name| format!("\ncontinue: {name}"));
         let mut body = format!(
-            "{}{}\nartifacts: {artifacts}{}{continues}\n\n{shown}",
+            "{}{}{}\nartifacts: {artifacts}{}{continues}\n\n{shown}",
             self.status.lines(),
+            self.reviewed_line(),
             self.compacted_line(),
             self.out.lines()
         );
@@ -286,6 +430,9 @@ impl RelayReport {
                 human_size(left.len() as u64),
                 left.lines().count()
             );
+        }
+        if let Some(notes) = notes {
+            let _ = write!(body, "\n\n{notes}");
         }
         quoted(&body)
     }
@@ -457,6 +604,19 @@ fn saved_answer(written: &Written) -> String {
     saved.push_str(&message);
     saved.push('\n');
     saved
+}
+
+/// The tokens `text` takes once sanitised, by the history's own estimate.
+fn tokens_of(text: &str) -> u32 {
+    let tokens = sanitised(text).len().div_ceil(BYTES_PER_TOKEN);
+    u32::try_from(tokens).unwrap_or(u32::MAX)
+}
+
+/// The bytes of text `tokens` are taken to hold.
+fn bytes_of(tokens: u32) -> usize {
+    usize::try_from(tokens)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(BYTES_PER_TOKEN)
 }
 
 /// The start of `text` that fits `max_bytes`, ending at a line's end unless its

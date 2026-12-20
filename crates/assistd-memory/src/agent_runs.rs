@@ -3,12 +3,12 @@
 
 use chrono::{DateTime, Utc};
 
-use assistd_ipc::{RelayMap, RelayStepEnd};
+use assistd_ipc::{RelayMap, RelayStepEnd, RelayVerdict};
 
 use crate::{BranchSummary, PersistedMessage, ToolTrace};
 
 /// One sub-agent run a tool call planned: the plan's steps in order, then the parts its
-/// map steps turned into, numbered on from the steps.
+/// map steps turned into and the checks of its steps' answers, numbered on from the steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedAgentRun {
     pub kind: RunKind,
@@ -32,6 +32,12 @@ pub enum RunKind {
     Map(RelayMap),
     /// One sub-agent run of the map step numbered `of`.
     Part { of: u32 },
+    /// One check of the answer of the step numbered `of`, and what it made of the answer;
+    /// `None` when it ended without saying.
+    Check {
+        of: u32,
+        verdict: Option<RelayVerdict>,
+    },
 }
 
 /// A sub-agent run that started: how it ended, what it cost, and its history.

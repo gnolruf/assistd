@@ -48,6 +48,10 @@ pub struct AgentsConfig {
     /// own. A map over more is refused before any of it starts; `1` runs a map as one
     /// step.
     pub max_map_items: Bounded<1, 1000>,
+    /// Most rounds one step's review may take, `1..=10`, each a checker's run and, when
+    /// it asks for changes, another turn of the step's sub-agent. `1` checks an answer
+    /// once and has nothing revised.
+    pub max_review_rounds: Bounded<1, 10>,
 }
 
 impl DescribeSettings for AgentsConfig {
@@ -60,6 +64,10 @@ impl DescribeSettings for AgentsConfig {
             "most items in a map step",
             "A step run over a longer list is refused; each item is a sub-agent run"
         ),
+        max_review_rounds => (
+            "most rounds of a review",
+            "Times a checker may read one step's answer; a round that asks for changes has it revised"
+        ),
     }
 }
 
@@ -68,6 +76,7 @@ impl Default for AgentsConfig {
         Self {
             max_plan_steps: bounded(50),
             max_map_items: bounded(100),
+            max_review_rounds: bounded(3),
         }
     }
 }
