@@ -236,10 +236,10 @@ impl ReviewedStep<'_> {
                 Err(failed) => break ReviewEnd::NoVerdict(failed.source.told()),
             };
             if round == self.review.rounds {
-                break changes_asked(&notes, None);
+                break changes_asked(notes, None);
             }
             if let Err(why) = self.revise(&mut run, &notes, touched).await {
-                break changes_asked(&notes, Some(why));
+                break changes_asked(notes, Some(why));
             }
             earlier = Some(notes);
             round += 1;
@@ -409,9 +409,9 @@ impl ReviewedStep<'_> {
 /// How a review ends when its last check asked for the changes in `notes` and the answer
 /// does not have them: no round was left, or it was not revised for the reason `unrevised`
 /// gives.
-fn changes_asked(notes: &Handoff, unrevised: Option<&'static str>) -> ReviewEnd {
+fn changes_asked(notes: Arc<Handoff>, unrevised: Option<&'static str>) -> ReviewEnd {
     ReviewEnd::ChangesAsked {
-        notes: Box::new(notes.report.clone()),
+        notes: Box::new(Arc::unwrap_or_clone(notes).report),
         unrevised,
     }
 }

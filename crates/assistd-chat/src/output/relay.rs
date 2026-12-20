@@ -147,14 +147,10 @@ impl RelayRun {
     /// round 2` while that runs, then what it made of the answer. Nothing for a step no
     /// check was announced for.
     fn review_progress(&self, step: &RelayStepTrace) -> String {
-        let (rounds, Some(latest)) = self
-            .checks_of(step.step)
-            .fold((0usize, None), |(rounds, _), check| {
-                (rounds + 1, Some(check))
-            })
-        else {
+        let Some((earlier, latest)) = self.checks_of(step.step).enumerate().last() else {
             return String::new();
         };
+        let rounds = earlier + 1;
         let after = match rounds {
             1 => "after 1 round".to_string(),
             rounds => format!("after {rounds} rounds"),

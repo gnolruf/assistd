@@ -292,7 +292,7 @@ impl RelayReport {
     /// directory of the files kept of its `out` when any was; then the same of the last
     /// check of its answer, when the report carries that check's notes.
     pub(super) fn saved_paths(&self) -> Vec<PathBuf> {
-        let notes = self.reviewed.as_ref().and_then(Reviewed::notes);
+        let notes = self.check_notes();
         let own = self.own_saved().map(Path::to_path_buf);
         own.chain(notes.into_iter().flat_map(Self::saved_paths))
             .collect()
@@ -301,11 +301,15 @@ impl RelayReport {
     /// The answer file and the kept directory, each as the report names it and as it is
     /// on this machine, then those of the check whose notes it carries.
     pub(super) fn saved_on_host(&self) -> Vec<(PathBuf, PathBuf)> {
-        let notes = self.reviewed.as_ref().and_then(Reviewed::notes);
+        let notes = self.check_notes();
         let on_host = [self.saved_as.clone(), kept_out_dir(&self.saved_as)];
         let own = self.own_saved().map(Path::to_path_buf).zip(on_host);
         own.chain(notes.into_iter().flat_map(Self::saved_on_host))
             .collect()
+    }
+
+    fn check_notes(&self) -> Option<&Self> {
+        self.reviewed.as_ref().and_then(Reviewed::notes)
     }
 
     /// The answer file, and the kept directory when any file was kept, as the report
@@ -375,7 +379,7 @@ impl RelayReport {
     /// The last check's report as the notes under the answer, shown up to
     /// `budget_tokens`; `None` unless the answer lacks the changes that check asked for.
     fn notes_shown(&self, budget_tokens: u32) -> Option<String> {
-        let notes = self.reviewed.as_ref().and_then(Reviewed::notes)?;
+        let notes = self.check_notes()?;
         let text = sanitised(&notes.answer);
         let shown = head_within(&text, bytes_of(budget_tokens.min(CHECK_NOTES_TOKENS)));
         let cut = if shown.len() < text.len() {
@@ -392,7 +396,7 @@ impl RelayReport {
 
     /// The tokens the answer takes when shown whole, with the notes under it.
     fn answer_tokens(&self) -> u32 {
-        let notes = self.reviewed.as_ref().and_then(Reviewed::notes);
+        let notes = self.check_notes();
         let notes_tokens = notes.map_or(0, |notes| tokens_of(&notes.answer));
         tokens_of(&self.answer).saturating_add(notes_tokens.min(CHECK_NOTES_TOKENS))
     }

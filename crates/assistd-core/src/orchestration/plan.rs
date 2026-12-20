@@ -377,9 +377,7 @@ impl StepRun {
             None => report,
         }
     }
-}
 
-impl StepRun {
     /// This run with its report saying the review of its answer ended as `reviewed`.
     fn reviewed(self, reviewed: Reviewed) -> Self {
         let handoff = Arc::unwrap_or_clone(self.handoff);
