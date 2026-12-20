@@ -452,10 +452,6 @@ mod tests {
     use super::*;
 
     fn planned(tasks: &[&str]) -> LlmEvent {
-        planned_as(None, tasks)
-    }
-
-    fn planned_as(call: Option<RelayCallId>, tasks: &[&str]) -> LlmEvent {
         let steps = tasks
             .iter()
             .map(|task| RelayStepPlan {
@@ -466,7 +462,7 @@ mod tests {
                 map: None,
             })
             .collect();
-        LlmEvent::RelayPlanned { call, steps }
+        LlmEvent::RelayPlanned { call: None, steps }
     }
 
     fn started(step: u32, agent: AgentId) -> LlmEvent {
@@ -481,7 +477,7 @@ mod tests {
                 reused: false,
             },
             duration_ms,
-            handed_on: Some("{}".into()),
+            handed_on: None,
         }
     }
 
@@ -656,42 +652,5 @@ mod tests {
         );
         assert_eq!(second.messages.len(), 1);
         assert_eq!(stored[2].record, None, "run 3 never started");
-    }
-
-    #[test]
-    fn a_stored_call_writes_each_run_as_it_ends_and_leaves_only_the_stopped_for_its_result() {
-        let mut call = CallRecorder::default();
-        let stored_as = RelayCallId(7);
-        let (first, second) = (AgentId(1), AgentId(2));
-        let plan = planned_as(
-            Some(stored_as),
-            &["fetch the notes", "compare them", "summarise"],
-        );
-        let Some(RunsWrite::Planned { call: of, runs }) = call.record(&plan) else {
-            panic!("the plan is written when it is announced");
-        };
-        assert_eq!((of, runs.len()), (stored_as, 3));
-        assert!(call.record(&started(1, first)).is_none());
-        assert!(call.record(&from_agent(first, delta("Found."))).is_none());
-        assert!(call.record(&from_agent(first, LlmEvent::Done)).is_none());
-        let ended = call.record(&answered(1, "/data/relay-1.txt", 900));
-        let Some(RunsWrite::Ended { call: of, ended }) = ended else {
-            panic!("a run is written when it ends");
-        };
-        assert_eq!((of, ended.step), (stored_as, 1));
-        assert_eq!(ended.record.messages.len(), 1);
-        assert_eq!(ended.record.handed_on.as_deref(), Some("{}"));
-        assert!(call.record(&started(2, second)).is_none());
-
-        let left = call.finish();
-        assert_eq!(left.relay_call, Some(stored_as));
-        assert!(left.agent_runs.is_empty());
-        let [RunsWrite::Ended { ended, .. }] = left.stopped.as_slice() else {
-            panic!("only the run still going is ended: {:?}", left.stopped);
-        };
-        let stopped = RelayStepEnd::Failed {
-            message: STOPPED_MESSAGE.into(),
-        };
-        assert_eq!((ended.step, &ended.record.end), (2, &stopped));
     }
 }

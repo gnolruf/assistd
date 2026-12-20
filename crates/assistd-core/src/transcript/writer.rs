@@ -58,7 +58,6 @@ pub(crate) enum RunsWrite {
         call: RelayCallId,
         runs: Vec<PersistedAgentRun>,
     },
-    /// One of the call's runs ended.
     Ended {
         call: RelayCallId,
         ended: Box<EndedAgentRun>,

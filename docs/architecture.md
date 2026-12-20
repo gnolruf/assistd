@@ -607,20 +607,7 @@ verdict, and a reviewed step's history holds every turn it took, the
 revisions after the first answer.
 They sit on no branch and are never embedded. The runs a sub-agent's own relay
 started are stored with that relay's tool result, which is a
-message of the sub-agent's run, so the rows form the tree that ran.
-
-A call cut off, or one some of whose steps gave no report, says in its result
-what it is stored as, and `relay {"resume": N}` runs that plan again from its
-stored arguments as a new call. A step is not started when its stored run
-reported and every step it waited on is taken the same way: its stored handoff
-is handed on as it was, and the turn is told only its end. A map step that had
-not reported is expanded again, and when its parts have the tasks they had, in
-the same order, each item and join that reported is taken likewise; a list
-that changed runs whole. A report taken from the earlier call names no
-sub-agent to `continue`, since none is kept across calls. Only the main agent
-and a task run resume; `resume` names a call of the same session. At start the
-daemon answers every tool call that a stored call's turn left without a
-result, as cut off, the `relay` among them naming its number. Branch
+message of the sub-agent's run, so the rows form the tree that ran. Branch
 replay sends them after
 the relay's `HistoryEntry` as the relay's own events again, the plan with each
 step's `after` as it was streamed, each map step's parts and each step's checks in the order
@@ -628,6 +615,14 @@ they were numbered, then each run that started, a step's checks after the step
 and each with its verdict, and each stored message as a `HistoryEntry`
 that carries the path to its sub-agent, the stored step numbers standing in
 for the ids; the runs under a run's `relay` message follow that message.
+
+A call cut off, or one some of whose steps gave no report, says in its result
+what it is stored as, and `relay {"resume": N}` reads that call's stored
+arguments again as a new call. A step whose stored run reported, or a part of
+a map step expanded again, is handed on from its `report` without starting;
+[Resuming a plan](agents.md#resuming-a-plan) says which those are. At start
+the daemon answers every tool call that a stored call's turn left without a
+result, as cut off, the `relay` among them naming its number.
 
 A tool call also reports what it touched, as a list of `Access`es its
 `CommandOutput` and `ToolOutput` carry: `cat`, `see`, `docs read` and the text

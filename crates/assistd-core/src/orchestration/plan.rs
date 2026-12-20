@@ -634,7 +634,6 @@ struct PlanRun<'call> {
     announced: Mutex<usize>,
     /// How many runs in a row, the last to end, the model server failed.
     server_failures: AtomicUsize,
-    /// What the plan takes from the stored call it resumes.
     reused: Reused,
 }
 

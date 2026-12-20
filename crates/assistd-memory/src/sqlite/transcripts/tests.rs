@@ -12,7 +12,6 @@ use crate::{
     SqliteSemanticStore,
 };
 
-/// Where the relay answer of [`call_cut_off`] is saved.
 const RELAY_ANSWER: &str = "/data/relays/s/relay-1.txt";
 
 /// The returned temp dir must outlive the store.

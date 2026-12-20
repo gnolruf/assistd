@@ -176,7 +176,7 @@ erDiagram
         int map_step "on a part, the step of its map"
         int checked_step "on a check, the step whose answer it checked"
         int verdict "a check's: 0 accept, 1 revise, NULL none given"
-        int outcome "0 answered, 1 failed, NULL never ran"
+        int outcome "0 answered, 1 failed, NULL not ended"
         text failure
         blob answer_file "the saved answer, set when answered"
         text report "JSON, what an answered run handed on, for a call that resumes its plan"
@@ -311,18 +311,15 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   no arguments. Forks of a branch share a call through its result's
   message, and undo deletes the call with that message, or with its
   turn when it has none.
-- **`agent_runs`**: the sub-agent runs of a `relay` call. For a call
-  stored while it runs, the plan's rows are written when it starts, a
-  map step's parts and a step's checks as each is announced, and a
-  run's outcome, answer file and history when that run ends, so a
-  daemon that dies leaves every report that had come. An answered run
-  also keeps, in `report`, what it handed on: its report as later steps
-  were shown it, whether it had read this machine and what its
-  sub-agent was shown. A call that resumes the plan copies those rows
-  to its own in place of running them, each marked `reused`, so one
-  answer file may be named by runs of several calls, and is deleted
-  with the last. Each planned run gets a row, one that never started with a NULL `outcome`, and each holds the few words the
-  call named the work with and, in `after`, the `step` numbers of the
+- **`agent_runs`**: the sub-agent runs of a `relay` call. An answered
+  run of a call stored while it runs keeps, in `report`, what it handed
+  on: its report as later steps were shown it, whether it had read this
+  machine and what its sub-agent was shown. A call that resumes the
+  plan copies those rows to its own in place of running them, each
+  marked `reused`, so one answer file may be named by runs of several
+  calls, and is deleted with the last. Each planned run gets a row, one
+  that has not ended with a NULL `outcome`, and each holds the few words
+  the call named the work with and, in `after`, the `step` numbers of the
   runs whose reports it was handed: none for a fork, a follow-up and a
   step that starts from its task alone, so a plan is stored as the
   graph it ran as. A map step's row holds its list and the task that
@@ -344,7 +341,8 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   of the relay's result and sit on no branch, so no branch history,
   compaction or undo count sees them, and the model never does. They
   are written when their run ends, or with the tool result for a call
-  that is not stored while it runs, and replayed to clients on resume. They are never cut into chunks, nor are their
+  that is not stored while it runs, and replayed to clients on resume.
+  They are never cut into chunks, nor are their
   accesses, since they come from untrusted files and pages. A sub-agent
   that relays leaves a `relay` tool result among its run's messages, and
   the runs that call started hang off that row's call as the main

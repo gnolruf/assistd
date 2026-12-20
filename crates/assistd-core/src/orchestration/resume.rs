@@ -87,7 +87,6 @@ impl Reused {
         taken
     }
 
-    /// How many steps are not run again.
     fn steps_taken(&self) -> usize {
         self.steps.len()
     }
