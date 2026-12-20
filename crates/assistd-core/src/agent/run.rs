@@ -42,7 +42,10 @@ impl Agent {
         events: mpsc::Sender<LlmEvent>,
         cancel: CancellationToken,
     ) -> AgentOutcome {
-        let opening = TurnOpening::Task(task.into());
+        let opening = TurnOpening {
+            task: Some(task.into()),
+            finished_runs: Vec::new(),
+        };
         self.run_opening(opening, context, events, cancel).await
     }
 
@@ -120,23 +123,12 @@ impl Agent {
     /// Append the prompt `opening` has to the history, and return the tool calls made for
     /// the agent before the model's first step.
     async fn open_turn(&self, opening: TurnOpening) -> Result<Vec<ToolCall>, LlmError> {
-        let task = match opening {
-            TurnOpening::RunResults(runs) => {
-                return Ok(runs.into_iter().map(result_call).collect());
-            }
-            TurnOpening::Task(task) => task,
-        };
-        let handoff = task
-            .handoff
-            .as_ref()
-            .map(|handoff| handoff_call(handoff, &task.text, task.attachments.len()));
-        let calls = task
-            .finished_runs
-            .iter()
-            .map(|run| result_call(*run))
-            .chain(handoff)
-            .collect();
-        self.backend.push_user(task.text, task.attachments).await?;
+        let mut calls: Vec<_> = opening.finished_runs.into_iter().map(result_call).collect();
+        if let Some(task) = opening.task {
+            let handoff = task.handoff.as_ref();
+            calls.extend(handoff.map(|to| handoff_call(to, &task.text, task.attachments.len())));
+            self.backend.push_user(task.text, task.attachments).await?;
+        }
         Ok(calls)
     }
 

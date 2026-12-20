@@ -1193,8 +1193,9 @@ as a sync client.
 An admitted run takes the request guard, as a query does, then opens an
 `isolated_backend`. That backend gets the main system prompt plus a
 short preamble saying no user is present, and the main agent's tool
-registry less `relegate`. On lane 0 it is keyed `TaskRun` in the `SlotStash`, and when the run
-ends its slot file is dropped and the main backend's slot restored. It is
+registry less `relegate`. On lane 0 it is keyed `TaskRun` in the
+`SlotStash`, and when the run ends its slot file is dropped and the main
+backend's slot restored. It is
 saved as a transcript session of its own, linked from its `task_runs` row; its
 turn's events are sent to no client. The main backend,
 its branch and the active session are never touched. `TaskRequest::Cancel`
@@ -1294,10 +1295,11 @@ replay of a session's history ends with a `BackgroundRunEnded` for each run
 still owed, so a chat that opens or resumes the session asks then. With no
 chat on the session, the result waits for its next turn.
 
-The result quotes the run's final reply as a relay report is quoted, cut to a quarter of the history budget, and names the session that
-holds the run's transcript; `ToolOutput::read_host` marks it a read of this
-machine when the run's `read_host` is set, which the dispatch step records
-as it does `Tool::reads_host`. A turn that starts planning is handed none,
+The result quotes the run's final reply as a relay report is quoted, cut
+to a quarter of the history budget, and names the session that holds the
+run's transcript; `ToolOutput::read_host` marks it a read of this machine
+when the run's `read_host` is set, which the dispatch step records as it
+does `Tool::reads_host`. A turn that starts planning is handed none,
 and the runs wait for the next turn. The same tool lists the session's
 runs, reads a result again and cancels a run. Pruning counts the one-off
 tasks' finished runs together against `tasks.kept_runs` and never deletes a

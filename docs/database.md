@@ -336,7 +336,7 @@ vector unless another memory holds that value.
 ### Tasks
 
 **`tasks`** holds saved prompts run without the user opening a
-conversation, one row per `name`, with the triggers that start
+conversation, with the triggers that start
 them, the permission mode their runs get, the hosts those runs fetch
 from unasked, and how many finished runs to keep.
 **`task_runs`** records each run: the trigger that fired it, its state,

@@ -257,7 +257,6 @@ async fn a_handed_over_turn_makes_its_relay_call_before_the_model_steps() {
             },
             searches: true,
         }),
-        finished_runs: Vec::new(),
     };
     let (res, _events) = run_task(
         agent_with(backend.clone(), tools_with_echo(), None, TOOL_DEADLINE),

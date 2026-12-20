@@ -292,7 +292,6 @@ impl AppState {
             transcript: Arc::clone(&transcript),
             branches: Arc::clone(&branches),
             bus: bus.clone(),
-            task_store: Arc::clone(&memory.tasks),
         });
         let documents =
             DocumentsService::new(Arc::clone(&config), &subsystems, &memory, bus.clone());

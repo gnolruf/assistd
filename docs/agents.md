@@ -345,9 +345,9 @@ with tool output but needs what the conversation already holds.
 A fork is not sandboxed. Its commands run as the main agent's do and ask you
 as the main agent's do, and what it reads counts as read by the conversation.
 It cannot start sub-agents or background runs, raise questions with you or
-move the turn into or out of plan mode, takes no `inputs`, and cannot be a step of a plan. For web pages and other content
-you did not write, the model is told to pick a sandboxed sub-agent. No agent
-file may be named `fork`.
+move the turn into or out of plan mode, takes no `inputs`, and cannot be a
+step of a plan. For web pages and other content you did not write, the model
+is told to pick a sandboxed sub-agent. No agent file may be named `fork`.
 
 ## What comes back
 
@@ -415,18 +415,17 @@ the run's final reply, as the result of a `relegate` call the daemon makes
 for the model: quoted, marked as data written by another agent, with the
 run's session named so it can search for more. It is kept as part of the
 exchange before it, so `/undo` removes the two together. The chat window asks
-for the turn, so
-without one open on the conversation the reply waits: the turn runs when you
-next open or resume the conversation, and a message you send first, typed or
-spoken, starts with the reply instead. A chat in plan mode leaves it to your
-next message that acts.
+for the turn, so without one open on the conversation the reply waits: the
+turn runs when you next open or resume the conversation, and a message you
+send first, typed or spoken, starts with the reply instead. A chat in plan
+mode leaves it to your next message that acts.
 
-A reply from a run that read this machine counts as a read of this machine. The model can also list the runs the conversation started, read a
-result again and cancel a run.
+A reply from a run that read this machine counts as a read of this machine.
+The model can also list the runs the conversation started, read a result
+again and cancel a run.
 
-A finished run is kept with its session as a task's runs are, `tasks.kept_runs`
-of them across all one-off tasks, and never deleted before its result has
-been handed over; its task goes with it. A run cut
-short by a daemon restart is reported as failed. Sub-agents, forks and task
-runs cannot start background runs, and neither can a turn while it is
-planning.
+A finished run is kept with its session as a task's runs are,
+`tasks.kept_runs` of them across all one-off tasks, and never deleted before
+its result has been handed over; its task goes with it. A run cut short by a
+daemon restart is reported as failed. Sub-agents, forks and task runs cannot
+start background runs, and neither can a turn while it is planning.

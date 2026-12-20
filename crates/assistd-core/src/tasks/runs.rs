@@ -81,7 +81,7 @@ impl TaskService {
         Ok(())
     }
 
-    /// Queue a run of task `task`, which a one-off task, having had its run, is not found for.
+    /// Queue a run of task `task`; a one-off task, which has had its run, is not found.
     async fn queue_task_run(&self, task: TaskId) -> MemoryResult<(TaskRecord, TaskRunId)> {
         let record = self.deps.store.get(task).await?;
         if record.one_off {
@@ -431,7 +431,6 @@ impl TaskService {
                 text: prompt,
                 attachments: Vec::new(),
                 handoff,
-                finished_runs: Vec::new(),
             };
             let outcome = agent.run(task, &context, llm_tx, cancel).await;
             Ok(outcome.end.into_result()?)

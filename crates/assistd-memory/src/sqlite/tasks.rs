@@ -448,10 +448,9 @@ impl TaskStore {
             .ok_or(MemoryError::TaskNotFound(task))
     }
 
-    /// Delete each task's finished runs beyond those it keeps, `default_keep` when it names
-    /// none, with their transcript sessions, and each one-off task left with no run. Kept
-    /// are a run whose session is `spare` and one whose result its task's session is still
-    /// owed. Truncates the WAL so the deleted transcripts leave no trace.
+    /// Delete the finished runs each task keeps too many of, `default_keep` when it names no
+    /// number, with their sessions, and each one-off task left with no run; a run whose session
+    /// is `spare` or whose result is still owed stays. Truncates the WAL to leave no trace.
     pub async fn prune_runs(&self, default_keep: u32, spare: SessionId) -> Result<PrunedRuns> {
         self.handle
             .write_erasing("task prune_runs", move |tx| {

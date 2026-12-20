@@ -92,8 +92,8 @@ impl Agent {
     }
 }
 
-/// What an agent's turn is asked: the text, any images sent with it, the sub-agent
-/// its user handed it to, and the task runs whose results it is due.
+/// What an agent's turn is asked: the text, any images sent with it, and the sub-agent
+/// its user handed it to.
 #[derive(Debug)]
 pub struct AgentTask {
     pub text: String,
@@ -101,28 +101,6 @@ pub struct AgentTask {
     /// The sub-agent started on `text` before the model's first step, through the `relay`
     /// the agent must be offered.
     pub handoff: Option<AcceptedHandoff>,
-    /// The finished runs whose results are read before the model's first step, through
-    /// the `relegate` the agent must be offered.
-    pub finished_runs: Vec<TaskRunId>,
-}
-
-/// How an agent's turn opens.
-#[derive(Debug)]
-pub(crate) enum TurnOpening {
-    /// On a task it is asked.
-    Task(AgentTask),
-    /// On nothing asked: the agent goes on from its history as it stands, first reading
-    /// the results of these finished runs through the `relegate` it must be offered.
-    RunResults(Vec<TaskRunId>),
-}
-
-impl TurnOpening {
-    pub(crate) fn attachments(&self) -> &[Attachment] {
-        match self {
-            Self::Task(task) => &task.attachments,
-            Self::RunResults(_) => &[],
-        }
-    }
 }
 
 impl From<String> for AgentTask {
@@ -131,8 +109,25 @@ impl From<String> for AgentTask {
             text,
             attachments: Vec::new(),
             handoff: None,
-            finished_runs: Vec::new(),
         }
+    }
+}
+
+/// How an agent's turn opens.
+#[derive(Debug)]
+pub(crate) struct TurnOpening {
+    /// What the turn is asked; `None` goes on from the agent's history as it stands.
+    pub(crate) task: Option<AgentTask>,
+    /// The finished runs whose results are read before the model's first step, through
+    /// the `relegate` the agent must be offered.
+    pub(crate) finished_runs: Vec<TaskRunId>,
+}
+
+impl TurnOpening {
+    pub(crate) fn attachments(&self) -> &[Attachment] {
+        self.task
+            .as_ref()
+            .map_or_default(|task| task.attachments.as_slice())
     }
 }
 

@@ -32,8 +32,6 @@ impl TaskService {
         self.deps.store.mark_run_handed(run).await
     }
 
-    /// Broadcast that run `run` of the task named `task_name`, whose session is
-    /// `session`, ended as `end`.
     pub(super) fn publish_background_run_end(
         &self,
         run: TaskRunId,

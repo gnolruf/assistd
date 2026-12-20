@@ -620,7 +620,6 @@ impl App {
     }
 }
 
-/// The line that notes background run `run`, named `name`, ended in `state`.
 fn run_end_headline(run: TaskRunId, name: &TaskName, state: &TaskRunState) -> String {
     match state {
         TaskRunState::Failed { reason } => {

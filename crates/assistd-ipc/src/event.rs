@@ -468,10 +468,9 @@ pub enum EventBody {
         task_name: TaskName,
         reply: String,
     },
-    /// Run `run` of the task `task_name`, which session `session_id` started and whose
-    /// agent is handed the result, ended in `state`, with its final reply when it
-    /// succeeded. Broadcast when the run ends, and sent after a replay of the session's
-    /// history while its agent has not been handed the result.
+    /// Run `run` of the task `task_name`, which the agent of session `session_id` started,
+    /// ended in `state`, with its final reply when it succeeded. Broadcast when the run ends,
+    /// and sent after a replay of the session's history until that agent is handed the result.
     BackgroundRunEnded {
         run: TaskRunId,
         task_name: TaskName,

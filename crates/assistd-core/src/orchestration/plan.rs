@@ -1117,7 +1117,6 @@ impl Orchestrator {
             text: self.first_message(&work.brief.task, work.item.as_ref(), links, shown),
             attachments: images,
             handoff: None,
-            finished_runs: Vec::new(),
         };
         let child = self
             .deps

@@ -140,8 +140,6 @@ impl Start {
 }
 
 impl RelegateTool {
-    /// The tool over `tasks` for the agent of the session `session` reports, each reply it
-    /// hands over cut to `reply_tokens`.
     pub(crate) fn new(
         tasks: Weak<TaskService>,
         session: watch::Receiver<SessionId>,
@@ -156,7 +154,6 @@ impl RelegateTool {
         }
     }
 
-    /// The active session, whose agent makes the call.
     fn session(&self) -> SessionId {
         *self.session.borrow()
     }

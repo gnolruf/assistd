@@ -53,7 +53,6 @@ impl Orchestrator {
             text: brief.task,
             attachments: images,
             handoff: None,
-            finished_runs: Vec::new(),
         };
         let seats = Seats::default();
         let seat = seats.seat(turn).await;

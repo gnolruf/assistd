@@ -14,7 +14,7 @@ use assistd_config::{Config, EmbeddingConfig};
 use assistd_embed::EmbedderHandle;
 use assistd_ipc::{Attachment, EventBody, Handoff, ImageAttachment, PlanMode, TaskRunId};
 use assistd_llm::{LlmBackend, LlmError, LlmEvent, SlotAssignment, SlotHolder};
-use assistd_memory::{PersistedMessage, RecallStore, SessionId, SessionTaskRun, TaskStore};
+use assistd_memory::{PersistedMessage, RecallStore, SessionId};
 use assistd_tools::{ConfirmRouter, HostReads, SpareLanes, ToolCatalog, TurnContext, VoiceGate};
 use assistd_voice::VoiceManager;
 use assistd_wm::WindowManager;
@@ -149,13 +149,6 @@ impl TurnOrigin {
     }
 }
 
-/// What a turn is asked, as a client sent it.
-struct Prompt {
-    text: String,
-    attachments: Vec<Attachment>,
-    handoff: Option<AcceptedHandoff>,
-}
-
 /// A turn about to run: the session and transcript it is written to, how its agent
 /// starts, and the prompt its session is titled from when it has one.
 struct OpenedTurn {
@@ -202,8 +195,6 @@ pub(super) struct TurnDeps {
     pub(super) transcript: Arc<TranscriptLog>,
     pub(super) branches: Arc<BranchService>,
     pub(super) bus: EventBus,
-    /// Where the runs of the session's tasks are looked up when a turn starts.
-    pub(super) task_store: Arc<TaskStore>,
 }
 
 /// Runs user turns and handles the chat's focus reports,
@@ -316,12 +307,12 @@ impl TurnService {
         }
         let session_in_use = self.session_lapse.turn();
         self.refresh_chat_focus(&id);
-        let prompt = Prompt {
+        let task = AgentTask {
             text,
             attachments,
             handoff,
         };
-        let Some(opened) = self.open_turn(prompt, &origin, plan).await else {
+        let Some(opened) = self.open_turn(task, &origin, plan).await else {
             return Ok(None);
         };
 
@@ -474,12 +465,12 @@ impl TurnService {
         }
     }
 
-    /// Open the turn of `origin` on `prompt`: where it is written and how its agent
+    /// Open the turn of `origin` on `task`: where it is written and how its agent
     /// starts. A turn nobody prompted adds to the newest stored turn; `None` when it has
     /// no result to hand over or no turn to add to.
     async fn open_turn(
         &self,
-        prompt: Prompt,
+        task: AgentTask,
         origin: &TurnOrigin,
         plan: PlanMode,
     ) -> Option<OpenedTurn> {
@@ -493,22 +484,23 @@ impl TurnService {
             return Some(OpenedTurn {
                 session,
                 persist: Some(persist),
-                opening: TurnOpening::RunResults(finished_runs),
+                opening: TurnOpening {
+                    task: None,
+                    finished_runs,
+                },
                 titled_from: None,
             });
         }
-        let (session, persist) = self.open_persistence_turn(&prompt.text).await;
-        self.assemble_transient_context(&prompt.text, origin).await;
+        let (session, persist) = self.open_persistence_turn(&task.text).await;
+        self.assemble_transient_context(&task.text, origin).await;
         Some(OpenedTurn {
             session,
             persist,
-            titled_from: Some(prompt.text.clone()),
-            opening: TurnOpening::Task(AgentTask {
-                text: prompt.text,
-                attachments: prompt.attachments,
-                handoff: prompt.handoff,
+            titled_from: Some(task.text.clone()),
+            opening: TurnOpening {
+                task: Some(task),
                 finished_runs,
-            }),
+            },
         })
     }
 
@@ -519,21 +511,8 @@ impl TurnService {
         if plan == PlanMode::Planning || self.deps.tools.snapshot().get(RELEGATE).is_none() {
             return Vec::new();
         }
-        match self.deps.task_store.session_runs(session).await {
-            Ok(runs) => runs
-                .into_iter()
-                .filter(SessionTaskRun::owed)
-                .map(|record| record.run)
-                .collect(),
-            Err(e) => {
-                warn!(
-                    target: "assistd::tasks",
-                    error = %e,
-                    "listing the session's task runs failed; their results are not handed over"
-                );
-                Vec::new()
-            }
-        }
+        let owed = self.deps.branches.owed_runs(session).await;
+        owed.into_iter().map(|record| record.run).collect()
     }
 
     async fn active_branch_host_reads(&self) -> HostReads {

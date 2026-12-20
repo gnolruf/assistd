@@ -31,8 +31,8 @@ const FORK_INTRO: &str = "You are now a fork of the agent whose conversation is 
 
 /// The result of a call a fork makes to a tool it is shown but may not use.
 const WITHHELD_FROM_FORKS: &str = "[error] a fork cannot start sub-agents or background \
-     runs, question the user or change plan mode. Do the task with your other tools, and report any question it \
-     leaves open";
+     runs, question the user or change plan mode. Do the task with your other tools, and \
+     report any question it leaves open";
 
 /// The result of a fork asked for where no agent's history can be copied.
 const NOTHING_TO_FORK: &str = "[error] relay: a fork is not available here";
@@ -80,7 +80,6 @@ impl Orchestrator {
             text: format!("{FORK_INTRO}{}", brief.task),
             attachments,
             handoff: None,
-            finished_runs: Vec::new(),
         };
         let mut outcome = fork
             .run_shown(task, CancellationToken::new(), turn, agent)

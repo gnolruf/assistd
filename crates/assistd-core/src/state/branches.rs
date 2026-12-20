@@ -220,7 +220,6 @@ pub struct BranchService {
     pub(super) presence: Arc<PresenceManager>,
     pub(super) slot_stash: Option<Arc<SlotStash>>,
     pub(super) bus: EventBus,
-    /// Where the runs of a replayed session's tasks are looked up.
     pub(super) task_store: Arc<TaskStore>,
 }
 
@@ -595,22 +594,25 @@ impl BranchService {
         Ok(())
     }
 
-    /// Tell the client of each finished run of `session`'s tasks whose result its agent
-    /// has not been handed.
-    async fn report_owed_runs(&self, id: &str, session: SessionId, tx: &EventSink) {
-        let runs = self
-            .task_store
-            .session_runs(session)
-            .await
-            .unwrap_or_else(|e| {
+    /// The finished runs of `session`'s tasks whose results its agent has not been handed;
+    /// none when they cannot be read.
+    pub(super) async fn owed_runs(&self, session: SessionId) -> Vec<SessionTaskRun> {
+        match self.task_store.session_runs(session).await {
+            Ok(runs) => runs.into_iter().filter(SessionTaskRun::owed).collect(),
+            Err(e) => {
                 warn!(
                     target: "assistd::tasks",
                     error = %e,
-                    "listing the session's task runs failed; replaying without their ends"
+                    "listing the session's task runs failed; none is taken as owed"
                 );
                 Vec::new()
-            });
-        for run in runs.into_iter().filter(SessionTaskRun::owed) {
+            }
+        }
+    }
+
+    /// Tell the client of each run [`Self::owed_runs`] lists for `session`.
+    async fn report_owed_runs(&self, id: &str, session: SessionId, tx: &EventSink) {
+        for run in self.owed_runs(session).await {
             let ended = EventBody::BackgroundRunEnded {
                 run: run.run,
                 task_name: run.name,
