@@ -2,7 +2,6 @@
 //! carries, that a plan's inputs can be handed over and fit a sub-agent, and that its web
 //! steps may go to the web.
 
-use assistd_config::AgentTool;
 use assistd_ipc::HostName;
 use assistd_tools::policy::on_blocking_pool;
 use assistd_tools::{
@@ -10,7 +9,7 @@ use assistd_tools::{
     Summary, ToolError, TurnContext, Unattended,
 };
 
-use super::call::{Call, Plan};
+use super::call::{Call, Plan, Step};
 use super::map::{Written, check_items};
 use super::sizing::{self, Measured};
 use super::{CallEnd, Orchestrator, WEB_RELAY_DECLINED};
@@ -96,11 +95,7 @@ impl Orchestrator {
         if let Some(refusal) = self.unplanned_web(plan, turn) {
             return Ok(Some(CallEnd::refused(refusal)));
         }
-        let web_tasks: Vec<&str> = plan
-            .steps()
-            .filter(|step| step.spec.tools.holds(AgentTool::Web))
-            .map(|step| step.brief.task.as_str())
-            .collect();
+        let web_tasks: Vec<&str> = plan.steps().flat_map(Step::web_tasks).collect();
         let declined = !self.web_tasks_confirmed(&web_tasks, turn).await;
         Ok(declined.then(|| CallEnd::refused(WEB_RELAY_DECLINED)))
     }
@@ -176,22 +171,18 @@ impl Orchestrator {
 
     /// Why `plan` may not go to the web on the headless turn `turn`. With no plan agreed, it
     /// hands over more unapproved sites than the turn may still ask about; with one, a web step
-    /// is handed no sites, or a site neither in the plan nor approved for good. `None` for a
-    /// turn with a client, and for a plan that stays off the web.
+    /// or checker is handed no sites, or one neither planned nor approved for good.
     fn unplanned_web(&self, plan: &Plan, turn: &TurnContext) -> Option<String> {
         let granted = turn.granted_hosts()?;
-        let mut web_steps = plan
-            .steps()
-            .filter(|step| step.spec.tools.holds(AgentTool::Web))
-            .peekable();
-        web_steps.peek()?;
+        let mut handed_sites = plan.steps().flat_map(Step::web_sites).peekable();
+        handed_sites.peek()?;
         let sites_left = turn.unplanned_sites_left();
         let mut unagreed = Vec::new();
-        for step in web_steps {
-            if step.sites.is_empty() && sites_left.is_none() {
+        for sites in handed_sites {
+            if sites.is_empty() && sites_left.is_none() {
                 return Some(WEB_RELAY_NEEDS_SITES.to_string());
             }
-            unagreed.extend(step.sites.iter().map(HostName::as_str).filter(|site| {
+            unagreed.extend(sites.iter().map(HostName::as_str).filter(|site| {
                 !self.policy.hosts.contains(site)
                     && !granted.iter().any(|host| host.eq_ignore_ascii_case(site))
             }));

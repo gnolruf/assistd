@@ -13,7 +13,7 @@ use assistd_tools::{FileScope, MountedInput, ToolError};
 use super::PlanLimits;
 use super::brief::{Brief, parse_inputs};
 use super::map::Map;
-use super::plan::Assignment;
+use super::plan::{Assignment, Review};
 use crate::agent::kept;
 
 /// Most levels of sub-agents below the main agent. An agent at the last is not offered
@@ -26,7 +26,7 @@ const FIXED_BY_FIRST_RELAY: [&str; 5] = ["agent", "inputs", "sites", "steps", "o
 /// One validated `relay` call.
 #[derive(Debug)]
 pub(crate) enum Call {
-    Plan(Plan),
+    Plan(Box<Plan>),
     /// A copy of the calling agent, started on this brief.
     Fork(Brief),
     /// The next message to a sub-agent the calling run kept.
@@ -54,7 +54,8 @@ impl Call {
                 .map(Self::Fork)
                 .map_err(ToolError::InvalidArgs);
         }
-        Plan::parse(args, agents, scope, limits).map(Self::Plan)
+        let plan = Plan::parse(args, agents, scope, limits)?;
+        Ok(Self::Plan(Box::new(plan)))
     }
 
     pub(super) fn has_images(&self) -> bool {
@@ -66,8 +67,8 @@ impl Call {
     }
 
     /// Whether the call's result can carry this machine's data: a step is handed files,
-    /// is sent an image or runs an agent that `reaches_host_data`, as a fork may and a kept
-    /// sub-agent that could. A step on the web alone reports what the web returned.
+    /// is sent an image, or runs or is checked by an agent that `reaches_host_data`, as a
+    /// fork may and a kept sub-agent that could. A step on the web alone cannot.
     pub(super) fn brings_host_data(&self, reaches_host_data: impl Fn(&AgentSpec) -> bool) -> bool {
         match self {
             Self::Plan(plan) => plan.steps().any(|step| {
@@ -75,6 +76,7 @@ impl Call {
                     || step.brief.has_images()
                     || step.map.as_ref().is_some_and(Map::hands_files)
                     || reaches_host_data(&step.spec)
+                    || step.checked_by().is_some_and(&reaches_host_data)
             }),
             Self::Fork(_) => true,
             Self::Continue(follow_up) => {
@@ -180,12 +182,14 @@ pub(super) struct Step {
     pub(super) after: Vec<usize>,
     /// What the step is run across; `None` for a step run once.
     pub(super) map: Option<Map>,
+    /// How the step's answer is checked before it ends; never set on a map.
+    pub(super) review: Option<Review>,
 }
 
 impl Step {
     /// Step `number` of its plan, counted from 1, as `args` describe it. Refuses an `agent`
     /// not among `agents`, files for one that reads none, a path that is not absolute, a
-    /// site it may not take, an `after` not earlier, and an `over` no map within `limits` takes.
+    /// site it may not take, an `after` not earlier, and a map or review `limits` rule out.
     fn parse(
         args: &Value,
         agents: &[Arc<AgentSpec>],
@@ -241,15 +245,13 @@ impl Step {
                 spec.name.as_str()
             ));
         }
-        let mut sites = spec
-            .sites
-            .iter()
-            .map(|site| HostName::try_from(site.clone()).map_err(|error| error.to_string()))
-            .collect::<Result<Vec<_>, _>>()?;
-        for site in step_sites {
-            if !sites.contains(&site) {
-                sites.push(site);
-            }
+        let sites = handed_sites(spec, step_sites)?;
+        let review = Review::parse(args, agents, &sites, limits.max_review_rounds())?;
+        if review.is_some() && map.is_some() {
+            return Err(
+                "a step with `over` takes no `review`: its report is a join of many                  answers. Use: a later step that checks the report, or say in `join` what                  the joined answer must hold"
+                    .into(),
+            );
         }
         Ok(Self {
             brief,
@@ -259,7 +261,42 @@ impl Step {
             sites,
             after,
             map,
+            review,
         })
+    }
+
+    /// The review, when its checkers reach the web.
+    fn checked_on_web(&self) -> Option<&Review> {
+        self.review
+            .as_ref()
+            .filter(|review| review.spec().tools.holds(AgentTool::Web))
+    }
+
+    /// The sites handed to each kind of sub-agent of the step that reaches the web: the
+    /// one that does its task, and the checkers of its answer.
+    pub(super) fn web_sites(&self) -> impl Iterator<Item = &[HostName]> {
+        let own = self.spec.tools.holds(AgentTool::Web);
+        let checkers = self.checked_on_web().map(Review::sites);
+        own.then_some(self.sites.as_slice())
+            .into_iter()
+            .chain(checkers)
+    }
+
+    /// What the calling agent wrote of the step that goes to a sub-agent on the web: the
+    /// task, which a checker is shown too, and what such a checker checks for.
+    pub(super) fn web_tasks(&self) -> impl Iterator<Item = &str> {
+        let checkers = self.checked_on_web();
+        let on_web = self.spec.tools.holds(AgentTool::Web) || checkers.is_some();
+        on_web
+            .then_some(self.brief.task.as_str())
+            .into_iter()
+            .chain(checkers.map(Review::check))
+    }
+
+    /// The definition the checkers of the step's answer are started from, when it has a
+    /// review.
+    pub(super) fn checked_by(&self) -> Option<&AgentSpec> {
+        self.review.as_ref().map(|review| review.spec().as_ref())
     }
 
     pub(super) fn plan(&self) -> RelayStepPlan {
@@ -295,6 +332,7 @@ impl Step {
             inputs: self.inputs,
             sites: self.sites,
             item: None,
+            review: self.review,
         };
         (assignment, self.map)
     }
@@ -309,7 +347,7 @@ pub(crate) struct FollowUp {
 
 impl FollowUp {
     /// Refuses a `continue` that is not a name, and anything beside `description`, `task`
-    /// and `attachments` passed with it.
+    /// and `attachments` passed with it, a `review` among them.
     fn parse(args: &Value, scope: &FileScope) -> Result<Self, String> {
         let name = args
             .get("continue")
@@ -325,6 +363,12 @@ impl FollowUp {
                 "a relay with `continue` takes no `{field}`: the sub-agent keeps what it was \
                  started with. Pass `description` and `task`, your next message to it"
             ));
+        }
+        if has_field(args, "review") {
+            return Err(
+                "a relay with `continue` takes no `review`: only a step of a new relay is                  checked. Read the follow-up's answer yourself, or relay the task again                  with a `review`"
+                    .into(),
+            );
         }
         Ok(Self {
             name: name.to_string(),
@@ -438,11 +482,17 @@ fn hands_over(args: &Value, field: &str) -> bool {
             .is_none_or(|handed| !handed.is_empty())
 }
 
-/// The brief of a call that forks, which hands over nothing a fork does not hold already
-/// and is run once.
+/// The brief of a call that forks, which hands over nothing a fork does not hold already,
+/// is run once and is not checked.
 fn fork_brief(args: &Value, scope: &FileScope) -> Result<Brief, String> {
     if has_field(args, "over") {
         return Err("a fork is run once: it takes no `over`".into());
+    }
+    if has_field(args, "review") {
+        return Err(
+            "a fork takes no `review`: it is not kept to revise its answer. Use: a              sub-agent of one of the other kinds for work that should be checked"
+                .into(),
+        );
     }
     let handed_over = ["inputs", "sites"].into_iter().find(|field| {
         args.get(field)
@@ -475,9 +525,31 @@ fn parse_sites(args: &Value) -> Result<Vec<HostName>, String> {
         .collect()
 }
 
+/// The sites a sub-agent started from `spec` is handed: its definition's, then those of
+/// `named` it does not list.
+pub(super) fn handed_sites(
+    spec: &AgentSpec,
+    named: Vec<HostName>,
+) -> Result<Vec<HostName>, String> {
+    let mut sites = spec
+        .sites
+        .iter()
+        .map(|site| HostName::try_from(site.clone()).map_err(|error| error.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    for site in named {
+        if !sites.contains(&site) {
+            sites.push(site);
+        }
+    }
+    Ok(sites)
+}
+
 /// The quoted names of those of `agents` that `wanted` accepts, as a list for the model to
 /// read.
-fn quoted_names(agents: &[Arc<AgentSpec>], wanted: impl Fn(&AgentSpec) -> bool) -> String {
+pub(super) fn quoted_names(
+    agents: &[Arc<AgentSpec>],
+    wanted: impl Fn(&AgentSpec) -> bool,
+) -> String {
     agents
         .iter()
         .filter(|spec| wanted(spec))

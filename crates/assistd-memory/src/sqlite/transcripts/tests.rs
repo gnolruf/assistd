@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use assistd_ipc::{RelayMap, RelayStepEnd};
+use assistd_ipc::{RelayMap, RelayStepEnd, RelayVerdict};
 use assistd_utils::backlog::{Signals, drain};
 use chrono::{DateTime, TimeDelta};
 use tokio::sync::watch;
@@ -611,6 +611,17 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
             task: "~/notes/a.md".into(),
             agent: "file_review".into(),
             after: Vec::new(),
+            record: None,
+        },
+        PersistedAgentRun {
+            kind: RunKind::Check {
+                of: 1,
+                verdict: Some(RelayVerdict::Revise),
+            },
+            description: "check, round 1".into(),
+            task: "every note names its source".into(),
+            agent: "file_review".into(),
+            after: vec![1],
             record: None,
         },
     ]

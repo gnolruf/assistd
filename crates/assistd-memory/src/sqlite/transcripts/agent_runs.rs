@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use rusqlite::types::{FromSqlError, Type};
 use rusqlite::{Connection, Row, Transaction};
 
-use assistd_ipc::{Access, RelayMap, RelayStepEnd};
+use assistd_ipc::{Access, RelayMap, RelayStepEnd, RelayVerdict};
 
 use crate::{
     AgentRunRecord, BranchId, BranchSummary, MessageId, PersistedAgentRun, RunKind, RunMessage,
@@ -23,6 +23,9 @@ use super::{
 
 const OUTCOME_ANSWERED: i64 = 0;
 const OUTCOME_FAILED: i64 = 1;
+
+const VERDICT_ACCEPT: i64 = 0;
+const VERDICT_REVISE: i64 = 1;
 
 /// Selects the id of every run stored with a message of branch `?1`, and 0 as not nested.
 const RUNS_ON_BRANCH: &str = "SELECT r.id, 0
@@ -83,6 +86,8 @@ struct KindColumns<'a> {
     map_step: Option<u32>,
     map_over: Option<&'a str>,
     map_join: Option<&'a str>,
+    checked_step: Option<u32>,
+    verdict: Option<i64>,
 }
 
 impl<'a> KindColumns<'a> {
@@ -96,6 +101,14 @@ impl<'a> KindColumns<'a> {
             },
             RunKind::Part { of } => Self {
                 map_step: Some(*of),
+                ..Self::default()
+            },
+            RunKind::Check { of, verdict } => Self {
+                checked_step: Some(*of),
+                verdict: verdict.map(|verdict| match verdict {
+                    RelayVerdict::Accept => VERDICT_ACCEPT,
+                    RelayVerdict::Revise => VERDICT_REVISE,
+                }),
                 ..Self::default()
             },
         }
@@ -125,7 +138,7 @@ impl RunRows {
         let mut select = tx.prepare_cached(&format!(
             "{} SELECT r.message_id, r.id, r.task, r.agent, r.outcome, r.failure, r.duration_ms,
                        r.tokens, r.answer_file, r.description, r.after, t.nested,
-                       r.map_step, r.map_over, r.map_join
+                       r.map_step, r.map_over, r.map_join, r.checked_step, r.verdict
              FROM tree_runs t JOIN agent_runs r ON r.id = t.id
              ORDER BY r.message_id, r.step",
             tree_runs(RUNS_ON_BRANCH)
@@ -185,8 +198,10 @@ pub(super) fn insert_agent_runs(
             .prepare_cached(
                 "INSERT INTO agent_runs
                     (message_id, step, task, agent, outcome, failure, duration_ms, tokens,
-                     answer_file, description, after, map_step, map_over, map_join)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                     answer_file, description, after, map_step, map_over, map_join,
+                     checked_step, verdict)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                         ?16)
                  RETURNING id",
             )?
             .query_row(
@@ -205,6 +220,8 @@ pub(super) fn insert_agent_runs(
                     kind.map_step,
                     kind.map_over,
                     kind.map_join,
+                    kind.checked_step,
+                    kind.verdict,
                 ],
                 |r| r.get(0),
             )?;
@@ -391,13 +408,8 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<(MessageId, i64, PersistedAgentRun
             })
         })
         .transpose()?;
-    let kind = match (row.get(12)?, row.get(13)?, row.get(14)?) {
-        (Some(of), _, _) => RunKind::Part { of },
-        (None, Some(over), Some(join)) => RunKind::Map(RelayMap { over, join }),
-        (None, _, _) => RunKind::Step,
-    };
     let run = PersistedAgentRun {
-        kind,
+        kind: kind_at(row, 12)?,
         description: row.get(9)?,
         task: row.get(2)?,
         agent: row.get(3)?,
@@ -405,6 +417,27 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<(MessageId, i64, PersistedAgentRun
         record,
     };
     Ok((row.get(0)?, row.get(1)?, run))
+}
+
+/// What a run is in its plan, from the `map_step`, `map_over`, `map_join`, `checked_step`
+/// and `verdict` columns from `idx` on.
+fn kind_at(row: &Row<'_>, idx: usize) -> rusqlite::Result<RunKind> {
+    if let Some(of) = row.get(idx + 3)? {
+        let verdict = match row.get::<_, Option<i64>>(idx + 4)? {
+            None => None,
+            Some(VERDICT_ACCEPT) => Some(RelayVerdict::Accept),
+            Some(VERDICT_REVISE) => Some(RelayVerdict::Revise),
+            Some(code) => return Err(out_of_range(idx + 4, code)),
+        };
+        return Ok(RunKind::Check { of, verdict });
+    }
+    Ok(
+        match (row.get(idx)?, row.get(idx + 1)?, row.get(idx + 2)?) {
+            (Some(of), _, _) => RunKind::Part { of },
+            (None, Some(over), Some(join)) => RunKind::Map(RelayMap { over, join }),
+            (None, _, _) => RunKind::Step,
+        },
+    )
 }
 
 /// `after` as the `agent_runs.after` JSON array.

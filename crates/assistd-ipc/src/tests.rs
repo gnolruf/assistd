@@ -534,6 +534,26 @@ fn relay_and_sub_agent_event_cases() -> Vec<(Event, &'static str)> {
             r#"{"id":"r","type":"relay_map_expanded","step":2,"parts":[{"description":"~/app/a.rs","task":"~/app/a.rs","agent":"file_review","after":[]}]}"#,
         ),
         (
+            event(EventBody::RelayCheckPlanned {
+                step: 1,
+                check: RelayStepPlan {
+                    description: "check, round 1".into(),
+                    task: "every claim names a line".into(),
+                    agent: "file_review".into(),
+                    after: vec![1],
+                    map: None,
+                },
+            }),
+            r#"{"id":"r","type":"relay_check_planned","step":1,"check":{"description":"check, round 1","task":"every claim names a line","agent":"file_review","after":[1]}}"#,
+        ),
+        (
+            event(EventBody::RelayCheckVerdict {
+                check: 3,
+                verdict: RelayVerdict::Revise,
+            }),
+            r#"{"id":"r","type":"relay_check_verdict","check":3,"verdict":"revise"}"#,
+        ),
+        (
             event(EventBody::RelayStepStarted {
                 step: 1,
                 sub_agent: AgentId(3),

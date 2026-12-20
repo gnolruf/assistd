@@ -193,3 +193,4 @@
 # [agents]
 # max_plan_steps = 50  # 1-200; small and medium plans are a tenth and three tenths of it
 # max_map_items = 100  # 1-1000; a step run over a longer list is refused
+# max_review_rounds = 3  # 1-10; times a checker may read one step's answer

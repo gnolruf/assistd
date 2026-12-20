@@ -1,5 +1,6 @@
 //! What a `relay` call runs: the call as parsed, what is checked before a plan starts, the
-//! agents of a plan, a fork and a follow-up, and the report each run comes back as.
+//! agents of a plan, a fork and a follow-up, the review of a step's answer, and the report
+//! each run comes back as.
 
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -70,6 +71,7 @@ const MEDIUM_PLAN_FLOOR: usize = 6;
 pub struct PlanLimits {
     max_steps: usize,
     max_map_items: usize,
+    max_review_rounds: usize,
 }
 
 impl PlanLimits {
@@ -81,6 +83,11 @@ impl PlanLimits {
     /// Most items one map step may run over.
     pub(crate) fn max_map_items(self) -> usize {
         self.max_map_items
+    }
+
+    /// Most rounds the review of one step's answer may take.
+    pub(crate) fn max_review_rounds(self) -> usize {
+        self.max_review_rounds
     }
 
     /// Most steps the model is told to plan for a small task.
@@ -109,6 +116,7 @@ impl From<&AgentsConfig> for PlanLimits {
         Self {
             max_steps: count(config.max_plan_steps.get()),
             max_map_items: count(config.max_map_items.get()),
+            max_review_rounds: count(config.max_review_rounds.get()),
         }
     }
 }
@@ -303,7 +311,7 @@ impl Orchestrator {
     /// agent's history, or a follow-up as the next turn of the sub-agent it names.
     pub(crate) async fn run(&self, call: Call, turn: &TurnContext) -> CallEnd {
         match call {
-            Call::Plan(plan) => self.run_plan(plan, turn).await,
+            Call::Plan(plan) => self.run_plan(*plan, turn).await,
             Call::Fork(brief) => self.run_fork(brief, turn).await,
             Call::Continue(follow_up) => self.run_follow_up(follow_up, turn).await,
         }

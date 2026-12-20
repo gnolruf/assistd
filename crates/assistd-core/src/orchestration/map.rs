@@ -337,7 +337,7 @@ impl ListFile {
 
 /// What a step's sub-agent was shown in its quarantine, by which a path it wrote is led
 /// back to the file it names.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct SeenFiles {
     input_dir: PathBuf,
     inputs: Vec<MountedInput>,
@@ -485,6 +485,7 @@ pub(super) fn parts(
                 inputs: item.inputs_with(&template.inputs),
                 sites: template.sites.clone(),
                 item: Some(item),
+                review: None,
             },
         }
     });
@@ -496,6 +497,7 @@ pub(super) fn parts(
             inputs: Vec::new(),
             sites: template.sites.clone(),
             item: None,
+            review: None,
         },
         joins: joined,
     });

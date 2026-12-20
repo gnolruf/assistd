@@ -414,6 +414,12 @@ impl OutputPane {
             EventBody::RelayMapExpanded { step, parts } => {
                 self.update_relay(|run| run.expand(step, parts));
             }
+            EventBody::RelayCheckPlanned { step, check } => {
+                self.update_relay(|run| run.check(step, check));
+            }
+            EventBody::RelayCheckVerdict { check, verdict } => {
+                self.update_relay(|run| run.give_verdict(check, verdict));
+            }
             EventBody::RelayStepStarted { step, sub_agent } => {
                 self.update_relay(|run| run.start(step, sub_agent));
             }

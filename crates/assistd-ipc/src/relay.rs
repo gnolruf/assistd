@@ -1,17 +1,18 @@
-//! A relay's plan, how each of its steps ended, the sub-agents a relay can run, and the
-//! handoff that names one for a turn.
+//! A relay's plan, how each of its steps ended and was checked, the sub-agents a relay can
+//! run, and the handoff that names one for a turn.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// One step of a relay's plan, as announced before any step runs, or one part of a map
-/// step, as announced once its list is known.
+/// One step of a relay's plan, as announced before any step runs, one part of a map
+/// step, as announced once its list is known, or one check of a step's answer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelayStepPlan {
     /// A few words naming the work, for a client to show.
     pub description: String,
-    /// For an item of a map, the item alone: its step holds the task they share.
+    /// For an item of a map, the item alone: its step holds the task they share. For a
+    /// check, what the answer is checked for.
     pub task: String,
     /// The name of the kind of sub-agent the step runs, such as `web_research`.
     pub agent: String,
@@ -40,6 +41,16 @@ pub enum RelayStepEnd {
     Answered { answer_file: PathBuf },
     /// It ended without a report.
     Failed { message: String },
+}
+
+/// What the checker of a step's answer made of it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayVerdict {
+    /// The answer stands as it is.
+    Accept,
+    /// The answer needs the changes the checker's report names.
+    Revise,
 }
 
 /// One kind of sub-agent the daemon offers.

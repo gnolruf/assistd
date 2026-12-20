@@ -179,6 +179,7 @@ pub(crate) const SECTIONS: &[Section] = &[
         &[
             setting("agents.max_plan_steps"),
             setting("agents.max_map_items"),
+            setting("agents.max_review_rounds"),
         ],
     ),
     section(Tab::General, "Memory", &[setting("memory.enabled")]),

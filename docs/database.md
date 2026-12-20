@@ -163,6 +163,8 @@ erDiagram
         text map_over "a map step's list, as its call named it"
         text map_join "a map step's task for joining the reports"
         int map_step "on a part, the step of its map"
+        int checked_step "on a check, the step whose answer it checked"
+        int verdict "a check's: 0 accept, 1 revise, NULL none given"
         int outcome "0 answered, 1 failed, NULL never ran"
         text failure
         blob answer_file "the saved answer, set when answered"
@@ -289,7 +291,12 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   The parts it turned into follow the plan's steps, numbered on from
   them in `step`: each names its map in `map_step`, an item with its
   item as the task and an empty `after`, a join with the `step`s of the
-  parts it joined. A run's history is `messages`
+  parts it joined. The checks of a reviewed step's answer are numbered
+  on the same way, one row a round: each names its step in
+  `checked_step` and in `after`, holds what it checked for as the task,
+  and its `verdict` once it gave one. The turns in which the step
+  revised its answer are messages of the step's own run, after its
+  first answer. A run's history is `messages`
   rows of its own, the ones whose `run_id` names it: the task as it
   was handed over as a user message, each step as an assistant message
   with its reasoning and tool calls, each result as a tool message

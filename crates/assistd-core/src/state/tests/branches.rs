@@ -1,7 +1,7 @@
 use chrono::DateTime;
 use serde_json::{Value, json};
 
-use assistd_ipc::{RelayStepEnd, RelayStepPlan};
+use assistd_ipc::{RelayStepEnd, RelayStepPlan, RelayVerdict};
 use assistd_memory::{
     AgentRunRecord, PersistedAgentRun, RunKind, RunMessage, ToolOutcome, ToolTrace,
 };
@@ -388,6 +388,8 @@ fn tool_calls(row: &HistoryRow) -> &[PersistedToolCall] {
 enum RelayShown {
     Planned(Vec<RelayStepPlan>),
     Expanded(u32, Vec<RelayStepPlan>),
+    Checked(u32, RelayStepPlan),
+    Verdict(u32, RelayVerdict),
     Started(u32),
     Said(String),
     Ran {
@@ -409,6 +411,12 @@ fn relay_shown(events: &[Event]) -> Vec<RelayShown> {
             }
             ([], EventBody::RelayMapExpanded { step, parts }) => {
                 shown.push(RelayShown::Expanded(*step, parts.clone()));
+            }
+            ([], EventBody::RelayCheckPlanned { step, check }) => {
+                shown.push(RelayShown::Checked(*step, check.clone()));
+            }
+            ([], EventBody::RelayCheckVerdict { check, verdict }) => {
+                shown.push(RelayShown::Verdict(*check, *verdict));
             }
             ([], EventBody::RelayStepStarted { step, .. }) => {
                 shown.push(RelayShown::Started(*step));
@@ -520,6 +528,104 @@ async fn a_relay_turn_replays_its_sub_agent_as_streamed_and_undo_leaves_nothing_
     assert!(conv.load_agent_runs(branch).await.unwrap().is_empty());
     assert!(!answer_file.exists());
     assert!(!kept_copy.exists());
+}
+
+#[tokio::test]
+async fn a_reviewed_step_replays_each_check_with_its_verdict_and_every_answer_it_gave() {
+    let dir = tempfile::tempdir().unwrap();
+    let checker = |notes: &str, verdict: &str| {
+        ScriptedBackend::default()
+            .then_replying(notes)
+            .answering_schemas(json!({ "verdict": verdict }).to_string())
+    };
+    let sub_agents = [
+        ScriptedBackend::new([
+            Step::reply("It is at line 12."),
+            Step::reply("It is at line 21."),
+        ]),
+        checker("Line 12 is a comment.", "revise"),
+        checker("Line 21 holds the write.", "accept"),
+    ]
+    .map(|sub_agent| Arc::new(sub_agent) as Arc<dyn LlmBackend>);
+    let relay_call = ToolCall {
+        id: "c-relay".into(),
+        name: "relay".into(),
+        arguments: json!({
+            "description": "find it",
+            "task": "find the write",
+            "inputs": [],
+            "agent": "file_review",
+            "review": {"agent": "file_review", "check": "the line exists"},
+        }),
+    };
+    let backend = Arc::new(
+        ScriptedBackend::new([Step::tool_calls([relay_call])])
+            .then_replying("Line 21.")
+            .handing_out(sub_agents),
+    );
+    let mut tools = ToolRegistry::default();
+    tools.register(relay_tool(&backend, dir.path()));
+    let (state, _conv, _session, _branch) = branch_state_with(backend, Arc::new(tools)).await;
+
+    let (res, streamed) = dispatch(&state, query("rq", "where is the write?")).await;
+    res.unwrap();
+    state.transcript.drain_inflight().await;
+    let switch = RequestBody::Switch {
+        target: "main".into(),
+    };
+    let (res, replayed) = dispatch(&state, Request::new("rs", switch)).await;
+    res.unwrap();
+
+    let shown = relay_shown(&streamed);
+    let [
+        RelayShown::Planned(_),
+        RelayShown::Started(1),
+        RelayShown::Said(first_answer),
+        RelayShown::Checked(1, first_check),
+        RelayShown::Started(2),
+        RelayShown::Said(_),
+        RelayShown::Verdict(2, RelayVerdict::Revise),
+        RelayShown::Ended(2, RelayStepEnd::Answered { .. }),
+        RelayShown::Said(second_answer),
+        RelayShown::Checked(1, _),
+        RelayShown::Started(3),
+        RelayShown::Said(_),
+        RelayShown::Verdict(3, RelayVerdict::Accept),
+        RelayShown::Ended(3, RelayStepEnd::Answered { .. }),
+        RelayShown::Ended(1, RelayStepEnd::Answered { .. }),
+    ] = shown.as_slice()
+    else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(
+        (first_answer.as_str(), second_answer.as_str()),
+        ("It is at line 12.", "It is at line 21.")
+    );
+    assert_eq!(
+        (first_check.task.as_str(), first_check.after.as_slice()),
+        ("the line exists", &[1][..])
+    );
+    let replayed = relay_shown(&replayed);
+    let [
+        RelayShown::Planned(_),
+        RelayShown::Checked(1, _),
+        RelayShown::Checked(1, _),
+        RelayShown::Started(1),
+        RelayShown::Said(_),
+        RelayShown::Said(_),
+        RelayShown::Ended(1, RelayStepEnd::Answered { .. }),
+        RelayShown::Started(2),
+        RelayShown::Said(_),
+        RelayShown::Verdict(2, RelayVerdict::Revise),
+        RelayShown::Ended(2, RelayStepEnd::Answered { .. }),
+        RelayShown::Started(3),
+        RelayShown::Said(_),
+        RelayShown::Verdict(3, RelayVerdict::Accept),
+        RelayShown::Ended(3, RelayStepEnd::Answered { .. }),
+    ] = replayed.as_slice()
+    else {
+        panic!("{replayed:?}");
+    };
 }
 
 /// A run that answered with `reply` after a `relay` call of its own that started `own`.
