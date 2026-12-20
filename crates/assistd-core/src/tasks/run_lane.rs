@@ -13,7 +13,7 @@ use assistd_llm::{LlmBackend, SlotHolder};
 use assistd_tools::YieldableLane;
 
 use super::TaskService;
-use crate::admission::activity::Activity;
+use crate::admission::activity::{Activity, RunDeference};
 use crate::admission::lanes::LaneLease;
 use crate::presence::RequestGuard;
 
@@ -23,6 +23,7 @@ pub(super) struct RunLane {
     pub(super) tasks: Arc<TaskService>,
     pub(super) task: TaskId,
     pub(super) run: TaskRunId,
+    pub(super) deference: RunDeference,
     pub(super) held: LaneHold,
     /// The run's backend, moved to the slot of each lane it regains.
     pub(super) backend: Arc<dyn LlmBackend>,
@@ -101,7 +102,8 @@ impl RunLane {
     }
 
     fn must_yield(&self, activity: &Activity) -> bool {
-        activity.run_must_yield(self.run, self.tasks.deps.config.tasks.interruption)
+        let interruption = self.tasks.deps.config.tasks.interruption;
+        activity.run_must_yield(self.run, self.deference, interruption)
     }
 }
 

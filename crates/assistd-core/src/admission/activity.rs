@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use assistd_config::{Config, TaskInterruption};
 use assistd_ipc::{Component, InteractionHold, LaneHolder, SuspendReason, TaskRunId};
+use assistd_memory::TaskRecord;
 
 use super::interaction::InteractionState;
 use super::lanes::{LaneUse, MAIN_LANE, changed_or_pending};
@@ -29,6 +30,26 @@ impl Work {
         match self {
             Work::DocumentEmbedding => Component::Embed,
             Work::PageTranscription => Component::Documents,
+        }
+    }
+}
+
+/// How much of the user's interaction on the model's only lane a task run stays off it for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunDeference {
+    /// All of it, its quiet time included.
+    WholeInteraction,
+    /// Only a user turn that waits or runs.
+    TurnsInFlight,
+}
+
+impl RunDeference {
+    /// A run of a task a session's agent started is part of that interaction, and waits
+    /// only for its turns.
+    pub(crate) fn of(task: &TaskRecord) -> Self {
+        match task.session {
+            Some(_) => Self::TurnsInFlight,
+            None => Self::WholeInteraction,
         }
     }
 }
@@ -73,22 +94,27 @@ impl Activity {
         }
     }
 
-    /// Why waiting task runs may not start: a sleep for the GPU first, then the user's
-    /// interaction on the model's only lane; `None` when they may.
-    pub(crate) fn waiting_runs_held(&self) -> Option<SuspendReason> {
+    /// Why a waiting task run of `deference` may not start: a sleep for the GPU first,
+    /// then the user's interaction on the model's only lane; `None` when it may.
+    pub(crate) fn waiting_run_held(&self, deference: RunDeference) -> Option<SuspendReason> {
         if self.asleep_for_gpu() {
             Some(SuspendReason::GpuBusy)
         } else {
-            self.interaction_holds_queue()
+            self.interaction_keeps_off(deference)
                 .then_some(SuspendReason::UserInteraction)
         }
     }
 
-    /// Whether `run` holds the main lane and must give it to the user's interaction
-    /// now, under `interruption`.
-    pub(crate) fn run_must_yield(&self, run: TaskRunId, interruption: TaskInterruption) -> bool {
+    /// Whether `run`, of `deference`, holds the main lane and must give it to the user's
+    /// interaction now, under `interruption`.
+    pub(crate) fn run_must_yield(
+        &self,
+        run: TaskRunId,
+        deference: RunDeference,
+        interruption: TaskInterruption,
+    ) -> bool {
         interruption == TaskInterruption::Interrupt
-            && self.interaction_holds_queue()
+            && self.interaction_keeps_off(deference)
             && self.holders.get(&MAIN_LANE) == Some(&LaneUse::Run(run))
     }
 
@@ -107,9 +133,14 @@ impl Activity {
         }
     }
 
-    /// Whether the user's interaction keeps task runs off the model's only lane.
-    pub(crate) fn interaction_holds_queue(&self) -> bool {
-        self.single_lane() && self.interaction_open()
+    /// Whether the user's interaction keeps a task run of `deference` off the model's
+    /// only lane.
+    fn interaction_keeps_off(&self, deference: RunDeference) -> bool {
+        self.single_lane()
+            && match deference {
+                RunDeference::WholeInteraction => self.interaction_open(),
+                RunDeference::TurnsInFlight => self.turn_in_flight(),
+            }
     }
 
     /// Whether the user's interaction lasts, its quiet time included.
@@ -275,9 +306,11 @@ mod tests {
             TaskInterruption::AfterTask,
             TaskInterruption::AfterQueue,
         ]
-        .map(|interruption| activity.run_must_yield(RUN, interruption));
+        .map(|interruption| {
+            activity.run_must_yield(RUN, RunDeference::WholeInteraction, interruption)
+        });
         (
-            activity.waiting_runs_held(),
+            activity.waiting_run_held(RunDeference::WholeInteraction),
             must_yield,
             activity.interaction_hold(),
         )
@@ -357,6 +390,23 @@ mod tests {
         for (name, activity, expected) in cases {
             assert_eq!(rules(&activity), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn a_run_its_session_started_waits_for_a_turn_but_not_for_the_quiet_after_it() {
+        let own = RunDeference::TurnsInFlight;
+        let interrupt = TaskInterruption::Interrupt;
+        let on_main = [(MAIN_LANE, RUN)];
+        let quiet = activity(quiet(Utc::now()), &on_main, 1, SettledPresence::Active);
+        let talking = activity(TALKING, &on_main, 1, SettledPresence::Active);
+
+        assert_eq!(quiet.waiting_run_held(own), None);
+        assert!(!quiet.run_must_yield(RUN, own, interrupt));
+        assert_eq!(
+            talking.waiting_run_held(own),
+            Some(SuspendReason::UserInteraction)
+        );
+        assert!(talking.run_must_yield(RUN, own, interrupt));
     }
 
     /// Whether document chunks may be embedded under `documents` while idle, in the

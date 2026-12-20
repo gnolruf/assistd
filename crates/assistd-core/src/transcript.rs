@@ -106,6 +106,28 @@ impl TranscriptLog {
         target
     }
 
+    /// The target that adds to the newest turn stored on `branch`, for a stretch of it with
+    /// no prompt; `None` when the branch holds no turn. Hold the user-turn lock across
+    /// the call, as for [`Self::drain_inflight`].
+    pub(crate) async fn continue_latest_turn(&self, branch: BranchId) -> Option<PersistTarget> {
+        self.drain_inflight().await;
+        let turn = match self.transcripts.latest_turn(branch).await {
+            Ok(turn) => turn?,
+            Err(e) => {
+                warn!(
+                    target: "assistd::memory",
+                    error = %e,
+                    "reading the branch's latest turn failed; nothing is added to it"
+                );
+                return None;
+            }
+        };
+        let target = PersistTarget::continuing(branch, self.user_ledger.clone(), turn);
+        self.queue_write(WriteCommand::ContinueTurn(target.clone()))
+            .await;
+        Some(target)
+    }
+
     /// Queue `msg` for `target`'s turn, with the `trace` its call left when it is a
     /// tool result.
     pub(crate) async fn persist_message(
@@ -366,6 +388,9 @@ mod tests {
             _stats: TurnStats,
         ) -> assistd_memory::Result<()> {
             Ok(())
+        }
+        async fn latest_turn(&self, _b: BranchId) -> assistd_memory::Result<Option<TurnId>> {
+            Ok(None)
         }
         async fn latest_branch_activity(
             &self,

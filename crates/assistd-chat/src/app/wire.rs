@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use assistd_ipc::{
     DocumentActivity, Event, EventBody, ListenPhase, PresenceState, StartupComponent, StatusKind,
-    TurnStats, VoiceCaptureState,
+    TaskName, TaskRunId, TaskRunState, TurnStats, VoiceCaptureState,
 };
 use assistd_utils::time::saturating_millis;
 
@@ -74,7 +74,7 @@ impl App {
         if self.generating() || self.in_flight_branch_op.is_some() {
             return;
         }
-        if self.session_shown {
+        if self.shown_session.is_some() {
             self.spawn_branch_replay();
         } else {
             self.spawn_resume_or_new();
@@ -116,6 +116,10 @@ impl App {
         }
         if let EventBody::DocumentActivity { activity } = ev.body {
             self.document_activity = activity;
+            return;
+        }
+        if matches!(ev.body, EventBody::BackgroundRunEnded { .. }) {
+            self.on_wire_event(WireStream::Status, ev);
             return;
         }
         if let EventBody::Readiness {
@@ -199,6 +203,7 @@ impl App {
             | EventBody::BranchSwitched { .. }
             | EventBody::SessionTitle { .. }
             | EventBody::HistoryEntry { .. }
+            | EventBody::BackgroundRunEnded { .. }
             | EventBody::UndoApplied { .. }) => self.on_session_event(session),
             EventBody::SpeakingState { .. }
             | EventBody::Readiness { .. }
@@ -231,9 +236,58 @@ impl App {
         }
     }
 
+    /// Note a background run's end as `headline` says when the agent of the session on
+    /// screen started the run, after the reply being drawn if there is one, and ask for
+    /// the turn that hands that agent the result.
+    fn on_background_run_ended(&mut self, session_id: &str, headline: String) {
+        if self.shown_session.as_deref() != Some(session_id) {
+            return;
+        }
+        self.results_owed = true;
+        if self.generating() {
+            self.held_run_ends.push(headline);
+        } else {
+            self.output.push_info(&headline);
+            self.request_owed_results();
+        }
+    }
+
+    /// Show the run ends held back for the reply that has now ended, and ask for the turn
+    /// that hands the agent their results.
+    fn show_held_run_ends(&mut self) {
+        for headline in std::mem::take(&mut self.held_run_ends) {
+            self.output.push_info(&headline);
+        }
+        self.request_owed_results();
+    }
+
+    /// Ask the daemon for the turn that hands the shown session's agent the results it is
+    /// owed, once no reply or session change is in flight. A chat in plan mode leaves
+    /// them to the next turn that acts.
+    fn request_owed_results(&mut self) {
+        let busy = self.generating() || self.in_flight_branch_op.is_some();
+        if !self.results_owed || busy || self.mode == ChatMode::Plan || !self.daemon_reachable {
+            return;
+        }
+        self.results_owed = false;
+        self.queued_behind = None;
+        self.reply_started_at = Some(Instant::now());
+        self.spawn_results_turn();
+    }
+
+    /// Start counting the reply on screen when this is the first thing drawn of it.
+    fn draw_reply(&mut self) {
+        if let Some(reply) = self.active_reply.as_mut().filter(|reply| !reply.drawn) {
+            reply.drawn = true;
+            self.output.reset_scroll();
+            self.tokens.reset();
+        }
+    }
+
     /// Events that build the current reply in the output pane.
     fn on_turn_event(&mut self, body: EventBody) {
         self.queued_behind = None;
+        self.draw_reply();
         match body {
             EventBody::ConfirmRequest {
                 confirm_id,
@@ -365,16 +419,34 @@ impl App {
                 name,
                 parent_branch_name,
                 fork_point_seq,
+                session_id,
                 session_title,
                 ..
-            } => self.on_branch_switched(
-                &name,
-                parent_branch_name.as_deref(),
-                fork_point_seq,
-                session_title.as_deref(),
-            ),
+            } => {
+                if self.shown_session.as_ref() != Some(&session_id) {
+                    self.held_run_ends.clear();
+                    self.results_owed = false;
+                }
+                self.shown_session = Some(session_id);
+                self.on_branch_switched(
+                    &name,
+                    parent_branch_name.as_deref(),
+                    fork_point_seq,
+                    session_title.as_deref(),
+                );
+            }
             EventBody::SessionTitle { title, .. } => self.session_title = Some(title),
             entry @ EventBody::HistoryEntry { .. } => self.output.push_history_entry(entry),
+            EventBody::BackgroundRunEnded {
+                run,
+                task_name,
+                session_id,
+                state,
+                ..
+            } => {
+                let headline = run_end_headline(run, &task_name, &state);
+                self.on_background_run_ended(&session_id, headline);
+            }
             EventBody::UndoApplied {
                 removed_messages,
                 last_user_text,
@@ -394,7 +466,6 @@ impl App {
     ) {
         let title = session_title.map(str::trim).filter(|t| !t.is_empty());
         self.session_title = title.map(str::to_string);
-        self.session_shown = true;
         match self.in_flight_branch_op {
             Some(BranchOp::Switch | BranchOp::Resume | BranchOp::New) => self.reset_transcript(),
             _ => {
@@ -439,6 +510,7 @@ impl App {
                 self.active_reply = Some(ActiveReply {
                     id: id.to_string(),
                     writer: None,
+                    drawn: true,
                 });
                 if let Some(queued) = self.queued_transcription.take()
                     && queued.id == id
@@ -503,8 +575,10 @@ impl App {
         self.last_live_seconds = None;
     }
 
+    /// End the reply on screen, under it how long it took unless nothing of it was drawn.
     fn finish_reply_with_summary(&mut self, now: Instant) {
-        let started_at = self.reply_started_at;
+        let drawn = self.active_reply.as_ref().is_none_or(|reply| reply.drawn);
+        let started_at = self.reply_started_at.filter(|_| drawn);
         self.finish_reply();
         if let Some(started_at) = started_at {
             let elapsed = now.duration_since(started_at);
@@ -514,6 +588,7 @@ impl App {
             };
             self.output.push_turn_summary(turn_summary(&stats));
         }
+        self.show_held_run_ends();
     }
 
     fn finish_stream(&mut self, stream: WireStream, now: Instant) {
@@ -523,6 +598,7 @@ impl App {
                 if let Some(BranchOp::ResumePicker) = self.in_flight_branch_op.take() {
                     self.open_resume_picker();
                 }
+                self.request_owed_results();
             }
             WireStream::Status | WireStream::WakeWord(_) | WireStream::Tasks => {}
         }
@@ -530,7 +606,10 @@ impl App {
 
     fn fail_stream(&mut self, stream: WireStream) {
         match stream {
-            WireStream::Reply => self.finish_reply(),
+            WireStream::Reply => {
+                self.finish_reply();
+                self.show_held_run_ends();
+            }
             WireStream::Branch => {
                 self.in_flight_branch_op = None;
                 self.branches_buffer.clear();
@@ -538,6 +617,16 @@ impl App {
             WireStream::WakeWord(WakeWordStream::Session) => self.fail_wake_word_session(),
             WireStream::Status | WireStream::WakeWord(_) | WireStream::Tasks => {}
         }
+    }
+}
+
+fn run_end_headline(run: TaskRunId, name: &TaskName, state: &TaskRunState) -> String {
+    match state {
+        TaskRunState::Failed { reason } => {
+            format!("[background run {run} \"{name}\" failed: {reason}]")
+        }
+        TaskRunState::Cancelled => format!("[background run {run} \"{name}\" was cancelled]"),
+        _ => format!("[background run {run} \"{name}\" finished]"),
     }
 }
 

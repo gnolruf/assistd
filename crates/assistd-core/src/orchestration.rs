@@ -47,6 +47,7 @@ pub use answers::AnswerDirs;
 pub(crate) use answers::delete_answer_files;
 pub(crate) use brief::USER_IMAGE_PREFIX;
 pub(crate) use call::MAX_RELAY_DEPTH;
+pub(crate) use report::{bytes_of, head_within, quoted_between, sanitised};
 pub(crate) use sizing::text_tokens;
 
 /// The result of a call whose web steps the user declined.
@@ -55,7 +56,7 @@ pub(crate) const WEB_RELAY_DECLINED: &str =
 
 /// Share of the history budget, in percent, the answers a call returns may take together
 /// in the history they are returned to.
-const RESULT_PERCENT: u64 = 25;
+pub(crate) const RESULT_PERCENT: u64 = 25;
 
 /// Share of the most steps a plan may have, in percent, that a plan for a small task
 /// keeps to, and the fewest that share comes to.

@@ -29,6 +29,9 @@ pub struct ToolOutput {
     pub streams: Option<RawStreams>,
     /// What the call touched, stored beside its result; it may miss things.
     pub accesses: Vec<Access>,
+    /// Whether `output` holds what was read from this machine when the call's arguments
+    /// alone do not say so.
+    pub read_host: bool,
 }
 
 /// The stdout and stderr heads of a command chain, before footer and framing.

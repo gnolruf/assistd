@@ -15,8 +15,8 @@ use assistd_ipc::{
 };
 
 use crate::{
-    MemoryError, PrunedRuns, RecoveredQueue, Result, SessionId, TaskRecord, TaskRunEnd,
-    UndecodableTask, WaitingRun,
+    MemoryError, PrunedRuns, RecoveredQueue, Result, RunStart, SessionId, TaskAuthor, TaskRecord,
+    TaskRunEnd, UndecodableTask, WaitingRun,
 };
 
 use super::connection::{Erasing, SqliteHandle};
@@ -24,12 +24,18 @@ use super::rows::decodable_rows;
 use super::timestamp::{now_millis, optional_timestamp_at, timestamp_at};
 use super::transcripts::session_answer_files;
 
+mod session_tasks;
+
 const TASK_COLUMNS: &str = "id, name, prompt, triggers, enabled, mode, allowed_hosts, announce, \
-     next_fire_at, kept_runs, agent, agent_inputs";
+     next_fire_at, kept_runs, agent, agent_inputs, created_by, \
+     (SELECT uuid FROM sessions s WHERE s.id = tasks.session_id), one_off";
 
 const RUN_RECORD_COLUMNS: &str = "id, trigger, state, suspend_reason, failure, queued_at, \
      started_at, ended_at, reply, \
      (SELECT uuid FROM sessions s WHERE s.task_run_id = task_runs.id)";
+
+const AUTHOR_USER: i64 = 0;
+const AUTHOR_AGENT: i64 = 1;
 
 const MODE_MANUAL: i64 = 0;
 const MODE_ACCEPT_EDITS: i64 = 1;
@@ -55,12 +61,14 @@ impl TaskStore {
         Self { handle }
     }
 
-    /// Every task, sorted by name; one whose stored row no longer decodes is left out.
+    /// Every task but the one-off ones, sorted by name; one whose stored row no longer
+    /// decodes is left out.
     pub async fn list(&self) -> Result<Vec<TaskRecord>> {
         self.handle
             .read("task list", |c| {
-                let mut stmt =
-                    c.prepare_cached(&format!("SELECT {TASK_COLUMNS} FROM tasks ORDER BY name"))?;
+                let mut stmt = c.prepare_cached(&format!(
+                    "SELECT {TASK_COLUMNS} FROM tasks WHERE one_off = 0 ORDER BY name"
+                ))?;
                 decodable_rows(stmt.query([])?, "tasks", task_record)
             })
             .await
@@ -70,10 +78,12 @@ impl TaskStore {
     pub async fn undecodable(&self) -> Result<Vec<UndecodableTask>> {
         self.handle
             .read("task undecodable", |c| {
-                c.prepare_cached(&format!("SELECT {TASK_COLUMNS} FROM tasks ORDER BY name"))?
-                    .query_map([], undecodable_task)?
-                    .filter_map(Result::transpose)
-                    .collect()
+                c.prepare_cached(&format!(
+                    "SELECT {TASK_COLUMNS} FROM tasks WHERE one_off = 0 ORDER BY name"
+                ))?
+                .query_map([], undecodable_task)?
+                .filter_map(Result::transpose)
+                .collect()
             })
             .await
     }
@@ -93,8 +103,9 @@ impl TaskStore {
             .ok_or(MemoryError::TaskNotFound(id))
     }
 
-    /// Insert `spec` as a new task, or replace task `id` with it.
-    /// Fails with [`MemoryError::TaskNameTaken`] or [`MemoryError::TaskNotFound`].
+    /// Insert `spec` as a new task, or replace task `id` with it. Fails with
+    /// [`MemoryError::TaskNameTaken`], or with [`MemoryError::TaskNotFound`] when `id` is
+    /// no task or a one-off one.
     pub async fn save(&self, id: Option<TaskId>, spec: TaskSpec) -> Result<TaskRecord> {
         let name = spec.name.to_string();
         let now = now_millis();
@@ -124,7 +135,8 @@ impl TaskStore {
             .ok_or(MemoryError::TaskNotFound(id))
     }
 
-    /// Set whether task `id`'s triggers fire; [`MemoryError::TaskNotFound`] when there is none.
+    /// Set whether task `id`'s triggers fire; [`MemoryError::TaskNotFound`] when it is no
+    /// task or a one-off one.
     pub async fn set_enabled(&self, id: TaskId, enabled: bool) -> Result<TaskRecord> {
         let now = now_millis();
         self.handle
@@ -132,7 +144,8 @@ impl TaskStore {
                 tx.query_row(
                     &format!(
                         "UPDATE tasks SET enabled = ?2, next_fire_at = NULL, \
-                         updated_at = MAX(?3, created_at) WHERE id = ?1 RETURNING {TASK_COLUMNS}"
+                         updated_at = MAX(?3, created_at) WHERE id = ?1 AND one_off = 0 \
+                         RETURNING {TASK_COLUMNS}"
                     ),
                     rusqlite::params![id.0, enabled, now],
                     task_record,
@@ -204,24 +217,41 @@ impl TaskStore {
     pub async fn queue_run(&self, task: TaskId, trigger: TaskTrigger) -> Result<TaskRunId> {
         let now = now_millis();
         self.handle
-            .try_write(move |tx| insert_queued_run(tx, task, &trigger, now))
+            .try_write(move |tx| insert_queued_run(tx, task, &trigger, false, now))
             .await
             .map_err(missing_task_or("task queue_run", task))
     }
 
-    /// What started run `run`; [`MemoryError::TaskRunNotFound`] when there is none.
-    pub async fn run_trigger(&self, run: TaskRunId) -> Result<TaskTrigger> {
+    /// How run `run` began; [`MemoryError::TaskRunNotFound`] when there is none.
+    pub async fn run_start(&self, run: TaskRunId) -> Result<RunStart> {
         self.handle
-            .read("task run_trigger", move |c| {
+            .read("task run_start", move |c| {
                 c.query_row(
-                    "SELECT trigger FROM task_runs WHERE id = ?1",
+                    "SELECT trigger, read_host FROM task_runs WHERE id = ?1",
                     [run.0],
-                    |row| json_at(row, 0),
+                    |row| {
+                        Ok(RunStart {
+                            trigger: json_at(row, 0)?,
+                            read_host: row.get(1)?,
+                        })
+                    },
                 )
                 .optional()
             })
             .await?
             .ok_or(MemoryError::TaskRunNotFound(run))
+    }
+
+    /// Record that run `run` read this machine; [`MemoryError::TaskRunNotFound`] when
+    /// there is none.
+    pub async fn set_run_read_host(&self, run: TaskRunId) -> Result<()> {
+        let updated = self
+            .handle
+            .write("task set_run_read_host", move |tx| {
+                tx.execute("UPDATE task_runs SET read_host = 1 WHERE id = ?1", [run.0])
+            })
+            .await?;
+        run_updated(updated, run)
     }
 
     /// Mark waiting run `run` as running in transcript session `session`;
@@ -418,9 +448,9 @@ impl TaskStore {
             .ok_or(MemoryError::TaskNotFound(task))
     }
 
-    /// Delete each task's finished runs beyond those it keeps, `default_keep` when it names
-    /// none, with their transcript sessions; a run whose session is `spare` is kept.
-    /// Truncates the WAL so the deleted transcripts leave no trace.
+    /// Delete the finished runs each task keeps too many of, `default_keep` when it names no
+    /// number, with their sessions, and each one-off task left with no run; a run whose session
+    /// is `spare` or whose result is still owed stays. Truncates the WAL to leave no trace.
     pub async fn prune_runs(&self, default_keep: u32, spare: SessionId) -> Result<PrunedRuns> {
         self.handle
             .write_erasing("task prune_runs", move |tx| {
@@ -452,8 +482,8 @@ fn delete_run_sessions(tx: &Transaction<'_>, task: TaskId) -> rusqlite::Result<V
     Ok(released_answer_files)
 }
 
-/// Delete each task's finished runs beyond those it keeps, `default_keep` when it names
-/// none, except one whose session is `spare`, with their sessions.
+/// Delete the finished runs [`runs_beyond`] lists, with their sessions, then each one-off
+/// task left with no run.
 fn delete_runs_beyond(
     tx: &Transaction<'_>,
     default_keep: u32,
@@ -470,11 +500,17 @@ fn delete_runs_beyond(
         tx.execute("DELETE FROM task_runs WHERE id = ?1", [run.0])?;
         pruned.runs += 1;
     }
+    tx.execute(
+        "DELETE FROM tasks WHERE one_off = 1
+           AND NOT EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id = tasks.id)",
+        [],
+    )?;
     Ok(pruned)
 }
 
-/// Each task's finished runs beyond those it keeps, `default_keep` when it names none,
-/// except one whose session is `spare`, with their sessions.
+/// Each task's finished runs beyond those it keeps, `default_keep` when it names none, with
+/// their sessions; the one-off tasks' runs are counted together, as one task's would be.
+/// Left out are a run whose session is `spare` and one not yet handed to its task's session.
 fn runs_beyond(
     tx: &Transaction<'_>,
     default_keep: u32,
@@ -482,13 +518,15 @@ fn runs_beyond(
 ) -> rusqlite::Result<Vec<(TaskRunId, Option<SessionId>)>> {
     let mut select = tx.prepare_cached(
         "SELECT r.id, r.session_uuid
-         FROM (SELECT id, task_id,
-                      (SELECT uuid FROM sessions s WHERE s.task_run_id = task_runs.id)
-                          AS session_uuid,
-                      ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY id DESC) AS newest
-               FROM task_runs WHERE state IN (?1, ?2, ?3)) r
-         JOIN tasks t ON t.id = r.task_id
-         WHERE r.newest > COALESCE(t.kept_runs, ?4) AND r.session_uuid IS NOT ?5",
+         FROM (SELECT x.id, COALESCE(t.kept_runs, ?4) AS kept,
+                      t.session_id IS NOT NULL AND x.handed_at IS NULL AS owed,
+                      (SELECT uuid FROM sessions s WHERE s.task_run_id = x.id) AS session_uuid,
+                      ROW_NUMBER() OVER (
+                          PARTITION BY CASE WHEN t.one_off = 0 THEN t.id END ORDER BY x.id DESC
+                      ) AS newest
+               FROM task_runs x JOIN tasks t ON t.id = x.task_id
+               WHERE x.state IN (?1, ?2, ?3)) r
+         WHERE r.newest > r.kept AND r.session_uuid IS NOT ?5 AND NOT r.owed",
     )?;
     select
         .query_map(
@@ -587,21 +625,23 @@ fn queue_coalesced(
     if has_unfinished_run(tx, task)? {
         return Ok(None);
     }
-    insert_queued_run(tx, task, trigger, now).map(Some)
+    insert_queued_run(tx, task, trigger, false, now).map(Some)
 }
 
-/// Queue a run of `task` that `trigger` started, last in the queue.
+/// Queue a run of `task` that `trigger` started, last in the queue; `read_host` is whether
+/// its prompt may hold what was read from this machine.
 fn insert_queued_run(
     c: &rusqlite::Connection,
     task: TaskId,
     trigger: &TaskTrigger,
+    read_host: bool,
     now: i64,
 ) -> rusqlite::Result<TaskRunId> {
     c.query_row(
-        "INSERT INTO task_runs (task_id, trigger, state, queued_at, queue_pos)
-         VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(queue_pos), -1) + 1 FROM task_runs))
+        "INSERT INTO task_runs (task_id, trigger, state, queued_at, queue_pos, read_host)
+         VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(queue_pos), -1) + 1 FROM task_runs), ?5)
          RETURNING id",
-        rusqlite::params![task.0, to_json(trigger)?, RUN_QUEUED, now],
+        rusqlite::params![task.0, to_json(trigger)?, RUN_QUEUED, now, read_host],
         |r| r.get(0).map(TaskRunId),
     )
 }
@@ -692,10 +732,14 @@ fn insert_task(tx: &Transaction<'_>, spec: TaskSpec, now: i64) -> rusqlite::Resu
         id: TaskId(id),
         spec,
         next_fire: None,
+        created_by: TaskAuthor::User,
+        session: None,
+        one_off: false,
     })
 }
 
-/// Overwrite task `id` with `spec`; `QueryReturnedNoRows` when there is no such task.
+/// Overwrite task `id` with `spec`; `QueryReturnedNoRows` when it is no task or a one-off
+/// one.
 fn replace_task(
     tx: &Transaction<'_>,
     id: TaskId,
@@ -703,12 +747,13 @@ fn replace_task(
     now: i64,
 ) -> rusqlite::Result<TaskRecord> {
     let (agent, inputs) = handoff_columns(spec.handoff.as_ref())?;
-    let updated = tx.execute(
+    let (created_by, session) = tx.query_row(
         "UPDATE tasks SET name = ?2, prompt = ?3, triggers = ?4, enabled = ?5, mode = ?6,
                           allowed_hosts = ?7, announce = ?8, kept_runs = ?9, agent = ?10,
                           agent_inputs = ?11, next_fire_at = NULL,
                           updated_at = MAX(?12, created_at)
-         WHERE id = ?1",
+         WHERE id = ?1 AND one_off = 0
+         RETURNING created_by, (SELECT uuid FROM sessions s WHERE s.id = tasks.session_id)",
         rusqlite::params![
             id.0,
             spec.name.as_str(),
@@ -723,14 +768,15 @@ fn replace_task(
             inputs,
             now,
         ],
+        |row| Ok((author_at(row, 0)?, row.get(1)?)),
     )?;
-    if updated == 0 {
-        return Err(rusqlite::Error::QueryReturnedNoRows);
-    }
     Ok(TaskRecord {
         id,
         spec,
         next_fire: None,
+        created_by,
+        session,
+        one_off: false,
     })
 }
 
@@ -765,6 +811,9 @@ fn task_record(row: &Row<'_>) -> rusqlite::Result<TaskRecord> {
             handoff: handoff_at(row, 10)?,
         },
         next_fire: optional_timestamp_at(row, 8)?,
+        created_by: author_at(row, 12)?,
+        session: row.get(13)?,
+        one_off: row.get(14)?,
     })
 }
 
@@ -782,6 +831,25 @@ fn undecodable_task(row: &Row<'_>) -> rusqlite::Result<Option<UndecodableTask>> 
             other => other.to_string(),
         },
     }))
+}
+
+fn author_code(author: TaskAuthor) -> i64 {
+    match author {
+        TaskAuthor::User => AUTHOR_USER,
+        TaskAuthor::Agent => AUTHOR_AGENT,
+    }
+}
+
+fn author_at(row: &Row<'_>, idx: usize) -> rusqlite::Result<TaskAuthor> {
+    match row.get(idx)? {
+        AUTHOR_USER => Ok(TaskAuthor::User),
+        AUTHOR_AGENT => Ok(TaskAuthor::Agent),
+        code => Err(rusqlite::Error::FromSqlConversionFailure(
+            idx,
+            Type::Integer,
+            Box::new(rusqlite::types::FromSqlError::OutOfRange(code)),
+        )),
+    }
 }
 
 fn mode_code(mode: PermissionMode) -> i64 {

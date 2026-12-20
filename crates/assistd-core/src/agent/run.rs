@@ -18,10 +18,11 @@ use super::definition::AgentLimits;
 use super::kept::keeping_sub_agents;
 use super::outcome::{AgentEnd, AgentOutcome, RunRecord};
 use super::recovery::TRUNCATION_NOTE;
-use super::{Agent, AgentTask};
+use super::{Agent, AgentTask, TurnOpening};
 use crate::recovery::{Component, StatusSeverity};
 use crate::recovery_event;
 use crate::relay::handoff_call;
+use crate::relegate::result_call;
 
 /// Ends the reply kept for a turn cut off before the model finished.
 const INTERRUPTED_MARKER: &str = "[interrupted]";
@@ -34,10 +35,25 @@ impl Agent {
     /// `events` closes or `cancel` fires. Turns must not run concurrently on one agent. A
     /// backend failure is the outcome's end; an incomplete restart is
     /// [`LlmError::ServerRestarting`].
-    #[instrument(skip_all, name = "agent_turn")]
     pub async fn run(
         &self,
         task: impl Into<AgentTask>,
+        context: &TurnContext,
+        events: mpsc::Sender<LlmEvent>,
+        cancel: CancellationToken,
+    ) -> AgentOutcome {
+        let opening = TurnOpening {
+            task: Some(task.into()),
+            finished_runs: Vec::new(),
+        };
+        self.run_opening(opening, context, events, cancel).await
+    }
+
+    /// [`Self::run`] for a turn that opens as `opening` says.
+    #[instrument(skip_all, name = "agent_turn")]
+    pub(crate) async fn run_opening(
+        &self,
+        opening: TurnOpening,
         context: &TurnContext,
         events: mpsc::Sender<LlmEvent>,
         cancel: CancellationToken,
@@ -55,21 +71,21 @@ impl Agent {
             truncated_steps: 0,
             record: Mutex::default(),
         };
-        let end = keeping_sub_agents(self.run_to_end(task.into(), &mut turn))
+        let end = keeping_sub_agents(self.run_to_end(opening, &mut turn))
             .await
             .unwrap_or_else(AgentEnd::Failed);
         turn.record.into_inner().ended(end)
     }
 
-    async fn run_to_end(&self, task: AgentTask, turn: &mut Turn) -> Result<AgentEnd, LlmError> {
-        let handoff = task
-            .handoff
-            .as_ref()
-            .map(|handoff| handoff_call(handoff, &task.text, task.attachments.len()));
-        self.backend.push_user(task.text, task.attachments).await?;
-        if let Some(call) = handoff {
-            self.backend.push_tool_calls(vec![call.clone()]).await?;
-            self.take_tool_step(turn, vec![call]).await?;
+    async fn run_to_end(
+        &self,
+        opening: TurnOpening,
+        turn: &mut Turn,
+    ) -> Result<AgentEnd, LlmError> {
+        let opening_calls = self.open_turn(opening).await?;
+        if !opening_calls.is_empty() {
+            self.backend.push_tool_calls(opening_calls.clone()).await?;
+            self.take_tool_step(turn, opening_calls).await?;
         }
         loop {
             if turn.stop_requested() {
@@ -102,6 +118,18 @@ impl Agent {
                 StepOutcome::ToolCalls(calls) => self.take_tool_step(turn, calls).await?,
             }
         }
+    }
+
+    /// Append the prompt `opening` has to the history, and return the tool calls made for
+    /// the agent before the model's first step.
+    async fn open_turn(&self, opening: TurnOpening) -> Result<Vec<ToolCall>, LlmError> {
+        let mut calls: Vec<_> = opening.finished_runs.into_iter().map(result_call).collect();
+        if let Some(task) = opening.task {
+            let handoff = task.handoff.as_ref();
+            calls.extend(handoff.map(|to| handoff_call(to, &task.text, task.attachments.len())));
+            self.backend.push_user(task.text, task.attachments).await?;
+        }
+        Ok(calls)
     }
 
     /// Run `calls`, append their results and count the step, withdrawing the tools once

@@ -232,6 +232,10 @@ fn session_request_cases() -> Vec<(Request, &'static str)> {
             r#"{"id":"r","type":"replay_branch"}"#,
         ),
         (
+            request(RequestBody::BackgroundResults),
+            r#"{"id":"r","type":"background_results"}"#,
+        ),
+        (
             request(RequestBody::Subscribe {
                 filter: SubscribeFilter::default(),
             }),
@@ -1431,6 +1435,16 @@ fn task_queue_event_cases() -> Vec<(Event, &'static str)> {
                 reply: "3 new messages".into(),
             }),
             r#"{"id":"r","type":"task_reply","run":9,"task_name":"inbox","reply":"3 new messages"}"#,
+        ),
+        (
+            event(EventBody::BackgroundRunEnded {
+                run: TaskRunId(7),
+                task_name: "release".to_string().try_into().unwrap(),
+                session_id: "s".into(),
+                state: TaskRunState::Succeeded,
+                reply: Some("tagged v2".into()),
+            }),
+            r#"{"id":"r","type":"background_run_ended","run":7,"task_name":"release","session_id":"s","state":{"state":"succeeded"},"reply":"tagged v2"}"#,
         ),
         (
             event(EventBody::Queued { behind: 2 }),

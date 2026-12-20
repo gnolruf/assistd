@@ -45,33 +45,46 @@ impl App {
         attachments: Vec<Attachment>,
         handoff: Option<Handoff>,
     ) {
-        let (writer_tx, writer_rx) = mpsc::channel::<Request>(QUERY_WRITER_CAPACITY);
         let plan = match self.mode {
-            ChatMode::Act(PermissionMode::Manual) => PlanMode::Offered,
-            ChatMode::Act(mode) => {
-                let _ = writer_tx.try_send(Request::new(
-                    Uuid::new_v4().to_string(),
-                    RequestBody::SetPermissionMode { mode, plan: false },
-                ));
-                PlanMode::Offered
-            }
+            ChatMode::Act(_) => PlanMode::Offered,
             ChatMode::Plan => PlanMode::Planning,
         };
+        let query = RequestBody::Query {
+            text,
+            attachments: wire_attachments(attachments),
+            plan,
+            handoff,
+        };
+        self.spawn_reply(query, true);
+    }
+
+    /// Open a dialog asking for the turn that hands the session's agent the results of its
+    /// finished background runs, and make it the active reply. Nothing of it is drawn
+    /// until the daemon starts the turn, which it does only when a result waits.
+    pub(super) fn spawn_results_turn(&mut self) {
+        self.spawn_reply(RequestBody::BackgroundResults, false);
+    }
+
+    /// Open a dialog on `body`, a request for a turn, and make it the active reply, whose
+    /// writer carries the chat's permission mode and its answers back to the daemon.
+    fn spawn_reply(&mut self, body: RequestBody, drawn: bool) {
+        let (writer_tx, writer_rx) = mpsc::channel::<Request>(QUERY_WRITER_CAPACITY);
+        if let ChatMode::Act(mode) = self.mode
+            && mode != PermissionMode::Manual
+        {
+            let _ = writer_tx.try_send(Request::new(
+                Uuid::new_v4().to_string(),
+                RequestBody::SetPermissionMode { mode, plan: false },
+            ));
+        }
         let id = Uuid::new_v4().to_string();
         self.remember_own_turn(&id);
         self.active_reply = Some(ActiveReply {
             id: id.clone(),
             writer: Some(writer_tx),
+            drawn,
         });
-        let req = Request::new(
-            id,
-            RequestBody::Query {
-                text,
-                attachments: wire_attachments(attachments),
-                plan,
-                handoff,
-            },
-        );
+        let req = Request::new(id, body);
         let ipc = self.ipc.clone();
         let chat_tx = self.chat_tx.clone();
         self.tasks.spawn(async move {

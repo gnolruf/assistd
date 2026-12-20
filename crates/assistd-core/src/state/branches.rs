@@ -15,7 +15,7 @@ use assistd_llm::{
 use assistd_memory::{
     AgentRunRecord, BranchHistory, BranchId, BranchSummary, HistoryRow, HistoryScope, MessageId,
     MessageKind, PersistedAgentRun, PersistedMessage, PersistedRole, PersistedToolCall, RunKind,
-    Seq, SessionId, TranscriptStore, TurnStats, UndoOutcome,
+    Seq, SessionId, SessionTaskRun, TaskStore, TranscriptStore, TurnStats, UndoOutcome,
 };
 
 use super::{DispatchError, FailedStep, wire_role, wire_timestamp};
@@ -220,6 +220,7 @@ pub struct BranchService {
     pub(super) presence: Arc<PresenceManager>,
     pub(super) slot_stash: Option<Arc<SlotStash>>,
     pub(super) bus: EventBus,
+    pub(super) task_store: Arc<TaskStore>,
 }
 
 impl BranchService {
@@ -589,7 +590,38 @@ impl BranchService {
                 replay_agent_runs(&id, runs, &stored).await;
             }
         }
+        self.report_owed_runs(&id, session, &stored).await;
         Ok(())
+    }
+
+    /// The finished runs of `session`'s tasks whose results its agent has not been handed;
+    /// none when they cannot be read.
+    pub(super) async fn owed_runs(&self, session: SessionId) -> Vec<SessionTaskRun> {
+        match self.task_store.session_runs(session).await {
+            Ok(runs) => runs.into_iter().filter(SessionTaskRun::owed).collect(),
+            Err(e) => {
+                warn!(
+                    target: "assistd::tasks",
+                    error = %e,
+                    "listing the session's task runs failed; none is taken as owed"
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// Tell the client of each run [`Self::owed_runs`] lists for `session`.
+    async fn report_owed_runs(&self, id: &str, session: SessionId, tx: &EventSink) {
+        for run in self.owed_runs(session).await {
+            let ended = EventBody::BackgroundRunEnded {
+                run: run.run,
+                task_name: run.name,
+                session_id: session.to_string(),
+                state: run.state,
+                reply: run.reply,
+            };
+            let _ = tx.send(Event::new(id.to_string(), ended)).await;
+        }
     }
 
     /// The sub-agent runs stored on `branch`'s rows; none when they cannot be read.

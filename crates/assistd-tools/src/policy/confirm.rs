@@ -551,6 +551,11 @@ impl ConfirmRouter {
         }
     }
 
+    /// The mode later asks are answered under.
+    pub fn mode(&self) -> PermissionMode {
+        *self.mode.lock()
+    }
+
     /// Ask the user of a headless turn out loud whether the work `summary` describes may go
     /// ahead with `actions` approved; a yes grants them for the rest of the turn and nothing
     /// for good, and a plan with no actions is agreed to unasked. `None` when this router's

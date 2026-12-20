@@ -33,7 +33,10 @@ pub use sqlite::{
     MemoryStore, MessageChunker, SqliteHandle, SqliteSemanticStore, SqliteTranscriptStore,
     TaskStore,
 };
-pub use tasks::{PrunedRuns, RecoveredQueue, TaskRecord, TaskRunEnd, UndecodableTask, WaitingRun};
+pub use tasks::{
+    OneOffTask, PrunedRuns, RecoveredQueue, RunStart, SessionTaskRun, TaskAuthor, TaskRecord,
+    TaskRunEnd, UndecodableTask, WaitingRun,
+};
 pub use transcripts::{
     AppendedMessage, BranchHistory, BranchInfo, BranchSummary, HistoryRow, HistoryScope,
     MessageKind, OpenedTurn, PersistedMessage, PersistedRole, PersistedToolCall, Reasoning,

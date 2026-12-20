@@ -8,11 +8,12 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use assistd_ipc::{Event, EventBody, SuspendReason, TaskQueueOp, TaskQueueSnapshot, TaskRunId};
+use assistd_ipc::{Event, EventBody, TaskQueueOp, TaskQueueSnapshot, TaskRunId};
 use assistd_memory::{TaskRunEnd, WaitingRun};
 
 use super::TaskService;
 use super::runs::DAEMON_STOPPED;
+use crate::admission::activity::Activity;
 use crate::admission::queue::{Cancelled, QueueOpError};
 
 /// The `id` broadcast `TaskQueue` events carry.
@@ -40,7 +41,7 @@ impl TaskService {
     }
 
     /// Drop waiting run `run`, recording it as cancelled, or stop it if it is running.
-    pub(super) async fn cancel_task_run(&self, run: TaskRunId) -> Result<(), QueueOpError> {
+    pub(crate) async fn cancel_task_run(&self, run: TaskRunId) -> Result<(), QueueOpError> {
         let runner = &self.runner;
         match self
             .deps
@@ -124,8 +125,7 @@ impl TaskService {
         loop {
             queue.grant_lanes();
             let activity = activity_changes.current();
-            self.suspend_waiting_runs(activity.waiting_runs_held())
-                .await;
+            self.suspend_waiting_runs(&activity).await;
             queue_changes.mark_unchanged();
             self.publish_task_queue(&mut published);
             tokio::select! {
@@ -145,8 +145,8 @@ impl TaskService {
 
     /// Mark every waiting run suspended for `reason`, or queued again when `None`,
     /// recording each change.
-    async fn suspend_waiting_runs(&self, reason: Option<SuspendReason>) {
-        for run in self.deps.admission.task_queue.suspend_waiting(reason) {
+    async fn suspend_waiting_runs(&self, activity: &Activity) {
+        for (run, reason) in self.deps.admission.task_queue.suspend_waiting(activity) {
             if let Err(e) = self.deps.store.set_run_waiting(run, reason).await {
                 warn!(
                     target: "assistd::tasks",

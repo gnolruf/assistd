@@ -153,8 +153,8 @@ again on every change. The rules:
 
 | Rule                 | Answers                                                                                                   | Read by                                         |
 |----------------------|-----------------------------------------------------------------------------------------------------------|-------------------------------------------------|
-| `waiting_runs_held`  | Why waiting task runs may not start: a sleep for the GPU, else the user's interaction on the only lane.   | The queue, and the dispatcher that marks runs `Suspended`. |
-| `run_must_yield`     | Whether a run on the main lane gives it up now: under `interrupt`, while the interaction holds the queue. | The run's `RunLane`, before and during each model step. |
+| `waiting_run_held`   | Why a waiting task run may not start: a sleep for the GPU, else the user's interaction on the only lane.  | The queue, and the dispatcher that marks runs `Suspended`. |
+| `run_must_yield`     | Whether a run on the main lane gives it up now: under `interrupt`, while the interaction keeps it off.    | The run's `RunLane`, before and during each model step. |
 | `interaction_hold`   | The hold a client is shown, with when it lifts once the interaction is quiet.                             | The `TaskQueue` snapshot.                       |
 | `permits(work)`      | Whether a class of background work may run.                                                               | The permit of each class.                       |
 
@@ -164,6 +164,14 @@ last reply and its speech finished, or the wake word's follow-up window
 if that is longer. `/new`, `ChatClosed` and `TaskQueueOp::Resume` end it
 at once. The interaction only holds task runs back when there is one
 lane; with more, runs have lanes of their own.
+
+How much of the interaction a run stays off the only lane for is its
+`RunDeference`. A run of a task the user saved waits out the whole
+interaction, quiet time included. A run of a task a session's agent
+started is part of that interaction, so it waits only while a user turn
+waits or runs: it takes the lane as soon as the turn that queued it has
+ended and been spoken, and under `interrupt` gives it up for the length
+of a turn.
 
 A class of background work that waits for the machine is a `Work`:
 
@@ -1184,9 +1192,10 @@ as a sync client.
 
 An admitted run takes the request guard, as a query does, then opens an
 `isolated_backend`. That backend gets the main system prompt plus a
-short preamble saying no user is present, and the main agent's full tool
-registry. On lane 0 it is keyed `TaskRun` in the `SlotStash`, and when the run
-ends its slot file is dropped and the main backend's slot restored. It is
+short preamble saying no user is present, and the main agent's tool
+registry less `relegate`. On lane 0 it is keyed `TaskRun` in the
+`SlotStash`, and when the run ends its slot file is dropped and the main
+backend's slot restored. It is
 saved as a transcript session of its own, linked from its `task_runs` row; its
 turn's events are sent to no client. The main backend,
 its branch and the active session are never touched. `TaskRequest::Cancel`
@@ -1236,8 +1245,66 @@ waiting, which the dispatcher hands the main lane in its turn;
 `EventBody::Queued` with how many items are ahead of it, which the TUI shows in
 place of "Generating…" until the turn has the model. Every user turn opens the
 user's interaction, which holds waiting runs as `Suspended(UserInteraction)`
-until it ends ([activity and permits](#activity-and-permits)). Its hold, and
-when it lifts, rides on the `TaskQueue` snapshot.
+until it ends, and the runs a session's agent started only until the turn
+does ([activity and permits](#activity-and-permits)). Its hold, and when it
+lifts, rides on the `TaskQueue` snapshot.
+
+The main agent adds a task of its own with the `relegate` tool
+(`crates/assistd-core/src/relegate.rs`): `start` with a `name`, a `brief`,
+and optionally a `mode` and `hosts`. The call asks the user as
+`Unattended::Never`, so every mode asks, and only then saves a one-off task
+and queues its run in one write. A task row says who wrote its prompt
+(`created_by`, the user or an agent), which session started it and is handed
+its runs' results (`session_id`), and whether it is `one_off`: made for one
+run, with no triggers, left out of `TaskStore::list` and so out of the Tasks
+tab, the scheduler, the watches and every `TaskFinished` chain, refused by
+`TaskSave` and `TaskRequest::Run`, free to share a name, and deleted when its
+run is pruned. The task's mode is the turn's, or a lower one the model asked
+for. From the queue on its run is a task run like any other. Its preamble is
+the one for a prompt an agent wrote, and no task run's agent is offered
+`relegate`; nor are sub-agents or a turn while it plans, and a fork is
+refused it. "Always" on a parked host fetch holds for the rest of the run
+and is not saved to a one-off task.
+
+`task_runs.read_host` is whether a run's history holds what was read from
+this machine. It is set when the run is queued if the turn that wrote the
+prompt had read this machine, which the run's history then starts from, and
+when the run ends if it read this machine itself.
+
+When a run of a task with a session ends, `EventBody::BackgroundRunEnded` is
+broadcast with that session, which the chat showing it notes and the tray
+notifies of. Every turn of the main agent looks up the finished runs of its
+session's tasks that `task_runs.handed_at` does not mark as handed over, and
+the agent loop makes one `relegate` `result` call for each before the
+model's first step, as it makes the `relay` call of a handoff.
+
+The daemon starts no turn of its own to hand a result over, since a turn
+needs a client to answer its prompts. The chat that shows the session asks
+for one with `RequestBody::BackgroundResults` when it is told the run
+ended, or once the reply it is drawing has ended. That turn
+(`TurnOrigin::RunResults`) has no prompt. Nothing is added to the history in
+the user's place: the agent starts on the `relegate` calls made for it
+(`TurnOpening::RunResults`), straight after the reply before them. So the
+history, the ledger that places a compaction cut and the stored turn all
+count it as more of the turn before it: its rows are written to the
+branch's newest stored turn, which `/undo` removes whole, and its stats are
+added to that turn's. It takes no recalled or window context, and it is
+dropped with a bare `Done` when no result waits, both before it asks for
+the lane and after it has it, or when the branch holds no turn to add to. A
+replay of a session's history ends with a `BackgroundRunEnded` for each run
+still owed, so a chat that opens or resumes the session asks then. With no
+chat on the session, the result waits for its next turn.
+
+The result quotes the run's final reply as a relay report is quoted, cut
+to a quarter of the history budget, and names the session that holds the
+run's transcript; `ToolOutput::read_host` marks it a read of this machine
+when the run's `read_host` is set, which the dispatch step records as it
+does `Tool::reads_host`. A turn that starts planning is handed none,
+and the runs wait for the next turn. The same tool lists the session's
+runs, reads a result again and cancels a run. Pruning counts the one-off
+tasks' finished runs together against `tasks.kept_runs` and never deletes a
+run whose result its session is still owed; a run interrupted by a restart
+is handed over as failed.
 
 ### Questions for the user (`raise`)
 

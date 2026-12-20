@@ -85,6 +85,7 @@ erDiagram
     agent_runs ||--o| agent_run_summaries : "compacted by"
     tasks ||--o{ task_runs : "ran as"
     task_runs ||--o| sessions : "recorded in"
+    sessions ||--o{ tasks : "started"
     sessions ||--o| active_session : "pointed at by"
 
     sessions {
@@ -188,7 +189,7 @@ erDiagram
     }
     tasks {
         int id PK
-        text name UK
+        text name "unique among the tasks that are not one-off"
         text prompt
         text triggers "JSON array"
         int enabled
@@ -201,6 +202,9 @@ erDiagram
         int kept_runs "NULL keeps the configured default"
         text agent "the sub-agent each run is handed to, NULL for none"
         text agent_inputs "JSON array of the paths that sub-agent is shown"
+        int created_by "0 the user, 1 an agent"
+        int session_id FK "the session that started it, NULL for none"
+        int one_off "made for one run and deleted with it"
     }
     task_runs {
         int id PK
@@ -214,6 +218,8 @@ erDiagram
         int ended_at "set once finished"
         text reply "the final reply, set when succeeded"
         int queue_pos "queued runs start in this order"
+        int read_host "its history holds what was read from this machine"
+        int handed_at "when its result was handed to its task's session"
     }
     task_queue {
         int id PK "always 0"
@@ -242,9 +248,11 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   (the parent's last seq at the fork), and makes the fork the session's
   current branch. `next_seq` hands out the branch's next position.
 - **`turns`**: one row per user prompt and everything the model did in
-  response. `duration_ms` and `generated_tokens` are filled in together
-  once the turn finishes. `incomplete` is set once a message of the turn
-  failed to save.
+  response, and after it: the steps in which the model is handed a
+  background run's result, with no prompt, are added to the newest turn.
+  `duration_ms` and `generated_tokens` are filled in together once the
+  turn finishes, and added to by each such stretch. `incomplete` is set
+  once a message of the turn failed to save.
 - **`messages`**: every user prompt, assistant step, and tool result.
   Assistant rows may carry `reasoning` (with how long it took) and a
   non-empty `tool_calls` JSON array; tool rows always carry the call
@@ -328,13 +336,19 @@ vector unless another memory holds that value.
 ### Tasks
 
 **`tasks`** holds saved prompts run without the user opening a
-conversation, one row per unique `name`, with the triggers that start
+conversation, with the triggers that start
 them, the permission mode their runs get, the hosts those runs fetch
 from unasked, and how many finished runs to keep.
 **`task_runs`** records each run: the trigger that fired it, its state,
 its place in the queue while it waits, and, once it succeeds, its final
 reply. Deleting a task deletes its runs and their transcript sessions,
 except the active session, which stays as an ordinary one.
+A task also records who wrote its prompt and, when a session's agent
+started it, that session, whose agent is handed its runs' results; a run
+records when that happened and whether its history holds what was read
+from this machine. A `one_off` task is the kind the main agent adds with
+`relegate`: it has no triggers, is left out of the task list, need not
+have a unique name, and is deleted when its one run is pruned.
 **`task_queue`** has a row only once the queue has been paused or
 resumed, saying which.
 

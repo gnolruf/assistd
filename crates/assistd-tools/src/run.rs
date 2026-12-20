@@ -249,6 +249,7 @@ fn tool_output(presented: PresentResult, duration: Duration) -> ToolOutput {
             stderr_overflow_file: presented.stderr_overflow_file,
         }),
         accesses: Vec::new(),
+        read_host: false,
     }
 }
 

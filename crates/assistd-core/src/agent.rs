@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistd_ipc::Attachment;
+use assistd_ipc::{Attachment, TaskRunId};
 use assistd_llm::{LlmBackend, LlmHealthProbe, LlmResult, TurnBackend};
 
 mod definition;
@@ -110,6 +110,24 @@ impl From<String> for AgentTask {
             attachments: Vec::new(),
             handoff: None,
         }
+    }
+}
+
+/// How an agent's turn opens.
+#[derive(Debug)]
+pub(crate) struct TurnOpening {
+    /// What the turn is asked; `None` goes on from the agent's history as it stands.
+    pub(crate) task: Option<AgentTask>,
+    /// The finished runs whose results are read before the model's first step, through
+    /// the `relegate` the agent must be offered.
+    pub(crate) finished_runs: Vec<TaskRunId>,
+}
+
+impl TurnOpening {
+    pub(crate) fn attachments(&self) -> &[Attachment] {
+        self.task
+            .as_ref()
+            .map_or_default(|task| task.attachments.as_slice())
     }
 }
 

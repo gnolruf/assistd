@@ -34,6 +34,15 @@ impl PersistTarget {
             ledger,
         }
     }
+
+    /// A target on `branch` that adds to its stored `turn`, of the history `ledger` follows.
+    pub(super) fn continuing(branch: BranchId, ledger: SharedLedger, turn: TurnId) -> Self {
+        Self {
+            branch,
+            turn: Arc::new(OnceLock::from(turn)),
+            ledger,
+        }
+    }
 }
 
 /// One step for the transcript writer.
@@ -44,6 +53,8 @@ pub(super) enum WriteCommand {
         target: PersistTarget,
         prompt: PersistedMessage,
     },
+    /// Go on writing to the stored turn the target was made with.
+    ContinueTurn(PersistTarget),
     /// Append `msg` to the target's turn, with the trace its call left when it is a tool result.
     Message {
         target: PersistTarget,
@@ -86,6 +97,7 @@ impl TranscriptWriter {
         while let Some(command) = commands.recv().await {
             match command {
                 WriteCommand::OpenTurn { target, prompt } => self.open_turn(&target, prompt).await,
+                WriteCommand::ContinueTurn(target) => self.read_ledger(&target).await,
                 WriteCommand::Message { target, msg, trace } => {
                     self.append_message(&target, msg, trace).await;
                 }

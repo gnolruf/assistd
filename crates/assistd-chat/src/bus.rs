@@ -86,6 +86,7 @@ async fn subscribe_bus(ipc: &IpcClient) -> Option<EventStream> {
                     EventKind::Relay,
                     EventKind::ContextSize,
                     EventKind::TaskQueue,
+                    EventKind::BackgroundRun,
                     EventKind::Readiness,
                     EventKind::DocumentActivity,
                     EventKind::Done,

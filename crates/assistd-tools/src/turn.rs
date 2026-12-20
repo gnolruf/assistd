@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use tokio::sync::{mpsc, watch};
 use tracing::warn;
 
-use assistd_ipc::{AgentId, Attachment, LlmEvent, TaskId};
+use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, TaskId};
 
 use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest, FileScope};
 use crate::{Quarantine, ToolRegistry};
@@ -291,6 +291,13 @@ impl TurnContext {
     /// The saved task the turn is a run of, with no user present; `None` for any other turn.
     pub fn task_run(&self) -> Option<TaskId> {
         self.router.as_ref().and_then(|router| router.task_run())
+    }
+
+    /// The mode the turn's prompts are answered under; Manual when nobody answers them.
+    pub fn permission_mode(&self) -> PermissionMode {
+        self.router
+            .as_ref()
+            .map_or(PermissionMode::Manual, |router| router.mode())
     }
 
     /// Whether the turn's prompts are asked out loud.

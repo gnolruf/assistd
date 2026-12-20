@@ -67,6 +67,7 @@ pub(super) fn render_task_notice(notice: &TaskNotice, caps: Capabilities) -> Ren
             format!("Needs input: {reason} · answer it in /tasks"),
         ),
         NoticeKind::Reply { text } => ("dialog-information", text.clone()),
+        NoticeKind::Failed { reason } => ("dialog-error", format!("Failed: {reason}")),
     };
     Rendered {
         icon,

@@ -12,7 +12,7 @@ use tracing::{Instrument, debug, warn};
 
 use assistd_config::{Config, EmbeddingConfig};
 use assistd_embed::EmbedderHandle;
-use assistd_ipc::{Attachment, EventBody, Handoff, ImageAttachment, PlanMode};
+use assistd_ipc::{Attachment, EventBody, Handoff, ImageAttachment, PlanMode, TaskRunId};
 use assistd_llm::{LlmBackend, LlmError, LlmEvent, SlotAssignment, SlotHolder};
 use assistd_memory::{PersistedMessage, RecallStore, SessionId};
 use assistd_tools::{ConfirmRouter, HostReads, SpareLanes, ToolCatalog, TurnContext, VoiceGate};
@@ -28,23 +28,31 @@ use super::wire::decode_wire_attachments;
 use super::{DispatchError, FailedStep, default_permission_mode};
 use crate::admission::interaction::InteractionTurn;
 use crate::admission::{MainLaneTurn, TurnAdmission};
-use crate::agent::{AcceptedHandoff, Agent, AgentDefinition, AgentHost, AgentTask, OfferedAgents};
+use crate::agent::{
+    AcceptedHandoff, Agent, AgentDefinition, AgentHost, AgentTask, OfferedAgents, TurnOpening,
+};
 use crate::bus::{EventBus, EventSink};
 use crate::documents::system_prompt;
 use crate::judge::{BackendJudgeModel, safety_judge};
 use crate::planner::Planner;
 use crate::presence::{PresenceManager, RequestGuard};
 use crate::recovery::{Component, spawn_supervised};
+use crate::relegate::RELEGATE;
 use crate::transcript::{PersistTarget, SessionContext, TranscriptLog};
 use crate::turn_driver::{SpeechPipeline, TurnDriver, run_speech_worker};
 use crate::vision::VisionRevalidator;
 use crate::voice_gate::VoiceConfirmationGate;
+
+/// What the queue shows of a turn made to hand over background runs' results, while it
+/// waits for the model.
+const RUN_RESULTS_PREVIEW: &str = "background run result";
 
 /// One prompt to run as a user turn.
 #[derive(Debug)]
 pub struct Query {
     /// Tags every event of the turn.
     pub id: String,
+    /// The prompt; empty for a turn nobody prompted.
     pub text: String,
     pub attachments: Vec<ImageAttachment>,
     pub origin: TurnOrigin,
@@ -72,6 +80,19 @@ impl Query {
         }
     }
 
+    /// A turn nobody prompted, in which the session's agent is handed the results of its
+    /// finished background runs, for the client that answers `turn`'s prompts.
+    fn of_run_results(id: String, turn: TurnContext) -> Self {
+        Self {
+            id,
+            text: String::new(),
+            attachments: Vec::new(),
+            origin: TurnOrigin::RunResults(turn),
+            plan: PlanMode::Off,
+            handoff: None,
+        }
+    }
+
     /// The query with its text handed to the sub-agent `handoff` names.
     pub(super) fn handed_to(self, handoff: Option<Handoff>) -> Self {
         Self { handoff, ..self }
@@ -87,6 +108,10 @@ pub enum TurnOrigin {
     /// A push-to-talk or continuous-listening transcription. The turn is headless: no client
     /// shows its prompts, so they are asked out loud.
     Voice,
+    /// There is none: the turn hands the session's agent the results of its finished
+    /// background runs, for a client that answers the turn's prompts through this context.
+    /// It adds to the turn before it, and is dropped when no result waits.
+    RunResults(TurnContext),
 }
 
 impl TurnOrigin {
@@ -94,11 +119,24 @@ impl TurnOrigin {
         matches!(self, Self::Voice)
     }
 
+    fn is_run_results(&self) -> bool {
+        matches!(self, Self::RunResults(_))
+    }
+
+    /// What the queue shows of the turn on `text` while it waits for the model.
+    fn preview_of<'a>(&self, text: &'a str) -> &'a str {
+        if self.is_run_results() {
+            RUN_RESULTS_PREVIEW
+        } else {
+            text
+        }
+    }
+
     /// The context turn `id` runs in, a headless turn running in the default permission
     /// mode with its prompts going to the voice gate.
     fn into_turn_context(self, id: &str, deps: &TurnDeps) -> TurnContext {
         match self {
-            Self::Typed(turn) => turn,
+            Self::Typed(turn) | Self::RunResults(turn) => turn,
             Self::Voice => {
                 let mode = default_permission_mode(&deps.config.tools);
                 let judge_model = BackendJudgeModel::new(Arc::clone(&deps.llm));
@@ -109,6 +147,15 @@ impl TurnOrigin {
             }
         }
     }
+}
+
+/// A turn about to run: the session and transcript it is written to, how its agent
+/// starts, and the prompt its session is titled from when it has one.
+struct OpenedTurn {
+    session: SessionId,
+    persist: Option<PersistTarget>,
+    opening: TurnOpening,
+    titled_from: Option<String>,
 }
 
 /// A turn whose reply is complete but may still be being spoken, and what it holds until
@@ -180,6 +227,24 @@ impl TurnService {
         self.run_query(query, tx, cancel).await
     }
 
+    /// Run a turn nobody prompted, in which the session's agent is handed the results of
+    /// its finished background runs, with `turn` answering its prompts. Sends only `Done`
+    /// when no result waits.
+    pub(super) async fn handle_background_results(
+        &self,
+        id: String,
+        turn: TurnContext,
+        tx: EventSink,
+    ) -> Result<(), DispatchError> {
+        let (session, _branch) = self.deps.session_ctx.current().await;
+        let due = self.relegated_results_due(session, PlanMode::Off).await;
+        if due.is_empty() {
+            tx.reply(id, EventBody::Done).await;
+            return Ok(());
+        }
+        self.handle_query(Query::of_run_results(id, turn), tx).await
+    }
+
     /// [`Self::handle_query`] for a turn whose cancellation token was
     /// taken earlier; the prompt is dropped if `cancel` has already fired.
     pub(super) async fn run_query(
@@ -223,7 +288,8 @@ impl TurnService {
         let _cancel_on_return = cancel.clone().drop_guard();
         let handoff = self.check_handoff(handoff, plan).await?;
         let attachments = decode_wire_attachments(wire_attachments)?;
-        let Some((daemon_awake, main_lane)) = self.admit_turn(&id, &text, tx, &cancel).await?
+        let preview = origin.preview_of(&text);
+        let Some((daemon_awake, main_lane)) = self.admit_turn(&id, preview, tx, &cancel).await?
         else {
             return Ok(None);
         };
@@ -240,22 +306,21 @@ impl TurnService {
             self.leave_lapsed_session(&id, tx).await;
         }
         let session_in_use = self.session_lapse.turn();
-
-        let (current_session, persist) = self.open_persistence_turn(&text).await;
         self.refresh_chat_focus(&id);
-        self.assemble_transient_context(&text, &origin).await;
-
-        let title_user_text = text.clone();
-        let (llm_tx, llm_rx) = mpsc::channel::<LlmEvent>(32);
-        let turn = origin
-            .into_turn_context(&id, &self.deps)
-            .reading_into(self.active_branch_host_reads().await);
         let task = AgentTask {
             text,
             attachments,
             handoff,
         };
-        let agent_task = self.spawn_agent_task(turn, task, plan, llm_tx, cancel.clone());
+        let Some(opened) = self.open_turn(task, &origin, plan).await else {
+            return Ok(None);
+        };
+
+        let (llm_tx, llm_rx) = mpsc::channel::<LlmEvent>(32);
+        let turn = origin
+            .into_turn_context(&id, &self.deps)
+            .reading_into(self.active_branch_host_reads().await);
+        let agent_task = self.spawn_agent_task(turn, opened.opening, plan, llm_tx, cancel.clone());
 
         let (speech, speech_rx) = SpeechPipeline::new(&self.deps.config.voice.synthesis);
         let voice_output = self.deps.voice.speech();
@@ -269,7 +334,7 @@ impl TurnService {
         };
 
         let transcript = Arc::clone(&self.deps.transcript);
-        let finished = TurnDriver::new(id.clone(), transcript, persist, tx.clone())
+        let finished = TurnDriver::new(id.clone(), transcript, opened.persist, tx.clone())
             .speaking(speech)
             .drive(llm_rx, &cancel)
             .await
@@ -282,10 +347,10 @@ impl TurnService {
             reply_speech.finished().await;
             return Err(e);
         }
-        if finished {
+        if finished && let Some(text) = opened.titled_from {
             self.deps
                 .branches
-                .spawn_session_title_broadcast(id, current_session, &title_user_text);
+                .spawn_session_title_broadcast(id, opened.session, &text);
         }
         Ok(Some(reply_speech))
     }
@@ -400,6 +465,56 @@ impl TurnService {
         }
     }
 
+    /// Open the turn of `origin` on `task`: where it is written and how its agent
+    /// starts. A turn nobody prompted adds to the newest stored turn; `None` when it has
+    /// no result to hand over or no turn to add to.
+    async fn open_turn(
+        &self,
+        task: AgentTask,
+        origin: &TurnOrigin,
+        plan: PlanMode,
+    ) -> Option<OpenedTurn> {
+        let (session, branch) = self.deps.session_ctx.current().await;
+        let finished_runs = self.relegated_results_due(session, plan).await;
+        if origin.is_run_results() {
+            if finished_runs.is_empty() {
+                return None;
+            }
+            let persist = self.deps.transcript.continue_latest_turn(branch?).await?;
+            return Some(OpenedTurn {
+                session,
+                persist: Some(persist),
+                opening: TurnOpening {
+                    task: None,
+                    finished_runs,
+                },
+                titled_from: None,
+            });
+        }
+        let (session, persist) = self.open_persistence_turn(&task.text).await;
+        self.assemble_transient_context(&task.text, origin).await;
+        Some(OpenedTurn {
+            session,
+            persist,
+            titled_from: Some(task.text.clone()),
+            opening: TurnOpening {
+                task: Some(task),
+                finished_runs,
+            },
+        })
+    }
+
+    /// The finished runs of the tasks of `session` that its agent has not been handed, for
+    /// a turn under `plan`; none while it starts planning or is not offered `relegate`,
+    /// which reads them.
+    async fn relegated_results_due(&self, session: SessionId, plan: PlanMode) -> Vec<TaskRunId> {
+        if plan == PlanMode::Planning || self.deps.tools.snapshot().get(RELEGATE).is_none() {
+            return Vec::new();
+        }
+        let owed = self.deps.branches.owed_runs(session).await;
+        owed.into_iter().map(|record| record.run).collect()
+    }
+
     async fn active_branch_host_reads(&self) -> HostReads {
         let (_session, branch) = self.deps.session_ctx.current().await;
         self.host_reads
@@ -443,17 +558,18 @@ impl TurnService {
         self.deps.config.memory.enabled && embedding.enabled && embedding.auto_inject
     }
 
-    /// Run the agent of `turn` on `task` under `plan`, starting it planning when asked to.
+    /// Run the agent of `turn` from `opening` under `plan`, starting it planning when asked
+    /// to.
     fn spawn_agent_task(
         &self,
         turn: TurnContext,
-        task: AgentTask,
+        opening: TurnOpening,
         plan: PlanMode,
         llm_tx: mpsc::Sender<LlmEvent>,
         cancel: CancellationToken,
     ) -> AbortOnDropHandle<Result<(), LlmError>> {
         let turn = turn
-            .with_user_images(&task.attachments)
+            .with_user_images(opening.attachments())
             .with_spare_lanes(Arc::clone(&self.deps.admission) as Arc<dyn SpareLanes>);
         let agent = self.query_agent(&turn, plan);
         if plan == PlanMode::Planning
@@ -463,7 +579,7 @@ impl TurnService {
         }
         AbortOnDropHandle::new(tokio::spawn(
             async move {
-                let outcome = agent.run(task, &turn, llm_tx, cancel).await;
+                let outcome = agent.run_opening(opening, &turn, llm_tx, cancel).await;
                 outcome.end.into_result()
             }
             .in_current_span(),

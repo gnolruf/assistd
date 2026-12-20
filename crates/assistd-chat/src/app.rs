@@ -314,8 +314,14 @@ pub(super) struct App {
     pub presence_state: Option<PresenceState>,
     /// Whether the bus subscription is up.
     pub daemon_reachable: bool,
-    /// Whether the daemon has reported the session this chat shows.
-    session_shown: bool,
+    /// The id of the session this chat shows; `None` until the daemon reports it.
+    shown_session: Option<String>,
+    /// The notes of background runs that ended while a reply was being drawn, shown once
+    /// it ends.
+    held_run_ends: Vec<String>,
+    /// Whether the shown session's agent is owed the result of a background run, which
+    /// the chat asks the daemon for a turn to hand over.
+    results_owed: bool,
     pub vision_enabled: bool,
     /// The sub-agents the daemon offers, each mentioned as `@name` to hand it a message.
     agents: Vec<OfferedAgent>,
@@ -379,6 +385,9 @@ struct ActiveReply {
     /// Answers `ConfirmRequest`; `None` for a turn seen on the bus, whose
     /// connection belongs to another client.
     writer: Option<mpsc::Sender<Request>>,
+    /// Whether anything of the turn is on screen; `false` only for a turn asked for with
+    /// no prompt, until the daemon starts it.
+    drawn: bool,
 }
 
 struct QueuedTranscription {
@@ -567,7 +576,9 @@ impl App {
             last_output_height: 10,
             presence_state: None,
             daemon_reachable: true,
-            session_shown: false,
+            shown_session: None,
+            held_run_ends: Vec::new(),
+            results_owed: false,
             vision_enabled,
             agents: Vec::new(),
             confirmation: None,
