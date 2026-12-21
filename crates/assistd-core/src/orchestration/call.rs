@@ -481,8 +481,8 @@ fn every_step_field_written(args: &Value) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "a task takes `agent`, `description`, `inputs` and `task` every time, whatever else \
-         it carries: this one leaves out {}",
+        "a task takes `agent`, `description` and `task` every time, whatever else it \
+         carries: this one leaves out {}",
         left_out.join(" and ")
     ))
 }

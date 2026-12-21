@@ -246,7 +246,7 @@ async fn run_command(
     let args = if cmd.expands_args() {
         match expand_args(&words[1..], registry.scope()).await {
             Ok(args) => args,
-            Err(err) => return glob_failure(name, &err),
+            Err(err) => return expansion_failure(name, &err),
         }
     } else {
         words[1..].to_vec()
@@ -280,16 +280,25 @@ fn asks_for_help(args: &[Word]) -> bool {
         .any(|arg| !arg.quoted && arg.text == "--help")
 }
 
-fn glob_failure(name: &str, err: &ExpandError) -> CommandOutput {
-    CommandOutput::failed(
-        1,
-        error_line(
-            name,
-            err,
+fn expansion_failure(name: &str, err: &ExpandError) -> CommandOutput {
+    let (exit_code, hint, recovery) = match err {
+        ExpandError::QuotedDollar => (
+            2,
+            Hint::Use,
+            "single quotes to keep it literal, ~ before the quotes for $HOME, as in \
+             ~/\"my file\", or bash \"...\" to expand it",
+        ),
+        ExpandError::TooManyMatches { .. }
+        | ExpandError::TooManyEntries { .. }
+        | ExpandError::Interrupted(_) => (
+            1,
             Hint::Try,
             "narrow the pattern, or ls the directory first",
-        )
-        .into_bytes(),
+        ),
+    };
+    CommandOutput::failed(
+        exit_code,
+        error_line(name, err, hint, recovery).into_bytes(),
     )
 }
 
