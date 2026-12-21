@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use assistd_config::{Config, DocumentsConfig};
+use assistd_config::DocumentsConfig;
 use assistd_documents::WorkerCommand;
 use assistd_tools::{ReaderProgram, ReaderSandbox, ReaderSandboxError, SandboxInfo, ToolsDisabled};
 
@@ -29,17 +29,6 @@ pub use transcribe::{
 /// directory that holds the one it is in.
 const PRIVATE_LIBRARY_DIR: &str = "lib/assistd";
 
-const SEARCH_NOTE_MEMORY: &str = "One `run` command, `search <words>`, searches past sessions, \
-     the files and web pages they touched and saved memories together, by meaning and by exact \
-     words.";
-const SEARCH_NOTE_DOCUMENTS: &str = "The user's indexed documents can be searched by meaning \
-     and by exact words with the `run` command `search <words>`, and one that a hit names read \
-     with `docs read <path>`.";
-const SEARCH_NOTE_ALL: &str = "One `run` command, `search <words>`, searches past sessions, \
-     the files and web pages they touched, saved memories and the user's indexed documents \
-     together, by meaning and by exact words; a document that a hit names is read with \
-     `docs read <path>`.";
-
 /// Why no extraction worker runs, so no document is indexed.
 #[derive(Debug, thiserror::Error)]
 pub enum DocumentsUnavailable {
@@ -59,23 +48,6 @@ pub enum DocumentsUnavailable {
     },
     #[error("documents.exclude has a pattern that is not a valid glob: {0}")]
     Exclude(#[source] ignore::Error),
-}
-
-/// `chat.system_prompt` as it is sent: followed, unless it is blank, by a line saying
-/// what `search` covers, with `memory.enabled` or `documents.enabled` on.
-pub fn system_prompt(config: &Config) -> String {
-    let written = &config.chat.system_prompt;
-    let note = match (config.memory.enabled, config.documents.enabled) {
-        (true, true) => SEARCH_NOTE_ALL,
-        (true, false) => SEARCH_NOTE_MEMORY,
-        (false, true) => SEARCH_NOTE_DOCUMENTS,
-        (false, false) => return written.clone(),
-    };
-    if written.trim().is_empty() {
-        written.clone()
-    } else {
-        format!("{written}\n\n{note}")
-    }
 }
 
 /// What indexing `documents.roots` runs: the command that starts `executable` with

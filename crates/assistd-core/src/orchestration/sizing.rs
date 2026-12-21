@@ -82,8 +82,8 @@ pub(super) fn check_inputs(inputs: &[Measured], limit: u64, target: u64) -> Resu
         .join(", ");
     Err(format!(
         "its inputs hold {} of text, more than one sub-agent can get through (the limit is \
-         about {}). Split the work into several relays of about {} or less each, \
-         make those calls together, and combine their reports. Largest parts: {parts}. Leave \
+         about {}). Split the work into steps of one plan, of about {} or less each, \
+         with a last step that joins their reports. Largest parts: {parts}. Leave \
          out build output and dependencies. If the task only searches the inputs instead of \
          reading them through, set \"search_only\": true on this step.",
         total.render(),

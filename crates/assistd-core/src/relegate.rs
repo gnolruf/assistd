@@ -36,21 +36,12 @@ const DESCRIPTION: &str = "Hand work to the background and return at once, where
      {\"action\": \"start\"} queues a run on `brief`. The run is a copy of you with your \
      tools, `relay` among them, working alone with no user present. It starts with none of \
      this conversation, so `brief` is all it is told: name the goal, the paths and sites, \
-     what is already known, and what its final reply must contain. `name` is a few words \
-     naming the work, shown to the user. `mode` is how its commands are approved with nobody \
-     there: \"manual\" (each one waits for the user), \"accept_edits\" (edits of ordinary \
-     files run) or \"auto\". Left out, it is this turn's mode, and it is never more than \
-     that. `hosts` are the web hosts it may fetch from without asking. Whatever else it \
-     needs approved waits until the user answers it in /tasks. The user is asked before the \
-     run is queued, so do not ask first.\n\
-     This call's result only says the run is queued. When the run has ended, its final \
-     reply is handed to you as the result of a `relegate` call made for you: after the \
-     user's next message, or with no new message from them, in which case tell them what \
-     the run found and carry on with anything that was waiting on it. Do not wait or poll \
-     for it: tell the user the work is queued to run in the background and end your \
-     turn.\n\
-     {\"action\": \"list\"} lists the runs this chat started and how far each has got. \
-     {\"action\": \"result\", \"run\": N} reads a finished run's reply again. \
+     what is already known, what the user wants of it, and what its final reply must \
+     contain. The user is asked before the run is queued, so do not ask first. When the \
+     run has ended, its final reply is handed to you as the result of a `relegate` call \
+     made for you; do not wait or poll for it.\n\
+     {\"action\": \"list\"} lists the runs this chat started and how far each has got, \
+     {\"action\": \"result\", \"run\": N} reads a finished run's reply again, and \
      {\"action\": \"cancel\", \"run\": N} stops one.";
 
 const ACTION_PARAMETER: &str = "\"start\" queues a run and takes `name` and `brief`, with \
@@ -62,7 +53,9 @@ const NAME_PARAMETER: &str = "With \"start\": a few words naming the work, shown
 const BRIEF_PARAMETER: &str = "With \"start\": the run's whole task, complete in itself.";
 
 const MODE_PARAMETER: &str = "With \"start\": how the run's commands are approved with nobody \
-     there. Left out, this turn's mode.";
+     there: each one waits for the user, edits of ordinary files run, or auto. Left out, it \
+     is this turn's mode, and it is never more than that. What it does not cover waits \
+     until the user answers it in /tasks.";
 
 const HOSTS_PARAMETER: &str = "With \"start\": the web hosts the run may fetch from without \
      asking, each a bare host name such as \"example.org\".";
@@ -437,8 +430,11 @@ fn queued_line(task: &OneOffTask, asked: Option<PermissionMode>) -> String {
     };
     format!(
         "\"{}\" is queued in {mode} mode{held_back}. When it ends, its final reply is \
-         handed to you as the result of a `relegate` call made for you. Do not wait for it: \
-         tell the user it is queued to run in the background, and that /tasks shows it.",
+         handed to you as the result of a `relegate` call made for you: after the user's \
+         next message, or with no new message from them, in which case tell them what the \
+         run found and carry on with anything that was waiting on it. Do not wait or poll \
+         for it: tell the user it is queued to run in the background and that /tasks shows \
+         it, and end your turn.",
         task.name
     )
 }

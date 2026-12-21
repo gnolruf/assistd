@@ -25,7 +25,8 @@ pub(super) const TRUNCATION_RETRY_LIMIT: u32 = 2;
 /// Tells the model why its last response vanished and how to avoid a repeat.
 pub(super) const TRUNCATION_NOTE: &str = "Your previous response reached the output-token limit before \
      it finished, so it was discarded and none of its tool calls ran. Keep your reasoning \
-     brief and your tool calls small: split a long script into several shorter calls.";
+     brief and your tool calls small: split a long script into several shorter calls, and \
+     write a plan of many like steps as one map step, or with shorter tasks.";
 
 impl Agent {
     /// One LLM step. A crash is replayed once after the server is ready

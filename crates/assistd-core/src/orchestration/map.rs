@@ -66,7 +66,8 @@ impl Map {
             .filter(|join| !join.is_empty())
             .ok_or(
                 "a step with `over` needs `join` (non-empty string): the task that says how \
-                 the reports of its items are combined into one",
+                 the reports of its items are combined into one. Fields are written in \
+                 alphabetical order, so write `join` before `over`",
             )?;
         let over = match over {
             Value::Array(entries) => Over::Written(Written::parse(entries, scope, max_items)?),

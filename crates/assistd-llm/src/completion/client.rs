@@ -69,10 +69,11 @@ pub struct LlamaClient {
 }
 
 impl LlamaClient {
-    /// Build a client for `model.listen_addr()`, sending `api_key` when set. With a `health`
-    /// probe, a request made while its child is not serving fails with
-    /// [`LlmError::ServerRestarting`] without being sent.
+    /// Build a client for `model.listen_addr()` whose history opens with `system_prompt`,
+    /// sending `api_key` when set. With a `health` probe, a request made while its child is
+    /// not serving fails with [`LlmError::ServerRestarting`] without being sent.
     pub fn new(
+        system_prompt: String,
         chat: &ChatConfig,
         model: &ModelConfig,
         timeouts: &TimeoutsConfig,
@@ -84,7 +85,7 @@ impl LlamaClient {
             .connect_timeout(Duration::from_secs(10))
             .build()?;
         let base_url = format!("http://{}", model.listen_addr());
-        let history = History::new(chat.system_prompt.clone());
+        let history = History::new(system_prompt);
         Ok(Self {
             client,
             base_url,
@@ -793,14 +794,10 @@ impl LlmBackend for LlamaClient {
         system_prompt: String,
         slot: SlotAssignment,
     ) -> LlmResult<Arc<dyn LlmBackend>> {
-        let chat = ChatConfig {
-            system_prompt: system_prompt.clone(),
-            ..self.chat.clone()
-        };
         Ok(Arc::new(Self {
             client: self.client.clone(),
             base_url: self.base_url.clone(),
-            chat,
+            chat: self.chat.clone(),
             model: self.model.clone(),
             timeouts: self.timeouts.clone(),
             history: Mutex::new(History::new(system_prompt)),

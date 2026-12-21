@@ -28,6 +28,8 @@ use assistd_llm::{
 
 const MAX_REQUEST_HEADER_BYTES: usize = 128 * 1024;
 
+const SYSTEM_PROMPT: &str = "test system prompt";
+
 /// Scripted replies for the fake server, one queue for summary requests and
 /// one for the rest. Each request pops the front reply; the last one is reused.
 #[derive(Clone)]
@@ -337,7 +339,6 @@ impl LlmHealthProbe for ScriptedProbe {
 fn client_spec(port: u16) -> ClientCfg {
     ClientCfg {
         chat: ChatConfig {
-            system_prompt: "test system prompt".into(),
             max_history_tokens: nz32(10_000),
             summary_target_tokens: nz32(1000),
             temperature: temperature(0.5),
@@ -366,12 +367,28 @@ fn delta(text: &str) -> LlmEvent {
 }
 
 fn build_client(cfg: &ClientCfg) -> LlamaClient {
-    LlamaClient::new(&cfg.chat, &cfg.model, &cfg.timeouts, None, None).unwrap()
+    LlamaClient::new(
+        SYSTEM_PROMPT.into(),
+        &cfg.chat,
+        &cfg.model,
+        &cfg.timeouts,
+        None,
+        None,
+    )
+    .unwrap()
 }
 
 fn build_probed_client(cfg: &ClientCfg, probe: &Arc<ScriptedProbe>) -> LlamaClient {
     let health: Arc<dyn LlmHealthProbe> = probe.clone();
-    LlamaClient::new(&cfg.chat, &cfg.model, &cfg.timeouts, None, Some(health)).unwrap()
+    LlamaClient::new(
+        SYSTEM_PROMPT.into(),
+        &cfg.chat,
+        &cfg.model,
+        &cfg.timeouts,
+        None,
+        Some(health),
+    )
+    .unwrap()
 }
 
 async fn next_non_context_event(rx: &mut mpsc::Receiver<LlmEvent>) -> Option<LlmEvent> {

@@ -22,7 +22,7 @@ pub(crate) const SECTIONS: &[Section] = &[
         Tab::Model,
         "Chat",
         &[
-            setting("chat.system_prompt"),
+            setting("chat.instructions"),
             setting("chat.temperature"),
             setting("chat.max_response_tokens"),
             setting("chat.max_history_tokens"),

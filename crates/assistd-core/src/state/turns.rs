@@ -32,8 +32,8 @@ use crate::agent::{
     AcceptedHandoff, Agent, AgentDefinition, AgentHost, AgentTask, OfferedAgents, TurnOpening,
 };
 use crate::bus::{EventBus, EventSink};
-use crate::documents::system_prompt;
 use crate::judge::{BackendJudgeModel, safety_judge};
+use crate::main_prompt::system_prompt;
 use crate::planner::Planner;
 use crate::presence::{PresenceManager, RequestGuard};
 use crate::recovery::{Component, spawn_supervised};

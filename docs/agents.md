@@ -10,6 +10,23 @@ definitions. Two are built in:
 | `file_review`  | the files it is handed          | documents, logs and code too large to read whole         |
 | `web_research` | the web, the files it is handed | research and reading web pages, alone or beside files    |
 
+## What the main agent does itself
+
+The model you talk to is the main agent. It plans, and it knows you from the
+conversation, your saved memories and past sessions. It does short tasks
+itself: a question it can answer, a direct action, a few commands, a short
+file of yours. Everything else it hands to sub-agents: work of several
+stages, more reading than a small part of its own context, and long content
+you did not write, such as web pages and downloads. It writes each sub-agent
+a brief, which is all that sub-agent knows, and puts into it what it knows of
+you and of the work.
+
+The daemon tells it this in every conversation, and you cannot remove it by
+accident. `chat.instructions` in the config is your part: how it should talk
+to you and what you always want. It follows the daemon's part, so an
+instruction there that says otherwise, such as to do some kind of work
+itself, is one the model reads last.
+
 ## Your own
 
 Each `<name>.toml` file in `~/.config/assistd/agents/` (the `agents`

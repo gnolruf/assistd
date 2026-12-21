@@ -1331,6 +1331,37 @@ tasks' finished runs together against `tasks.kept_runs` and never deletes a
 run whose result its session is still owed; a run a restart cut off twice
 is handed over as failed.
 
+### What the main agent is told
+
+The main agent's system prompt is assembled by `main_prompt::system_prompt`
+from three parts. The first is the daemon's own and lives in the source: who
+the agent is, and how it divides the work. It does a task itself when the task
+is short (about five tool calls, or files the user wrote that come to less than
+an eighth of `chat.max_history_tokens`), hands everything else to sub-agents,
+puts what it knows of the user into each brief, and weighs a report before
+relying on it. The second is a line on what `search` covers, present when
+memories or documents are indexed. The last is `chat.instructions`, the
+user's own text, under a heading that says whose it is. A user changes that
+last part only, so no edit of the config removes the rules the tools depend
+on. A task run gets the same prompt without the line on `relegate`, which it
+is not offered, followed by its preamble.
+
+What a tool needs said is split by when the model needs it, as `run` splits
+it between a one-line listing and a command's `--help`. The description of
+`relay` holds what decides whether and how to hand work off: the kinds of
+sub-agent, the shape of a task and of a plan, how much one sub-agent reads,
+and the plan sizes. A map and a review each get a short paragraph and one
+example there, enough to write the common case; the rarer shapes of a field,
+such as a map over a list an earlier step writes, are told beside that field
+in the schema, and a refused call says what to write instead. What to do with
+a report that stopped short or was written after a compaction, with runs that
+gave no report and with a plan that can be resumed follows the result it
+applies to, as lines of the daemon's own under the quoted reports. The schema
+describes each field of a task once: the copy of those fields inside `steps`
+carries their types alone, which is all the grammar needs. That copy requires
+`after`, so the model says of every step what it waits for and a fan-out is
+not written as a chain by leaving the field out.
+
 ### Questions for the user (`raise`)
 
 The main agent asks the user something with the `raise` tool: one to four
