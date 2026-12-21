@@ -2,7 +2,7 @@
 
 use std::mem;
 
-use assistd_ipc::Access;
+use assistd_ipc::{Access, Question};
 use assistd_llm::{LlmError, LlmEvent};
 
 /// How an agent's run ended.
@@ -12,6 +12,9 @@ pub enum AgentEnd {
     Answered,
     /// The run ended after its tools were withdrawn, on what the model had by then.
     ToolsWithdrawn,
+    /// The run stopped at these questions, never none, which a tool call passed to the
+    /// agent that set its task; its next turn goes on from the answers.
+    Asked(Vec<Question>),
     /// The run was cancelled, or its events went unread, before the model answered.
     Interrupted,
     /// The backend failed.
@@ -23,7 +26,7 @@ impl AgentEnd {
     pub fn into_result(self) -> Result<(), LlmError> {
         match self {
             Self::Failed(error) => Err(error),
-            Self::Answered | Self::ToolsWithdrawn | Self::Interrupted => Ok(()),
+            Self::Answered | Self::ToolsWithdrawn | Self::Asked(_) | Self::Interrupted => Ok(()),
         }
     }
 }
@@ -98,7 +101,7 @@ impl RunRecord {
         let (tool_steps, compactions) = (self.tool_steps, self.compactions);
         let accesses = mem::take(&mut self.accesses);
         let written = match end {
-            AgentEnd::Answered | AgentEnd::ToolsWithdrawn => Written {
+            AgentEnd::Answered | AgentEnd::ToolsWithdrawn | AgentEnd::Asked(_) => Written {
                 notes: self.earlier,
                 message: self.current,
             },

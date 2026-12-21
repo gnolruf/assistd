@@ -86,6 +86,9 @@ const VERDICT_NOT_GIVEN: &str = "its checker reported, and the request for its v
 /// Why an answer is not revised when its sub-agent's run cannot take another turn.
 const NOT_CONTINUED: &str = "its sub-agent's run stopped early and takes no further turn";
 
+/// Why an answer is not revised when its sub-agent stops at questions for its caller.
+const ASKED_INSTEAD: &str = "its sub-agent stopped at the questions above instead";
+
 /// Why an answer is not revised when the check's report cannot be shown to its sub-agent.
 const NOTES_NOT_HANDED: &str = "the check's report could not be handed to its sub-agent";
 
@@ -353,6 +356,7 @@ impl ReviewedStep<'_> {
             handed,
             missing: Vec::new(),
             intro: CHECK_HANDOFF_INTRO,
+            asks_caller: false,
         }
     }
 
@@ -405,8 +409,12 @@ impl ReviewedStep<'_> {
             .report_from(sub_agent, task, self.agent, self.seat, plan.turn, touched)
             .await
             .map_err(|error| error.told())?;
+        let asked = revised.handoff.asks();
         let superseded = mem::replace(run, revised);
         delete_answer_files(vec![superseded.handoff.report.saved_as().to_path_buf()]).await;
+        if asked {
+            return Err(ASKED_INSTEAD);
+        }
         Ok(())
     }
 }

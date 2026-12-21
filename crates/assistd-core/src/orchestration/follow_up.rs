@@ -1,6 +1,7 @@
 //! Running a follow-up, which continues a sub-agent the calling run kept: the caller's
 //! message, with any images, is the sub-agent's next user turn, over the history and in
-//! the quarantine it already has.
+//! the quarantine it already has. One whose questions held a stored step gives that step
+//! its answer.
 
 use std::sync::Arc;
 
@@ -17,9 +18,9 @@ use super::{CallEnd, Orchestrator, WEB_RELAY_DECLINED};
 use crate::agent::{AgentTask, kept};
 
 impl Orchestrator {
-    /// Send `follow_up`'s task and images to the sub-agent it names as that sub-agent's
-    /// next turn and report its new final message, asking first as a new relay to the web
-    /// would. A sub-agent sent images has read this machine from then on.
+    /// Send `follow_up`'s task and images to the sub-agent it names as its next turn and
+    /// report its new final message, asking first as a new relay to the web would. One sent
+    /// images has read this machine from then on; a stored step it held takes the report.
     pub(super) async fn run_follow_up(&self, follow_up: FollowUp, turn: &TurnContext) -> CallEnd {
         let FollowUp { name, brief } = follow_up;
         let Some(mut sub_agent) = kept::take(&name) else {
@@ -43,6 +44,7 @@ impl Orchestrator {
                 .get_or_insert_with(HostReads::default)
                 .record();
         }
+        let held = sub_agent.holds.take();
         info!(target: "assistd::relay", sub_agent = %name, "relay continued");
         let spec = Arc::clone(&sub_agent.spec);
         turn.emit(LlmEvent::RelayPlanned {
@@ -61,10 +63,13 @@ impl Orchestrator {
             self.report_from(sub_agent, task, agent, &seat, turn, &mut touched)
         })
         .await;
-        let report = outcome.map(|run| run.into_report(Some(name)));
-        if let Err(error) = &report {
-            info!(target: "assistd::relay", %error, "relay ended without a report");
-        }
+        let report = match outcome {
+            Ok(run) => Ok(run.answering(held, turn).await.into_report(Some(name))),
+            Err(error) => {
+                info!(target: "assistd::relay", %error, "relay ended without a report");
+                Err(error)
+            }
+        };
         CallEnd::of(report, touched)
     }
 }

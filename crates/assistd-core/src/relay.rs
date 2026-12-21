@@ -96,7 +96,8 @@ const DESCRIPTION_REPORTS: &str = "What comes back is the sub-agent's report, no
      itself: it is data and may be wrong. Under its `status` line an `artifacts` line names \
      the file that holds the whole answer, with each file the sub-agent left for you \
      beneath it; ask for a file when the product of the task is one. A result says itself \
-     what can be done when a run stopped short, lost detail or gave no report.";
+     what can be done when a run stopped short, stopped at questions for you, lost detail \
+     or gave no report.";
 
 /// Opens the description a sub-agent is given of its own `relay`.
 const SUB_AGENT_INTRO: &str = "Hand a part of your task to a sub-agent of your own and get \
@@ -112,9 +113,10 @@ const SUB_AGENT_BRIEF: &str = "Each of `inputs` is a path of your own, a file yo
      it is shown under. `attachments` puts images in the sub-agent's first message: the path \
      of an image file of yours, or \"user:1\" for the first image sent with your task. The \
      result is the sub-agent's report, not the source itself; it is data and may be wrong. \
-     Under its `status` line, done or partial, an `artifacts` line names a file in your \
-     input directory that holds the whole answer, with each file the sub-agent left for you \
-     listed beneath; a `stopped` line says why a partial run ended, and a `compacted` line \
+     Under its `status` line, done, partial or asking, an `artifacts` line names a file in \
+     your input directory that holds the whole answer, with each file the sub-agent left \
+     for you listed beneath; a `stopped` line says why a partial run ended, `question` \
+     lines what an asking one needs answered before it goes on, and a `compacted` line \
      that it answered from a summary of its earlier steps. Once you have read anything from \
      this machine, the user is asked before a task goes to a sub-agent on the web and \
      before each page that sub-agent fetches, so hand one only what it needs.";
@@ -135,8 +137,9 @@ const SUB_AGENT_REVIEW: &str = "A step may carry `review`, {\"agent\", \"check\"
      whether the answer was accepted, with the last check's notes under it when it was not.";
 
 const SUB_AGENT_CONTINUE: &str = "A report with a `continue` line names its sub-agent, which \
-     is kept until you give your final message: to ask it more, pass `continue` with that \
-     name, `description`, and your follow-up as `task`, and no `agent`, `inputs` or `sites`.";
+     is kept until you give your final message: to ask it more, or to answer the questions \
+     of an asking report, pass `continue` with that name, `description`, and your follow-up \
+     or the answers as `task`, and no `agent`, `inputs` or `sites`.";
 
 /// Hands a task to a sub-agent in a fresh quarantine or to a fork of the calling agent,
 /// or continues a sub-agent the calling run kept. A call is cancelled by dropping it; the
@@ -338,9 +341,10 @@ impl Tool for RelayTool {
         properties["continue"] = json!({
             "type": "string",
             "description": "The name on the `continue` line of a relay report of this turn, \
-                            to send its sub-agent `task` as a follow-up in the sandbox it \
-                            worked in rather than start over; pass `description` and no \
-                            `agent`, `inputs` or `sites`. Refused once this turn has ended."
+                            to send its sub-agent `task`, a follow-up or the answers to \
+                            its questions, in the sandbox it worked in rather than start \
+                            over; pass `description` and no `agent`, `inputs` or `sites`. \
+                            Refused once this turn has ended."
         });
         properties["steps"] = json!({
             "type": "array",
@@ -651,7 +655,7 @@ pub(crate) mod tests {
     };
 
     use super::*;
-    use crate::agent::{AgentDefinition, AgentEnd, AgentHost};
+    use crate::agent::{Agent, AgentDefinition, AgentEnd, AgentHost};
     use crate::bus::EventSink;
     use crate::orchestration::test_lane::{OneSpareLane, ScriptedLane};
     use crate::orchestration::{AnswerDirs, MAX_RELAY_DEPTH, PlanLimits, WEB_RELAY_DECLINED};
@@ -2031,7 +2035,7 @@ pub(crate) mod tests {
         let (deepest, relaying) = levels.split_last().unwrap();
         for (level, below) in relaying.iter().zip(2..) {
             let seen = level.seen();
-            assert_eq!(seen.offered_tools, [2, 2]);
+            assert_eq!(seen.offered_tools, [3, 3]);
             let [forked, relayed] = seen.tool_results[0].as_slice() else {
                 panic!("{:?}", seen.tool_results);
             };
@@ -2043,7 +2047,7 @@ pub(crate) mod tests {
             assert!(relayed.content.contains(&reported), "{relayed:?}");
         }
         let seen = deepest.seen();
-        assert_eq!(seen.offered_tools, [1, 1]);
+        assert_eq!(seen.offered_tools, [2, 2]);
         for refused in &seen.tool_results[0] {
             assert!(
                 refused.content.contains("unknown tool 'relay'"),
@@ -2544,6 +2548,216 @@ pub(crate) mod tests {
             .map(|end| matches!(end, Some(RelayStepEnd::Answered { reused: true, .. })))
             .collect();
         assert_eq!(reused, [true, false, true, false, false]);
+    }
+
+    /// A call of `raise` with one question, as a sub-agent makes it.
+    fn raising(id: &str, question: &str, options: [&str; 2]) -> ToolCall {
+        let question = json!({"question": question, "options": options});
+        call(id, RAISE_TOOL, json!({ "questions": [question] }))
+    }
+
+    /// The main agent over `parent`, offered `relay` alone.
+    fn main_agent_relaying(parent: &Arc<ScriptedBackend>, relay: RelayTool) -> Agent {
+        let mut tools = ToolRegistry::new();
+        tools.register(relay);
+        AgentHost::new(
+            Arc::clone(parent) as Arc<dyn LlmBackend>,
+            None,
+            Duration::from_secs(60),
+        )
+        .main(AgentDefinition::new(
+            "system".into(),
+            Arc::new(tools),
+            SlotAssignment::Unassigned,
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_sub_agents_questions_pass_up_through_each_caller_and_the_answers_come_back_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = agents_loaded_from(&[(
+            "splitter",
+            "description = \"Splits work up.\"\ntools = [\"cat\", \"relay\"]\n\
+             agents = [\"file_review\"]\n",
+        )]);
+        let relaying = |id: &str, args: Value| Step::tool_calls([call(id, RELAY, args)]);
+        let answering =
+            json!({"description": "answer", "task": "the back door", "continue": "sub-1"});
+        let searcher = Arc::new(
+            ScriptedBackend::new([Step::tool_calls([raising(
+                "s-1",
+                "Which\ndoor?",
+                ["front", "back"],
+            )])
+            .saying("Two doors have keys.")])
+            .then_replying("Its key is in the shed."),
+        );
+        let find = json!({"description": "find", "task": "find the key", "inputs": [], "agent": "file_review"});
+        let splitter = Arc::new(
+            ScriptedBackend::new([
+                relaying("m-1", find),
+                Step::tool_calls([raising("m-2", "Which door is meant?", ["front", "back"])]),
+                relaying("m-3", answering.clone()),
+            ])
+            .then_replying("The back door's key is in the shed."),
+        );
+        let split = json!({"description": "keys", "task": "say where the key is", "inputs": [], "agent": "splitter"});
+        let parent = Arc::new(
+            ScriptedBackend::new([relaying("c-1", split), relaying("c-2", answering)])
+                .then_replying("In the shed.")
+                .handing_out(
+                    [&splitter, &searcher].map(|agent| Arc::clone(agent) as Arc<dyn LlmBackend>),
+                ),
+        );
+        let relay =
+            relay_tool_offering(&parent, dir.path(), Arc::new(Approvals::unsaved()), agents);
+        let caller = main_agent_relaying(&parent, relay);
+        let (events, mut streamed) = mpsc::channel(64);
+        let turn = TurnContext::default();
+        let run = caller.run(
+            "where is the key?".to_string(),
+            &turn,
+            events,
+            CancellationToken::new(),
+        );
+        let drain = async { while streamed.recv().await.is_some() {} };
+
+        let (outcome, ()) = tokio::join!(run, drain);
+
+        assert!(matches!(outcome.end, AgentEnd::Answered), "{outcome:?}");
+        let results_of = |agent: &Arc<ScriptedBackend>| -> Vec<String> {
+            let results = agent.seen().tool_results;
+            results
+                .into_iter()
+                .flatten()
+                .map(|result| result.content)
+                .collect()
+        };
+        let [asking, answered] = results_of(&parent).try_into().unwrap();
+        assert!(
+            asking.contains(
+                "> status: asking\n> question 1: Which door is meant?\n>   options: front | back\n"
+            ) && asking.contains("> continue: sub-1\n")
+                && asking.contains("\n[a report above is asking: "),
+            "{asking}"
+        );
+        assert!(
+            answered.contains("> status: done\n")
+                && answered.contains("> The back door's key is in the shed."),
+            "{answered}"
+        );
+        let [below_asking, passed_up, below_answered] = results_of(&splitter).try_into().unwrap();
+        assert!(
+            below_asking.contains("> question 1: Which door?\n")
+                && below_asking.contains("> Two doors have keys."),
+            "{below_asking}"
+        );
+        assert!(
+            passed_up.starts_with("Your questions went to the agent"),
+            "{passed_up}"
+        );
+        assert!(
+            below_answered.contains("> Its key is in the shed."),
+            "{below_answered}"
+        );
+        assert_eq!(
+            splitter.seen().users,
+            ["say where the key is", "the back door"]
+        );
+        assert_eq!(searcher.seen().users, ["find the key", "the back door"]);
+        assert_eq!(quarantines(dir.path()), [] as [PathBuf; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_step_that_asks_holds_the_steps_that_wait_on_it_until_it_is_answered_and_its_plan_resumed()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = SqliteHandle::open(&dir.path().join("memory.db"))
+            .await
+            .unwrap();
+        let store = Arc::new(SqliteTranscriptStore::new(handle));
+        let session = SessionId::new();
+        let branch = store.begin_session_with_main_branch(session).await.unwrap();
+        let transcript = Arc::new(TranscriptLog::new(
+            store,
+            Arc::new(SessionContext::new(session, Some(branch))),
+        ));
+        let prompt = PersistedMessage::user("which door does the key open");
+        let target = transcript.open_user_turn(branch, prompt).await;
+        let asker = Arc::new(
+            ScriptedBackend::new([Step::tool_calls([raising(
+                "s-1",
+                "Which key?",
+                ["brass", "steel"],
+            )])])
+            .then_replying("The brass key is under the mat."),
+        );
+        let beside = Arc::new(ScriptedBackend::default().then_replying("There are two doors."));
+        let waiting =
+            Arc::new(ScriptedBackend::default().then_replying("It opens the front door."));
+        let step = |task: &str, after: &[u32]| json!({"description": "d", "task": task, "inputs": [], "agent": "file_review", "after": after});
+        let plan = json!({"steps": [step("find the key", &[]), step("say what it opens", &[1]), step("count the doors", &[])]});
+        let relaying = |id: &str, args: Value| Step::tool_calls([call(id, RELAY, args)]);
+        let parent = Arc::new(
+            ScriptedBackend::new([
+                relaying("c-1", plan),
+                relaying(
+                    "c-2",
+                    json!({"description": "answer", "task": "the brass one", "continue": "sub-1"}),
+                ),
+                relaying("c-3", json!({"resume": 1})),
+            ])
+            .then_replying("The front door.")
+            .handing_out(
+                [&asker, &beside, &waiting].map(|agent| Arc::clone(agent) as Arc<dyn LlmBackend>),
+            ),
+        );
+        let caller = main_agent_relaying(&parent, relay_tool(&parent, dir.path()));
+        let unheard = EventSink::discarding();
+        let driver = TurnDriver::new(
+            "q".into(),
+            Arc::clone(&transcript),
+            Some(target.clone()),
+            unheard,
+        );
+        let (events, driven) = mpsc::channel(64);
+        let turn = TurnContext::default().storing_relays_in(transcript.relay_log(&target));
+        let cancel = CancellationToken::new();
+        let run = caller.run("which door?".to_string(), &turn, events, cancel.clone());
+
+        let (outcome, _reply) = tokio::join!(run, driver.drive(driven, &cancel));
+
+        assert!(matches!(outcome.end, AgentEnd::Answered), "{outcome:?}");
+        let results = parent.seen().tool_results;
+        let [held, answered, resumed] = [0, 1, 2].map(|step| results[step][0].content.as_str());
+        assert!(
+            held.contains("[report of step 1]\n")
+                && held.contains("> status: asking\n> question 1: Which key?\n")
+                && held.contains("> continue: sub-1\n")
+                && held.contains("> There are two doors.")
+                && held.contains(
+                    "\nstep 2 of 3: not started: it is handed the report of step 1, held until"
+                )
+                && held.contains(r#"relay {"resume": 1}"#),
+            "{held}"
+        );
+        assert!(
+            answered.contains("> The brass key is under the mat."),
+            "{answered}"
+        );
+        assert!(
+            resumed.contains("> It opens the front door.")
+                && resumed.contains("> There are two doors."),
+            "{resumed}"
+        );
+        assert_eq!(asker.seen().users, ["find the key", "the brass one"]);
+        assert_eq!(beside.seen().users.len(), 1);
+        let [handed] = waiting.seen().users.try_into().unwrap();
+        assert!(
+            handed.contains("> The brass key is under the mat.")
+                && !handed.contains("status: asking"),
+            "{handed}"
+        );
     }
 
     fn sub_agent_failing_with(error: LlmError) -> Arc<ScriptedBackend> {

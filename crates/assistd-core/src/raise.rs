@@ -1,5 +1,5 @@
 //! The `raise` tool: the main agent puts questions to the user, with answers to pick from,
-//! and waits for what they say.
+//! and waits for what they say; a sub-agent's go to the agent that set its task instead.
 
 use std::borrow::Cow;
 use std::iter;
@@ -26,7 +26,22 @@ const DESCRIPTION: &str = "Raise a question with the user, or up to four at once
      a command that needs approval asks for itself, nor to ask whether to go on, nor for \
      a choice with an obvious default: take the default and say so. When you \
      already know several questions the work needs settled, put them in one call; keep a \
-     question that depends on another's answer for a later call. When a sub-agent's report leaves a question open, raise it yourself.";
+     question that depends on another's answer for a later call. When a sub-agent's report \
+     is `asking`, raise the questions of it that you cannot answer yourself.";
+
+const CALLER_DESCRIPTION: &str = "Raise a question, or up to four at once, with the agent \
+     that set your task, which answers from what it knows or asks the user. Use it when the \
+     work turns on something only they can settle and the answer changes what you do next: \
+     which of several things was meant, a choice between real alternatives, a detail you \
+     cannot find out. First look for the answer with your other tools. Do not use it for a \
+     choice with an obvious default: take the default and say so in your answer. Your work \
+     stops at this call and goes on when the answers arrive as your next message, so put \
+     every question you have in the one call, and before it write in a few lines what you \
+     have found so far, which is shown with the questions.";
+
+/// What a sub-agent is told of the questions it raised.
+const PASSED_UP: &str = "Your questions went to the agent that set your task, and your work \
+     stops here. Its answers come as your next message: go on from them.";
 
 const QUESTION_PARAMETER: &str = "The question, complete in itself and ending in a question \
      mark: the user may see nothing else. No Markdown.";
@@ -46,6 +61,10 @@ const UNANSWERED: &str = "Do not raise an unanswered question again this turn. I
 /// Puts questions to whoever answers the turn's prompts.
 #[derive(Debug)]
 pub(crate) struct RaiseTool;
+
+/// Passes a sub-agent's questions to the agent that set its task, which ends its run.
+#[derive(Debug)]
+pub(crate) struct RaiseToCaller;
 
 #[derive(Debug, Deserialize)]
 struct RaiseArgs {
@@ -69,19 +88,7 @@ impl Tool for RaiseTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "questions": {
-                    "type": "array",
-                    "items": question_schema(),
-                    "minItems": 1,
-                    "maxItems": MAX_QUESTIONS,
-                    "description": QUESTIONS_PARAMETER
-                }
-            },
-            "required": ["questions"]
-        })
+        questions_schema()
     }
 
     fn bounded_by_tool_deadline(&self) -> bool {
@@ -102,6 +109,47 @@ impl Tool for RaiseTool {
         let reply = answers_reply(&questions, answers.unwrap_or_default());
         Ok(ToolOutput::text(reply, start.elapsed()))
     }
+}
+
+#[async_trait]
+impl Tool for RaiseToCaller {
+    fn name(&self) -> &str {
+        RAISE_TOOL
+    }
+
+    fn description(&self) -> Cow<'_, str> {
+        CALLER_DESCRIPTION.into()
+    }
+
+    fn parameters_schema(&self) -> Value {
+        questions_schema()
+    }
+
+    fn reads_host(&self, _args: &Value) -> bool {
+        false
+    }
+
+    async fn invoke(&self, turn: &TurnContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let start = Instant::now();
+        turn.pass_up(questions_in(args)?);
+        Ok(ToolOutput::text(PASSED_UP, start.elapsed()))
+    }
+}
+
+fn questions_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "questions": {
+                "type": "array",
+                "items": question_schema(),
+                "minItems": 1,
+                "maxItems": MAX_QUESTIONS,
+                "description": QUESTIONS_PARAMETER
+            }
+        },
+        "required": ["questions"]
+    })
 }
 
 fn question_schema() -> Value {

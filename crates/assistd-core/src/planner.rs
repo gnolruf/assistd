@@ -301,7 +301,7 @@ async fn explore(
         .run(ask.into_text(), &turn, tx, cancel.clone())
         .await;
     match outcome.end {
-        AgentEnd::Answered | AgentEnd::ToolsWithdrawn => Ok(()),
+        AgentEnd::Answered | AgentEnd::ToolsWithdrawn | AgentEnd::Asked(_) => Ok(()),
         AgentEnd::Interrupted => Err(PlanError::Cancelled),
         AgentEnd::Failed(error) => Err(error.into()),
     }

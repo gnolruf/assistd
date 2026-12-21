@@ -62,6 +62,12 @@ pub(crate) enum RunsWrite {
         call: RelayCallId,
         ended: Box<EndedAgentRun>,
     },
+    /// Run `step` of the call hands on `handed_on` in place of what its end left.
+    HandedOn {
+        call: RelayCallId,
+        step: u32,
+        handed_on: String,
+    },
 }
 
 /// One step for the transcript writer.
@@ -182,6 +188,15 @@ impl TranscriptWriter {
         let written = match write {
             RunsWrite::Planned { call, runs } => self.transcripts.plan_agent_runs(call, runs).await,
             RunsWrite::Ended { call, ended } => self.transcripts.end_agent_run(call, *ended).await,
+            RunsWrite::HandedOn {
+                call,
+                step,
+                handed_on,
+            } => {
+                self.transcripts
+                    .hand_on_agent_run(call, step, handed_on)
+                    .await
+            }
         };
         if let Err(e) = written {
             self.failed_writes += 1;

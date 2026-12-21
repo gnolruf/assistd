@@ -10,7 +10,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tracing::warn;
 
-use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, RelayCallId, TaskId};
+use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, Question, RelayCallId, TaskId};
 use assistd_memory::StoredRelayCall;
 
 use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest, FileScope};
@@ -51,6 +51,11 @@ pub trait RelayLog: fmt::Debug + Send + Sync + 'static {
     /// Stored call `call` as a later call of the same session resumes it; `None` when
     /// the session holds no such call.
     async fn stored(&self, call: RelayCallId) -> Option<StoredRelayCall>;
+
+    /// Store `handed_on` as what run `step` of stored call `call` hands on, in place of
+    /// what its end left. The write is ordered after the turn's writes already queued,
+    /// so the run's end must have been streamed and stored first.
+    async fn hand_on(&self, call: RelayCallId, step: u32, handed_on: String);
 }
 
 /// Whether tool calls have read this machine into a history, after which anything the model
@@ -85,6 +90,11 @@ struct DeclineMessages(Arc<Mutex<Vec<String>>>);
 #[derive(Debug, Clone, Default)]
 struct CutOffNote(Arc<Mutex<Option<String>>>);
 
+/// The questions an agent's tool calls passed to the agent that set its task, kept until
+/// its loop takes them. Clones share the questions.
+#[derive(Debug, Clone, Default)]
+struct PassedUp(Arc<Mutex<Vec<Question>>>);
+
 /// The ids an agent's loop gives the sub-agents its tool calls start. Clones share the count.
 #[derive(Debug, Clone, Default)]
 struct AgentIds(Arc<AtomicU32>);
@@ -106,6 +116,7 @@ pub struct TurnContext {
     router: Option<Arc<ConfirmRouter>>,
     decline_messages: DeclineMessages,
     cut_off_note: CutOffNote,
+    passed_up: PassedUp,
     agent_ids: AgentIds,
     call: Option<CallStream>,
     lane: Option<Arc<dyn YieldableLane>>,
@@ -133,6 +144,7 @@ impl Default for TurnContext {
             router: None,
             decline_messages: DeclineMessages::default(),
             cut_off_note: CutOffNote::default(),
+            passed_up: PassedUp::default(),
             agent_ids: AgentIds::default(),
             call: None,
             lane: None,
@@ -210,11 +222,12 @@ impl TurnContext {
     }
 
     /// The same turn for one agent's loop, which alone is told what the user says when
-    /// declining the prompts its tool calls raise, numbers its own sub-agents, and has no
-    /// call in flight.
+    /// declining the prompts its tool calls raise, takes the questions they pass up,
+    /// numbers its own sub-agents, and has no call in flight.
     pub fn for_agent(mut self) -> Self {
         self.decline_messages = DeclineMessages::default();
         self.cut_off_note = CutOffNote::default();
+        self.passed_up = PassedUp::default();
         self.agent_ids = AgentIds::default();
         self.call = None;
         self
@@ -274,6 +287,17 @@ impl TurnContext {
     /// What the agent is told of its tool call that just ended, if the call was cut off.
     pub fn take_cut_off_note(&self) -> Option<String> {
         self.cut_off_note.0.lock().take()
+    }
+
+    /// Pass `questions` to the agent that set the calling agent's task: that agent's run
+    /// ends on them once the step's calls have their results.
+    pub fn pass_up(&self, questions: Vec<Question>) {
+        self.passed_up.0.lock().extend(questions);
+    }
+
+    /// The questions the agent's tool calls passed up since the last call, in order.
+    pub fn take_passed_up(&self) -> Vec<Question> {
+        std::mem::take(&mut self.passed_up.0.lock())
     }
 
     /// Note that a tool call read this machine into the turn's history.
