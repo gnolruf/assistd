@@ -21,10 +21,10 @@ use crate::agent::kept;
 /// `relay`, which is all that ends a tree of agents that name themselves.
 pub(crate) const MAX_RELAY_DEPTH: usize = 4;
 
-/// What a continuing call may not pass: the sub-agent is as its first relay made it.
 /// The fields of a step that are text and that no step goes without.
 const STEP_TEXT_FIELDS: [&str; 3] = ["agent", "description", "task"];
 
+/// What a continuing call may not pass: the sub-agent is as its first relay made it.
 const FIXED_BY_FIRST_RELAY: [&str; 5] = ["agent", "inputs", "sites", "steps", "over"];
 
 /// What a `relay` call asks for.
@@ -467,9 +467,6 @@ fn list_left_by_no_one(steps: &[Step]) -> Option<String> {
         })
 }
 
-/// The steps whose reports step `number` is handed: those its `after` lists, in step
-/// order, or the step before it when it has no `after`. Refuses an entry that is not the
-/// number of an earlier step.
 /// Refuses a step that lacks a field every step takes, naming each one it lacks.
 fn every_step_field_written(args: &Value) -> Result<(), String> {
     let left_out: Vec<String> = STEP_TEXT_FIELDS
@@ -490,6 +487,9 @@ fn every_step_field_written(args: &Value) -> Result<(), String> {
     ))
 }
 
+/// The steps whose reports step `number` is handed: those its `after` lists, in step
+/// order, or the step before it when it has no `after`. Refuses an entry that is not the
+/// number of an earlier step.
 fn parse_after(args: &Value, number: usize) -> Result<Vec<usize>, String> {
     let Some(after) = args.get("after").filter(|after| !after.is_null()) else {
         let previous = (1..number).next_back();

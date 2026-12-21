@@ -3,6 +3,7 @@
 
 use assistd_config::Config;
 
+use crate::orchestration::{BYTES_PER_LINE, BYTES_PER_TOKEN};
 use crate::relay::RELAY;
 use crate::relegate::RELEGATE;
 
@@ -12,10 +13,6 @@ const OWN_READING_DIVISOR: u64 = 8;
 
 /// Tool calls the main agent is told a task of its own takes at most.
 const OWN_TOOL_CALLS: u32 = 5;
-
-/// Bytes one token and one line of text are taken to hold where the model is told a size.
-pub(crate) const BYTES_PER_TOKEN: u64 = 4;
-pub(crate) const BYTES_PER_LINE: u64 = 40;
 
 const IDENTITY: &str = "You are assistd, a local assistant on the user's Linux workstation, \
      and its main agent: the one that talks with the user and knows them, from this \

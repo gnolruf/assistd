@@ -48,7 +48,7 @@ Guidelines for AI agents (and humans) working in this repository.
   limits and tool names it mentions. Don't embed one from a text file
   with `include_str!`, and don't gather them into a shared prompts
   module or crate. The only prompts read from disk are the ones the
-  user configures: `chat.system_prompt` and the agent files.
+  user configures: `chat.instructions` and the agent files.
 - **Lay files out in one order.** Module doc, then every `use`
   (grouped std, external crates, workspace crates, `crate`/`super`),
   then `mod` declarations and re-exports, then consts, then types

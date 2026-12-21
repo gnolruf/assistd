@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use assistd_tools::{MountedInput, OpenedInput};
 
 /// Bytes of text per token in the estimate, as the history counts them.
-const BYTES_PER_TOKEN: u64 = 4;
+pub(crate) const BYTES_PER_TOKEN: u64 = 4;
+
+/// Bytes one line of text is taken to hold where the model is told a size in lines.
+pub(crate) const BYTES_PER_LINE: u64 = 40;
 
 /// Parts named in a refusal, largest first.
 const LARGEST_PARTS: usize = 8;

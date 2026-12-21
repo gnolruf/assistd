@@ -483,10 +483,9 @@ impl Returned {
         }
     }
 
-    /// The result as tool-result text: the reports within `budget_tokens`, one alone as
-    /// it renders and several, or any beside runs that gave none, as [`render_sharing`]
-    /// gives them; then what names those runs, and what to do about a report that fell
-    /// short.
+    /// The result as tool-result text: the reports within `budget_tokens`, sharing it as
+    /// [`render_sharing`] gives them unless one came back alone; then what names the runs
+    /// that gave none, and what to do about a report that fell short.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
         let reports = match (self.reports.as_slice(), &self.lacking) {
             ([only], None) => only.report.render(budget_tokens),
@@ -502,10 +501,9 @@ impl Returned {
     /// What the caller can do about a report that stopped short and about one whose
     /// run compacted its history, each said once however many reports it holds for.
     fn advice(&self) -> impl Iterator<Item = &'static str> {
-        let any =
-            |holds: fn(&RelayReport) -> bool| self.reports.iter().any(|shown| holds(&shown.report));
-        let partial = any(|report| matches!(report.status, RelayStatus::Partial(_)));
-        let compacted = any(|report| report.compactions > 0);
+        let reports = || self.reports.iter().map(|shown| &shown.report);
+        let partial = reports().any(|report| matches!(report.status, RelayStatus::Partial(_)));
+        let compacted = reports().any(|report| report.compactions > 0);
         [
             partial.then_some(PARTIAL_ADVICE),
             compacted.then_some(COMPACTED_ADVICE),

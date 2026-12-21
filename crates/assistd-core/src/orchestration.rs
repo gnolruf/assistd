@@ -50,7 +50,7 @@ pub(crate) use brief::USER_IMAGE_PREFIX;
 pub(crate) use call::{MAX_RELAY_DEPTH, Request};
 pub(crate) use report::{bytes_of, head_within, quoted_between, sanitised};
 pub(crate) use resume::{RESUME, resume_hint};
-pub(crate) use sizing::text_tokens;
+pub(crate) use sizing::{BYTES_PER_LINE, BYTES_PER_TOKEN, text_tokens};
 
 /// The result of a call whose web steps the user declined.
 pub(crate) const WEB_RELAY_DECLINED: &str =

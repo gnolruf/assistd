@@ -13,9 +13,9 @@ use assistd_llm::ToolCall;
 use assistd_tools::{FileScope, Tool, ToolError, ToolOutput, TurnContext};
 
 use crate::agent::{AcceptedHandoff, McpAccess, OfferedAgents, Permissions};
-use crate::main_prompt::{BYTES_PER_LINE, BYTES_PER_TOKEN};
 use crate::orchestration::{
-    Orchestrator, RESUME, RelayDeps, RelayPolicy, Request, USER_IMAGE_PREFIX,
+    BYTES_PER_LINE, BYTES_PER_TOKEN, Orchestrator, RESUME, RelayDeps, RelayPolicy, Request,
+    USER_IMAGE_PREFIX,
 };
 
 pub(crate) const RELAY: &str = "relay";
