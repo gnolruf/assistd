@@ -9,6 +9,7 @@ mod dir_watch;
 mod documents;
 mod judge;
 pub mod listen_dispatcher;
+mod main_prompt;
 mod orchestration;
 pub mod planner;
 pub mod presence;
@@ -40,9 +41,10 @@ pub use bus::{BusSubscription, ClientGone, EventBus, EventSink};
 pub use documents::{
     DocumentIndex, DocumentsUnavailable, IndexDeps, IndexPasses, IndexProgress,
     MAX_DOCUMENT_CHUNKS, PageTranscription, PassCounts, PassEnd, PassProgress, RootPass, SkipCause,
-    TranscriptionDeps, TranscriptionRun, document_indexing, remove_dropped_roots, system_prompt,
+    TranscriptionDeps, TranscriptionRun, document_indexing, remove_dropped_roots,
     transcribe_while_permitted,
 };
+pub use main_prompt::system_prompt;
 pub use orchestration::{AnswerDirs, PlanLimits, RelayDeps};
 pub use recovery::{
     Component, StatusSeverity, drain_join_set, install_panic_hook, spawn_supervised,

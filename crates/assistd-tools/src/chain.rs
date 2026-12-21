@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use assistd_utils::path::tilde_remainder;
+
 pub mod executor;
 pub mod expand;
 pub mod parser;
@@ -11,28 +13,38 @@ pub use executor::{OUTPUT_MAX, execute};
 pub use expand::{expand_args, glob_paths};
 pub use parser::{MAX_OPERATORS, ParseError, Redirection, parse_chain};
 
-/// One argv entry as written, plus whether any part of it was quoted.
-/// Quoting suppresses tilde and glob expansion.
+/// One argv entry as written, plus what its quoting leaves to expand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Word {
     pub text: String,
+    /// Whether any part of it was quoted, which keeps its globs literal.
     pub quoted: bool,
+    /// Whether it opens with a `~` outside quotes, alone or before a `/`: the home
+    /// directory, whatever is quoted after it.
+    pub home_prefixed: bool,
+    /// Whether double quotes in it hold a `$` that bash would expand.
+    pub quoted_dollar: bool,
 }
 
 impl Word {
     /// An unquoted word, subject to tilde and glob expansion.
     pub fn bare(text: impl Into<String>) -> Self {
+        let text = text.into();
         Self {
-            text: text.into(),
+            home_prefixed: tilde_remainder(&text).is_some(),
+            text,
             quoted: false,
+            quoted_dollar: false,
         }
     }
 
-    /// A word that carried quotes, passed through expansion verbatim.
+    /// A word quoted from its first character, passed through expansion verbatim.
     pub fn quoted(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             quoted: true,
+            home_prefixed: false,
+            quoted_dollar: false,
         }
     }
 

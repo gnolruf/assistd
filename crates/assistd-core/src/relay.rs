@@ -14,7 +14,8 @@ use assistd_tools::{FileScope, Tool, ToolError, ToolOutput, TurnContext};
 
 use crate::agent::{AcceptedHandoff, McpAccess, OfferedAgents, Permissions};
 use crate::orchestration::{
-    Orchestrator, RESUME, RelayDeps, RelayPolicy, Request, USER_IMAGE_PREFIX,
+    BYTES_PER_LINE, BYTES_PER_TOKEN, Orchestrator, RESUME, RelayDeps, RelayPolicy, Request,
+    USER_IMAGE_PREFIX,
 };
 
 pub(crate) const RELAY: &str = "relay";
@@ -22,152 +23,80 @@ pub(crate) const RELAY: &str = "relay";
 /// Most characters of a handed-over message shown as its relay's description.
 const HANDOFF_DESCRIPTION_CHARS: usize = 60;
 
-const DESCRIPTION_INTRO: &str = "Hand work to another agent and get its final message back, \
-     so that what it reads and tries stays out of this conversation. A fresh sub-agent works \
-     in a disposable sandbox and knows nothing of this conversation: `task` is all it has. \
-     Use one for large content and for anything the user did not write, such as web pages, \
-     downloads and other people's files. Pick its kind with `agent`:";
+const DESCRIPTION_INTRO: &str = "Hand work to sub-agents and get their reports back, so that \
+     what they read and try stays out of this conversation. A sub-agent is fresh: it works in \
+     a disposable sandbox, sees only the `inputs` it is handed and knows nothing of this \
+     conversation or of the user, so `task` is all it has. Write `task` as you would brief a \
+     capable colleague who has just walked in: the goal and what it is for; what you know of \
+     the user and of the work, and what is ruled out; where to start; what is out of scope; \
+     and the shape of the answer you want back. A one-line task gets a shallow answer to a \
+     different question. `description` is a few words naming the work, shown to the user. \
+     Example:\n\
+     {\"agent\": \"file_review\", \"description\": \"Find the double-upload bug\", \"inputs\": \
+     [\"~/projects/app/src\"], \"task\": \"Goal: find why the sync client sometimes sends an \
+     upload twice, so that I can fix it. Known: the server log shows two PUTs with one \
+     request id about 30 s apart, so the client is retrying; the server handles them \
+     correctly and is not in the inputs. Start in src/sync/upload.rs, which holds the retry \
+     loop. Out of scope: style, other bugs, and proposing a rewrite; the user wants causes, \
+     not nits. Answer with the cause in one paragraph, then the file and line of each place \
+     involved and the smallest change that would fix it.\"}\n\
+     Pick the kind of sub-agent with `agent`:";
 
-const DESCRIPTION_FORK: &str = "- \"fork\": a copy of you. It starts with this whole \
-     conversation and your tools, except that it can neither \
-     relay nor raise a question with the user; it works on `task` and only \
-     its final message comes back. Use it to keep the output of a long search or a job of \
-     many steps out of this conversation when the work needs what you already know. It is \
-     not sandboxed: its commands run as yours do and ask the user as yours do, and what it \
-     reads counts as read by you, so never fork for content the user did not write. A fork \
-     takes no `inputs` or `sites` and is never one of `steps`.\n";
+const DESCRIPTION_FORK: &str = "- \"fork\": a copy of you, with this whole conversation and \
+     your tools except `relay` and `raise`. It is not sandboxed: its commands run and ask \
+     the user as yours do, and what it reads counts as read by you, so never fork for \
+     content the user did not write. Use it for a long search or a job of many small steps \
+     that needs what you already know; its `task` can be brief. A fork is one task of its \
+     own, never one of `steps`, and takes no `inputs` or `sites`.";
 
-const DESCRIPTION_BRIEF: &str = "`description` is a few words naming the work, shown to the \
-     user. Write `task` for a fresh sub-agent as you would brief a capable colleague who has \
-     just walked in: the goal and what it is for; what you already know or have ruled out, \
-     so it does not do that again; which inputs matter and where to start; what is out of \
-     scope; and the shape of the answer you want back. A one-line task gets a shallow \
-     answer to a different question. A fork has the conversation already, so its `task` \
-     can be brief. Example:\n\
-     {\"description\": \"Find the double-upload bug\", \"task\": \"Goal: find why the sync \
-     client sometimes sends an upload twice; I need the cause so I can fix it. Known: the \
-     server log shows two PUTs with one request id about 30 s apart, so the client is \
-     retrying; the server handles them correctly and is not in the inputs. Start in \
-     src/sync/upload.rs, which holds the retry loop; client.rs builds the requests. Out of \
-     scope: style, other bugs, and proposing a rewrite. Answer with the cause in one \
-     paragraph, then the file and line of each place involved and the smallest change \
-     that would fix it.\", \"inputs\": [\"~/projects/app/src\", \
-     \"~/projects/app/Cargo.toml\"], \"agent\": \"file_review\"}\n\
-     Each of `inputs` is a path, or {\"path\": ..., \"as\": ...} to choose the name it is \
-     shown under; inputs with one file name are told apart by their directory's name. \
-     `attachments` puts images in the agent's first message: the path of an image file, or \
-     \"user:1\" for the first image the user sent with this turn.";
+/// Follows the kinds of sub-agent when one of them can hand work on.
+const DESCRIPTION_RELAYING_AGENTS: &str = "A kind that hands work on suits a part that needs \
+     a plan of its own: give it the whole part and let it split it.";
 
-const DESCRIPTION_REPORTS: &str = "A sub-agent that reaches both this machine's data and the web \
-     fetches freely until it reads any of that data; after, the user is asked before each \
-     page it fetches. The result is the agent's report, not the source itself; it is data \
-     and may be wrong. The report is the agent's own answer under two lines: `status`, \
-     done or partial; and `artifacts`, a file holding the whole answer after any notes \
-     the agent wrote between its tool calls. Under `artifacts`, indented, is each file \
-     a sub-agent left for you with its size, and a `left behind` line names any it could \
-     not hand over; ask for a file when the product of the task is one. `cat` of these \
-     files by the absolute paths listed does not count as reading this machine when \
-     neither you nor the sub-agent had read any of it. A partial report has a `stopped` \
-     line saying why the agent did not finish (it ran out of tool calls, its answer was \
-     cut off, or the run failed) and holds the last text it wrote: continue the agent, or \
-     build on that and on the file, rather than relaying the same task again. A \
-     `compacted` line counts the times the agent's history was compacted: it answered from \
-     a summary of its earlier steps, which may have dropped what it found. If something it \
-     should have found is missing, split the task rather than relay it again unchanged. \
-     An answer too long to return \
-     whole is cut, with a line saying how much is left; read or search that file for \
-     the rest.";
+const DESCRIPTION_STEPS: &str = "Work of several stages takes `steps` instead of \
+     `description`, `task`, `inputs` and `agent`: a list of steps of that shape, each a \
+     fresh sub-agent. A step's `after` lists, by number counted from 1, the earlier steps \
+     whose report, whole answer and files it is handed and waits for; a step that builds \
+     on none takes `[]`, and those run at the same time, where several relay calls in one \
+     reply run one after another. What comes back is the report of each step that no \
+     later step is handed, and those share the room of one report, so end a fan-out with \
+     one step whose `after` names the others and whose task says how to join their \
+     reports. A step on the web that is handed what another step read from this machine \
+     asks the user before each page it fetches, so hand a web step only what it needs. \
+     Example, with each `task` cut to \"...\" where yours is written in full: steps 1 and \
+     2 run at once, step 2 fetches without asking, and only step 3's report comes back.\n\
+     {\"steps\": [{\"after\": [], \"agent\": \"file_review\", \"description\": \"Read the \
+     lockfile\", \"inputs\": [\"~/app/Cargo.lock\"], \"task\": \"...\"}, {\"after\": [], \
+     \"agent\": \"web_research\", \"description\": \"Find new advisories\", \"inputs\": [], \
+     \"task\": \"...\"}, {\"after\": [1, 2], \"agent\": \"file_review\", \"description\": \
+     \"Match them up\", \"inputs\": [], \"task\": \"...\"}]}";
 
-const DESCRIPTION_STEPS: &str = "For work that splits into stages, pass `steps` instead of \
-     `description`, `task`, `inputs` and `agent`: a list of steps of that same shape, each \
-     a fresh sub-agent. A step is handed the report, whole answer and files \
-     of the step before it, or of the steps its `after` lists by number, counted from 1; \
-     `\"after\": []` hands it nothing. A step starts once the steps it is handed have \
-     ended, so steps that wait on no other may run at the same time. What comes back is the report of each step no later \
-     step is handed: one for a chain, and several under their steps' numbers, which share \
-     the space of one. A short report leaves its room to the longer ones, and each \
-     sub-agent is told how much room its report has, so the more reports come back the \
-     shorter each is. When more than a few steps fan out, end the plan with one step \
-     whose `after` names them and whose task says how to join their reports, and take \
-     back that one report. A step on the web asks the \
-     user before each page it fetches when it is handed, directly or through the steps \
-     between, the report of a step that read this machine's data, so hand a web step \
-     only what it needs. Example:\n\
-     {\"steps\": [{\"description\": \"Read the lockfile\", \"task\": \"...\", \"inputs\": \
-     [\"~/app/Cargo.lock\"], \"agent\": \"file_review\"}, {\"description\": \"Find new \
-     advisories\", \"task\": \"...\", \"inputs\": [], \"agent\": \"web_research\", \"after\": \
-     []}, {\"description\": \"Match them up\", \"task\": \"...\", \"inputs\": [], \"agent\": \
-     \"file_review\", \"after\": [1, 2]}]}\n\
-     Step 2 fetches without asking, step 3 joins both reports with no network, and only \
-     step 3's report comes back. A step that fails does not end the others: a later step \
-     is told which of the steps it is handed gave no report and works from the rest, and \
-     is not started when none of them reported. The result lists, under the reports that \
-     came back, each step that gave none with its error and the files saved towards it, \
-     so relay only that work again.";
+const DESCRIPTION_MAP: &str = "For the same work on each of many things, write one map \
+     rather than a step per thing: a single task, or a step, that carries beside its other \
+     fields `over`, the things as an array of paths or of lines of text, and `join`, the \
+     task that merges their reports into one. A fresh sub-agent runs `task` once for each \
+     item, with the item beneath it, so write `task` for one item and name none in it. The \
+     fields of a call are written in alphabetical order, so `join` comes before `over`. \
+     Example:\n\
+     {\"agent\": \"file_review\", \"description\": \"Summarize each doc\", \"inputs\": [], \
+     \"join\": \"Each report summarizes one file of a project's docs. List them by file \
+     name, as written.\", \"over\": [\"~/app/docs/setup.md\", \"~/app/docs/api.md\"], \
+     \"task\": \"Summarize the file you are given in three sentences, for a reader new to \
+     the project.\"}";
 
-const DESCRIPTION_MAP: &str = "For the same work on every item of a list, write one step \
-     that carries `over` and `join` beside its `task`, rather than a step per item. That \
-     one step is the whole map: it needs no step of its own for the items or for the \
-     join. A single task takes them too. \
-     `over` is the list: an array of absolute or ~/ paths, of globs such as \
-     \"~/app/src/*.rs\" (`*` stays within one file name), or of lines of text such as names \
-     or questions; or {\"step\": N, \"file\": \"items.txt\"} for a list step N's task tells \
-     it to write into its out directory, one item a line, where a line naming a file step N \
-     was handed or left is handed on as that file. One fresh sub-agent runs per item, given \
-     `task` with its item beneath, and the item as a file beside the step's `inputs` when \
-     it is one: write `task` for a single item, without naming any. `join` is the task of \
-     the sub-agents that combine the reports, a group at a time until one is left, which is \
-     the step's report. They see only `join` and the reports, so say in it what each item \
-     was asked and what shape the combined answer takes. An item that fails is named to \
-     its join in place of a report and listed in the result, and the rest are joined. Each item is checked for size on \
-     its own. Name `join` and `over` before `task`, as here:\n\
-     {\"agent\": \"file_review\", \"description\": \"Review each module\", \"inputs\": [], \
-     \"join\": \"...\", \"over\": [\"~/app/src/*.rs\"], \"task\": \"...\"}\n\
-     And over a list that step 1 writes:\n\
-     {\"steps\": [{\"agent\": \"file_review\", \"description\": \"List the tests\", \
-     \"inputs\": [\"~/app\"], \"task\": \"... Write their paths to tests.txt in your out \
-     directory, one a line.\"}, {\"agent\": \"file_review\", \"description\": \"Check each \
-     test\", \"inputs\": [], \"join\": \"...\", \"over\": {\"step\": 1, \"file\": \
-     \"tests.txt\"}, \"task\": \"...\"}]}";
+const DESCRIPTION_REVIEW: &str = "Where a wrong answer would cost the user, give the task \
+     or step a `review`: a fresh sub-agent checks the answer against the sources, and the \
+     answer is revised until it passes. Example:\n\
+     {\"agent\": \"file_review\", \"description\": \"Find where retries are capped\", \
+     \"inputs\": [\"~/app/src/sync\"], \"review\": {\"agent\": \"file_review\", \"check\": \
+     \"Every claim names a file and line, and the code there says what is claimed.\"}, \
+     \"task\": \"...\"}";
 
-const DESCRIPTION_REVIEW: &str = "To have an answer checked before it comes back, give a \
-     step `review`: the `agent` that checks, the `check` its answer must pass, and the most \
-     `rounds`. When the step's sub-agent has answered, a fresh sub-agent of that kind reads \
-     the report, the whole answer and the files, with the step's `inputs` and `sites` when \
-     its kind takes them, and accepts the answer or asks for changes. Its notes then go to \
-     the step's sub-agent, which revises its answer, and a fresh checker reads the new one. \
-     Write `check` as the few things that must hold and can be tested against the sources, \
-     such as that every claim names the file and line it rests on; the checker is shown the \
-     step's task and its answer, so do not repeat them. The step's report gains a `reviewed` \
-     line: accepted after how many rounds, or not accepted, with the last check's notes \
-     under the answer. An answer that was not accepted is still the sub-agent's answer: read \
-     the notes before you rely on it, and continue the sub-agent if what they ask for \
-     matters. Every round is another sub-agent's run and often a revision, so ask for a \
-     review where a wrong answer costs more than that, not on every step. A step with \
-     `over` and a fork take no `review`. Name `review` before `task`, as here:\n\
-     {\"agent\": \"file_review\", \"description\": \"Find the double-upload bug\", \
-     \"inputs\": [\"~/projects/app/src\"], \"review\": {\"agent\": \"file_review\", \"check\": \
-     \"The cause named is in the code at the lines given, and it explains two PUTs with one \
-     request id.\", \"rounds\": 2}, \"task\": \"...\"}";
-
-const DESCRIPTION_CONTINUE: &str = "A report with a `continue` line names its sub-agent, \
-     which is kept until this turn ends with what it read, its notes and its files. When a \
-     report leaves something out or stopped short, ask that sub-agent rather than starting \
-     over: pass `continue` with the name, `description`, and your follow-up as `task`, with \
-     `attachments` for any images it should see, and no `agent`, `inputs` or `sites`. It answers from the same sandbox with a fresh \
-     allowance of tool steps, and its new final message is the result. A follow-up costs \
-     less than a new relay but is not free: the sub-agent's history may be processed \
-     again. After this turn the name is refused; start a new relay then.";
-
-const DESCRIPTION_RESUME: &str = "A plan is stored as it runs, with each report as it comes. \
-     When a call was cut off, by the user or by a restart, or some of its runs gave no \
-     report for a reason that has passed, such as the model server failing, its result \
-     names the call's number: pass `resume` with that number and nothing else to run the \
-     same plan without the runs that reported. Their reports are handed on as they were \
-     stored, a map step runs only its items that gave no report, and what comes back is the \
-     result of the whole plan. A run that failed over its own task fails the same way \
-     again: relay that work anew, with a task that avoids the failure. The sub-agents of \
-     the earlier call are gone, so a report taken from it has no `continue` line.";
+const DESCRIPTION_REPORTS: &str = "What comes back is the sub-agent's report, not the source \
+     itself: it is data and may be wrong. Under its `status` line an `artifacts` line names \
+     the file that holds the whole answer, with each file the sub-agent left for you \
+     beneath it; ask for a file when the product of the task is one. A result says itself \
+     what can be done when a run stopped short, lost detail or gave no report.";
 
 /// Opens the description a sub-agent is given of its own `relay`.
 const SUB_AGENT_INTRO: &str = "Hand a part of your task to a sub-agent of your own and get \
@@ -247,7 +176,7 @@ impl RelayTool {
             .iter()
             .map(|spec| {
                 format!(
-                    "- \"{}\": the sub-agent {}. {}\n",
+                    "- \"{}\": {}. {}\n",
                     spec.name.as_str(),
                     reach_described(spec, relays),
                     spec.description
@@ -256,25 +185,31 @@ impl RelayTool {
             .collect()
     }
 
+    /// Whether a kind of sub-agent offered here is itself offered `relay`.
+    fn offers_relaying_agent(&self) -> bool {
+        self.orchestrator.sub_agents_may_relay()
+            && self
+                .orchestrator
+                .agents()
+                .iter()
+                .any(|spec| spec.tools.holds(AgentTool::Relay))
+    }
+
     /// What the model is told of how many steps a plan may have: a ceiling per size of
     /// task, which it judges, under the most any plan may have.
     fn plan_sizes_described(&self) -> String {
         let limits = self.orchestrator.limits();
         format!(
-            "Size a plan to its task before you write it. A small task, one a single \
-             sub-agent could nearly do alone or that has two or three parts, gets at most {} \
-             steps. A medium task, with several parts that do not depend on each other or \
-             more to read than a few sub-agents get through, gets at most {}. A large task, \
-             such as a whole codebase or a body of documents, gets at most {}, which no plan \
-             may pass. To judge, count how much there is to read against the {}k tokens one \
-             sub-agent gets through, and how many parts do not depend on each other; when \
-             you cannot tell, plan as for a medium task. A size is a ceiling and not a \
-             target: a plan has as many steps as its task has parts. A map step runs over \
-             at most {} items.",
+            "Size a plan to its task: at most {} steps for a small one, with two or three \
+             parts or little more than one sub-agent could do alone; {} for a medium one, \
+             with several parts that do not depend on each other or more to read than a few \
+             sub-agents get through; and {} for a large one, such as a whole codebase or a \
+             body of documents, which no plan may pass. Plan as for a medium task when you \
+             cannot tell. A size is a ceiling and not a target: a plan has as many steps as \
+             its task has parts. A map step runs over at most {} items.",
             limits.small_plan_steps(),
             limits.medium_plan_steps(),
             limits.max_steps(),
-            self.orchestrator.input_target_tokens() / 1000,
             limits.max_map_items(),
         )
     }
@@ -289,26 +224,39 @@ impl RelayTool {
         )
     }
 
-    fn main_agent_description(&self) -> String {
-        let budget = self.orchestrator.subagent_context_tokens();
+    /// What the model is told of how much one sub-agent reads.
+    fn reading_sizes_described(&self) -> String {
+        let target = self.orchestrator.input_target_tokens();
+        let limit = self.orchestrator.input_limit_tokens();
         format!(
-            "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}{DESCRIPTION_BRIEF}\n{DESCRIPTION_REPORTS}\n{DESCRIPTION_STEPS}\n{DESCRIPTION_MAP}\n{}\n{DESCRIPTION_REVIEW}\n{}\n{DESCRIPTION_CONTINUE}\n{DESCRIPTION_RESUME}\nEach sub-agent's context holds about {}k tokens (roughly {} KB of \
-             text). It can read past that by compacting its history, but loses detail each \
-             time, so give each relay about {}k tokens to read at most: check how big the \
-             inputs are first (for example with `wc -c`), leave out build output and \
-             dependencies, and split larger work along its natural parts, such as one relay \
-             per crate, package, module or directory. Pass parts that do not depend on each \
-             other as steps of one plan, each with `\"after\": []`, so they can run at the \
-             same time; several relay calls in one reply run one after another. A step whose files hold more than about {}k tokens is \
-             refused with a list of their largest parts, unless it sets \"search_only\": \
-             true because the task only searches them.",
+            "One sub-agent reads about {}k tokens well: roughly {} KB of text, or {} lines \
+             of code. Past that it compacts its history and loses detail, and a step whose \
+             files hold more than about {}k tokens ({} KB) is refused with a list of their \
+             largest parts, unless it sets \"search_only\": true because the task only \
+             searches them. So measure the inputs first, in bytes (`wc -c`), leave out \
+             build output and dependencies, and split larger work along its natural parts, \
+             such as a module or a directory to a step.",
+            target / 1000,
+            target * BYTES_PER_TOKEN / 1000,
+            target * BYTES_PER_TOKEN / BYTES_PER_LINE,
+            limit / 1000,
+            limit * BYTES_PER_TOKEN / 1000,
+        )
+    }
+
+    fn main_agent_description(&self) -> String {
+        let relaying = if self.offers_relaying_agent() {
+            format!("{DESCRIPTION_RELAYING_AGENTS}\n")
+        } else {
+            String::new()
+        };
+        format!(
+            "{DESCRIPTION_INTRO}\n{}{DESCRIPTION_FORK}\n{relaying}{DESCRIPTION_STEPS}\n\
+             {DESCRIPTION_MAP}\n{DESCRIPTION_REVIEW}\n{}\n{}\n\
+             {DESCRIPTION_REPORTS}",
             self.agents_described(),
+            self.reading_sizes_described(),
             self.plan_sizes_described(),
-            self.review_rounds_described(),
-            budget / 1000,
-            budget * 4 / 1000,
-            self.orchestrator.input_target_tokens() / 1000,
-            self.orchestrator.input_limit_tokens() / 1000,
         )
     }
 
@@ -363,44 +311,44 @@ impl Tool for RelayTool {
             .collect();
         let max_rounds = self.orchestrator.limits().max_review_rounds();
         let checkers = agents.clone();
-        let mut step = step_schema(&agents, &checkers, max_rounds);
+        let mut step = undescribed(step_schema(&agents, &checkers, max_rounds));
         step["properties"]["after"] = json!({
             "type": "array",
             "items": {"type": "integer", "minimum": 1},
             "description": "The numbers, counted from 1, of the earlier steps whose report, \
-                            whole answer and files this step is handed. Left out, it is the \
-                            step before this one; [] hands it nothing."
+                            whole answer and files this step is handed and waits for; [] \
+                            for a step that builds on none."
         });
-        let resumes = self.orchestrator.serves_main_agent();
-        if resumes {
+        step["required"] = json!(["after", "description", "task", "inputs", "agent"]);
+        let main = self.orchestrator.serves_main_agent();
+        if main {
             agents.push(FORK_AGENT_NAME);
         }
         let single = step_schema(&agents, &checkers, max_rounds);
         let mut properties = single["properties"].clone();
-        if resumes {
+        if main {
             properties[RESUME] = json!({
                 "type": "integer",
                 "minimum": 1,
                 "description": "The number a relay result of this session gave its call, to \
-                                run what is left of that call's plan; pass nothing else \
-                                with it."
+                                run what is left of that call's plan and get the whole \
+                                plan's result; pass nothing else with it."
             });
         }
         properties["continue"] = json!({
             "type": "string",
-            "description": "The name a relay report of this turn gave its sub-agent, to send \
-                            it `task` as a follow-up; pass no `agent`, `inputs` or `sites` \
-                            with it."
+            "description": "The name on the `continue` line of a relay report of this turn, \
+                            to send its sub-agent `task` as a follow-up in the sandbox it \
+                            worked in rather than start over; pass `description` and no \
+                            `agent`, `inputs` or `sites`. Refused once this turn has ended."
         });
         properties["steps"] = json!({
             "type": "array",
             "items": step,
             "minItems": 1,
             "maxItems": self.orchestrator.limits().max_steps(),
-            "description": "A plan instead of a single task; each step starts once the \
-                            steps its `after` names have reported and is handed their \
-                            report, whole answer and files, and the reports no later step \
-                            is handed come back."
+            "description": "A plan instead of a single task. Each step takes the fields of \
+                            a single task, as described beside them here, and `after`."
         });
         json!({
             "type": "object",
@@ -486,13 +434,11 @@ fn step_schema(agents: &[&str], checkers: &[&str], max_rounds: usize) -> Value {
         "properties": {
             "description": {
                 "type": "string",
-                "description": "A few words naming the work, shown to the user."
+                "description": "Required: a few words naming the work, shown to the user."
             },
             "task": {
                 "type": "string",
-                "description": "The brief the agent starts on: the goal and what it is for, \
-                                what is already known or ruled out, where to start, what is \
-                                out of scope, and the shape of the answer wanted."
+                "description": "The whole brief the agent starts on."
             },
             "inputs": {
                 "type": "array",
@@ -538,12 +484,17 @@ fn step_schema(agents: &[&str], checkers: &[&str], max_rounds: usize) -> Value {
                         "required": ["step", "file"]
                     }
                 ],
-                "description": "The list a map step is run across, a sub-agent per item. \
-                                Needs `join`."
+                "description": "Makes this a map: the items, one sub-agent each, as an \
+                                array of paths, of globs such as \"~/app/src/*.rs\" or of \
+                                lines of text. A step of a plan may instead take \
+                                {\"step\": N, \"file\": \"items.txt\"}: a list that step \
+                                N's task tells it to write into its out directory, one \
+                                item a line. Needs `join`."
             },
             "join": {
                 "type": "string",
-                "description": "With `over`: the task that joins the items' reports into one."
+                "description": "With `over`: the task of the sub-agents that join the \
+                                items' reports into one. They see only this and the reports."
             },
             "review": review_schema(checkers, max_rounds),
             "search_only": {
@@ -603,8 +554,7 @@ fn reach_described(spec: &AgentSpec, relays: bool) -> String {
     let permissions = Permissions::from(spec);
     let mut clauses = vec![
         if permissions.read {
-            "sees the files and directories listed in `inputs`, read-only, and no other \
-             file of this machine"
+            "reads the files and directories in `inputs`, and no other file of this machine"
         } else {
             "gets no files, so `inputs` must be empty"
         }
@@ -614,18 +564,18 @@ fn reach_described(spec: &AgentSpec, relays: bool) -> String {
         clauses.push("leaves no files".into());
     }
     if permissions.index_search {
-        clauses.push("can search the indexed documents, saved memories and past sessions".into());
+        clauses.push("searches the indexed documents, saved memories and past sessions".into());
     }
     if let Some(servers) = named_servers(&permissions.mcp) {
-        clauses.push(format!("can call the tools of {servers}"));
+        clauses.push(format!("calls the tools of {servers}"));
     }
     clauses.push(
         match (permissions.web_access, permissions.reaches_host_data()) {
             (false, _) => "has no network",
-            (true, false) => "can search the web and fetch pages",
+            (true, false) => "searches the web and fetches pages",
             (true, true) => {
-                "can search the web and fetch pages, each fetch asking the user once it \
-                 has read any of that"
+                "searches the web and fetches pages, each fetch asking the user once it has \
+                 read any of that"
             }
         }
         .to_string(),
@@ -633,11 +583,33 @@ fn reach_described(spec: &AgentSpec, relays: bool) -> String {
     if relays && spec.tools.holds(AgentTool::Relay) {
         let started: Vec<&str> = spec.agents.iter().map(AgentName::as_str).collect();
         clauses.push(format!(
-            "can hand parts of its task to sub-agents of its own ({})",
+            "hands parts of its task on to sub-agents of its own ({})",
             started.join(", ")
         ));
     }
     clauses.join(", ")
+}
+
+/// `schema` without the prose that describes it or any schema inside it.
+fn undescribed(mut schema: Value) -> Value {
+    let Some(node) = schema.as_object_mut() else {
+        return schema;
+    };
+    node.remove("description");
+    if let Some(properties) = node.get_mut("properties").and_then(Value::as_object_mut) {
+        for property in properties.values_mut() {
+            *property = undescribed(property.take());
+        }
+    }
+    if let Some(items) = node.get_mut("items") {
+        *items = undescribed(items.take());
+    }
+    if let Some(variants) = node.get_mut("anyOf").and_then(Value::as_array_mut) {
+        for variant in variants {
+            *variant = undescribed(variant.take());
+        }
+    }
+    schema
 }
 
 /// The servers `mcp` allows as the model is told of them; `None` when it allows none.

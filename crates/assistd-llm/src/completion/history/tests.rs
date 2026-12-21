@@ -56,7 +56,6 @@ impl Summarizer for PushingSummarizer {
 
 fn spec(max_history: u32, ctx: u32) -> (ChatConfig, ModelConfig) {
     let chat = ChatConfig {
-        system_prompt: "sys".into(),
         max_history_tokens: nz32(max_history),
         summary_target_tokens: nz32(max_history / 4),
         temperature: temperature(0.7),

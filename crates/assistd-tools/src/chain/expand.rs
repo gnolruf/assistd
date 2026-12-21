@@ -33,6 +33,8 @@ pub enum ExpandError {
     TooManyEntries { pattern: String },
     #[error("glob expansion stopped before finishing: {0}")]
     Interrupted(#[from] JoinError),
+    #[error("'$' expansion inside double quotes is not supported")]
+    QuotedDollar,
 }
 
 /// One `/`-separated piece of a glob pattern.
@@ -113,9 +115,9 @@ impl GlobWalk<'_> {
     }
 }
 
-/// Expand `~` and globs in unquoted words into a command's arguments, reading `scope`; an
-/// unmatched glob stays as written. Fails when a glob passes [`MAX_GLOB_MATCHES`] or
-/// [`MAX_GLOB_ENTRIES`].
+/// Expand a `~` outside quotes and the globs of unquoted words into a command's arguments,
+/// reading `scope`; an unmatched glob stays as written. Fails on a `$` that double quotes
+/// would expand, and when a glob passes [`MAX_GLOB_MATCHES`] or [`MAX_GLOB_ENTRIES`].
 pub async fn expand_args(words: &[Word], scope: &FileScope) -> Result<Vec<Word>, ExpandError> {
     let words = words.to_vec();
     let scope = scope.clone();
@@ -138,13 +140,20 @@ fn expand_words(words: &[Word], scope: &FileScope) -> Result<Vec<Word>, ExpandEr
 }
 
 fn expand_word(word: &Word, scope: &FileScope) -> Result<Vec<Word>, ExpandError> {
-    if word.quoted {
-        return Ok(vec![word.clone()]);
+    if word.quoted_dollar {
+        return Err(ExpandError::QuotedDollar);
     }
-    let tilde = scope
-        .expand_tilde(&word.text)
-        .to_string_lossy()
-        .into_owned();
+    let tilde = if word.home_prefixed {
+        scope
+            .expand_tilde(&word.text)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        word.text.clone()
+    };
+    if word.quoted {
+        return Ok(vec![Word::quoted(tilde)]);
+    }
     let expanded = expand_glob(&tilde, scope)?.unwrap_or_else(|| vec![tilde]);
     Ok(expanded.into_iter().map(Word::bare).collect())
 }
@@ -305,6 +314,28 @@ mod tests {
         ] {
             assert_eq!(expanded(word.clone()), [word.text.as_str()], "{case}");
         }
+    }
+
+    #[test]
+    fn a_home_prefix_expands_before_quotes_and_a_quoted_dollar_is_refused() {
+        let dir = fixture();
+        let root = dir.path().canonicalize().expect("canonical root");
+        let confined = ConfinedRoot::open(root.clone(), root.join("sub")).expect("open root");
+        let scope = FileScope::Confined(Arc::new(confined));
+        let home_prefixed = Word {
+            home_prefixed: true,
+            ..Word::quoted("~/a *.toml")
+        };
+        let expanded = expand_words(&[home_prefixed], &scope).expect("expansion within budget");
+        let in_home = root.join("sub/a *.toml").to_string_lossy().into_owned();
+        assert_eq!(expanded, [Word::quoted(in_home)]);
+
+        let quoted_dollar = Word {
+            quoted_dollar: true,
+            ..Word::quoted("$HOME/a b")
+        };
+        let err = expand_words(&[quoted_dollar], &scope).expect_err("refused");
+        assert!(matches!(err, ExpandError::QuotedDollar), "{err}");
     }
 
     #[test]

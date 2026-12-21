@@ -29,8 +29,8 @@ use crate::admission::lanes::LaneLease;
 use crate::admission::queue::QueuedRun;
 use crate::agent::{Agent, AgentDefinition, AgentTask};
 use crate::bus::EventSink;
-use crate::documents::system_prompt;
 use crate::judge::{BackendJudgeModel, safety_judge};
+use crate::main_prompt::unattended_system_prompt;
 use crate::orchestration::delete_answer_files;
 use crate::presence::RequestGuard;
 use crate::relegate::RELEGATE;
@@ -561,12 +561,7 @@ fn run_system_prompt(config: &Config, author: TaskAuthor) -> String {
 }
 
 fn under_main_prompt(config: &Config, preamble: &str) -> String {
-    let main = system_prompt(config);
-    if main.trim().is_empty() {
-        preamble.to_string()
-    } else {
-        format!("{main}\n\n{preamble}")
-    }
+    format!("{}\n\n{preamble}", unattended_system_prompt(config))
 }
 
 /// How a run whose turn ended with `outcome` finished; `None` for a run cut short by

@@ -296,7 +296,7 @@ fn kept_files_note(tools: &AgentTools, quarantine: &Quarantine) -> String {
         " Your home directory {} is yours to write in. Put the files the caller should have \
          in {}: when you finish, up to {MAX_KEPT_FILES} regular files and {} in all are \
          handed over from there with their sizes, so say in your final message what each \
-         one is.{}",
+         one is rather than repeat what it holds.{}",
         quarantine.home_dir().display(),
         quarantine.out_dir().display(),
         human_size(MAX_KEPT_BYTES),

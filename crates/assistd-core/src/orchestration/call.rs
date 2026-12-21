@@ -21,6 +21,9 @@ use crate::agent::kept;
 /// `relay`, which is all that ends a tree of agents that name themselves.
 pub(crate) const MAX_RELAY_DEPTH: usize = 4;
 
+/// The fields of a step that are text and that no step goes without.
+const STEP_TEXT_FIELDS: [&str; 3] = ["agent", "description", "task"];
+
 /// What a continuing call may not pass: the sub-agent is as its first relay made it.
 const FIXED_BY_FIRST_RELAY: [&str; 5] = ["agent", "inputs", "sites", "steps", "over"];
 
@@ -229,6 +232,7 @@ impl Step {
         number: usize,
         limits: PlanLimits,
     ) -> Result<Self, String> {
+        every_step_field_written(args)?;
         let brief = Brief::parse(args, scope)?;
         let inputs = parse_inputs(args, scope)?;
         let after = parse_after(args, number)?;
@@ -461,6 +465,26 @@ fn list_left_by_no_one(steps: &[Step]) -> Option<String> {
                 )
             })
         })
+}
+
+/// Refuses a step that lacks a field every step takes, naming each one it lacks.
+fn every_step_field_written(args: &Value) -> Result<(), String> {
+    let left_out: Vec<String> = STEP_TEXT_FIELDS
+        .iter()
+        .filter(|field| {
+            let written = args.get(**field).and_then(Value::as_str);
+            written.is_none_or(|text| text.trim().is_empty())
+        })
+        .map(|field| format!("`{field}`"))
+        .collect();
+    if left_out.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "a task takes `agent`, `description` and `task` every time, whatever else it \
+         carries: this one leaves out {}",
+        left_out.join(" and ")
+    ))
 }
 
 /// The steps whose reports step `number` is handed: those its `after` lists, in step

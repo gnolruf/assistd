@@ -94,6 +94,14 @@ impl Op {
     }
 }
 
+/// A double-quoted stretch of a word as read.
+struct DoubleQuoted {
+    /// The offset past its closing quote.
+    end: usize,
+    /// Whether it holds a `$` that bash would expand.
+    holds_expansion: bool,
+}
+
 /// Parse a command line into a [`Chain`]: `;` binds loosest, then `&&`/`||`, then `|`, all
 /// left-associative as in bash, with a trailing `;` allowed. Fails on shell syntax that would
 /// otherwise pass as literal text, and past [`MAX_OPERATORS`].
@@ -217,6 +225,7 @@ fn read_word(input: &str, start: usize) -> Result<(Word, usize), ParseError> {
     let bytes = input.as_bytes();
     let mut text = String::new();
     let mut quoted = false;
+    let mut quoted_dollar = false;
     let mut i = start;
 
     while i < bytes.len() {
@@ -227,7 +236,9 @@ fn read_word(input: &str, start: usize) -> Result<(Word, usize), ParseError> {
             }
             b'"' => {
                 quoted = true;
-                i = read_double_quoted(input, i + 1, &mut text)?;
+                let body = read_double_quoted(input, i + 1, &mut text)?;
+                quoted_dollar |= body.holds_expansion;
+                i = body.end;
             }
             c if c.is_ascii_whitespace() => break,
             b'|' | b'&' | b';' | b'>' | b'<' => break,
@@ -245,13 +256,26 @@ fn read_word(input: &str, start: usize) -> Result<(Word, usize), ParseError> {
         }
     }
 
-    Ok((Word { text, quoted }, i))
+    let written = &input[start..i];
+    let word = Word {
+        text,
+        quoted,
+        home_prefixed: written == "~" || written.starts_with("~/"),
+        quoted_dollar,
+    };
+    Ok((word, i))
 }
 
 /// Whether bash expands a `$` followed by `next`. Before anything else it
 /// stands for itself, as in the regex `foo$`.
 fn begins_expansion(next: Option<&u8>) -> bool {
     next.is_some_and(|b| b.is_ascii_alphanumeric() || b"_{(?!#$*@-'\"".contains(b))
+}
+
+/// Whether bash expands a `$` followed by `next` inside double quotes, where a quote
+/// after it is text.
+fn begins_quoted_expansion(next: Option<&u8>) -> bool {
+    begins_expansion(next) && !matches!(next, Some(b'\'' | b'"'))
 }
 
 /// Append the single-quoted body starting at `begin`; returns the offset
@@ -269,22 +293,30 @@ fn read_single_quoted(input: &str, begin: usize, text: &mut String) -> Result<us
     Ok(i + 1)
 }
 
-/// Append the double-quoted body starting at `i`; returns the offset past
-/// the closing quote.
-fn read_double_quoted(input: &str, mut i: usize, text: &mut String) -> Result<usize, ParseError> {
+/// Append the double-quoted body starting at `i`.
+fn read_double_quoted(
+    input: &str,
+    mut i: usize,
+    text: &mut String,
+) -> Result<DoubleQuoted, ParseError> {
     let bytes = input.as_bytes();
+    let mut holds_expansion = false;
     while i < bytes.len() && bytes[i] != b'"' {
         if bytes[i] == b'\\' && matches!(bytes.get(i + 1), Some(b'"' | b'\\' | b'$' | b'`')) {
             text.push(bytes[i + 1] as char);
             i += 2;
         } else {
+            holds_expansion |= bytes[i] == b'$' && begins_quoted_expansion(bytes.get(i + 1));
             i = push_char(input, i, text);
         }
     }
     if i >= bytes.len() {
         return Err(ParseError::UnterminatedQuote);
     }
-    Ok(i + 1)
+    Ok(DoubleQuoted {
+        end: i + 1,
+        holds_expansion,
+    })
 }
 
 fn push_char(input: &str, i: usize, text: &mut String) -> usize {
@@ -534,8 +566,8 @@ mod tests {
         for (line, expected) in [
             ("grep foo$ f", vec![bare("grep"), bare("foo$"), bare("f")]),
             (
-                "bash \"echo $HOME `date` # x\ny\"",
-                vec![bare("bash"), quoted("echo $HOME `date` # x\ny")],
+                "bash \"echo `date` # x\ny\"",
+                vec![bare("bash"), quoted("echo `date` # x\ny")],
             ),
             (
                 "echo '$HOME' a#b",
@@ -545,6 +577,32 @@ mod tests {
             ("\n ls\r\n", vec![bare("ls")]),
         ] {
             assert_eq!(tokenize(line), Ok(expected), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn tokenize_marks_what_quotes_leave_to_expand() {
+        for (line, text, home_prefixed, quoted_dollar) in [
+            ("cat ~/dir/\"it's a b\"", "~/dir/it's a b", true, false),
+            ("cat \"~/a b\"", "~/a b", false, false),
+            ("cat ~\"/a b\"", "~/a b", false, false),
+            ("wc \"$HOME/a b\"", "$HOME/a b", false, true),
+            ("bash \"echo ${F}\"", "echo ${F}", false, true),
+            ("grep \"\\$HOME\"", "$HOME", false, false),
+            ("grep '$HOME'", "$HOME", false, false),
+            ("grep \"^a$|b$\"", "^a$|b$", false, false),
+        ] {
+            let expected = Token::Word(Word {
+                text: text.to_owned(),
+                quoted: true,
+                home_prefixed,
+                quoted_dollar,
+            });
+            assert_eq!(
+                tokenize(line).map(|mut tokens| tokens.pop()),
+                Ok(Some(expected)),
+                "{line:?}"
+            );
         }
     }
 

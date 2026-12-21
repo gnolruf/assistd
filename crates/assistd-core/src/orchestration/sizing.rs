@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use assistd_tools::{MountedInput, OpenedInput};
 
 /// Bytes of text per token in the estimate, as the history counts them.
-const BYTES_PER_TOKEN: u64 = 4;
+pub(crate) const BYTES_PER_TOKEN: u64 = 4;
+
+/// Bytes one line of text is taken to hold where the model is told a size in lines.
+pub(crate) const BYTES_PER_LINE: u64 = 40;
 
 /// Parts named in a refusal, largest first.
 const LARGEST_PARTS: usize = 8;
@@ -82,8 +85,8 @@ pub(super) fn check_inputs(inputs: &[Measured], limit: u64, target: u64) -> Resu
         .join(", ");
     Err(format!(
         "its inputs hold {} of text, more than one sub-agent can get through (the limit is \
-         about {}). Split the work into several relays of about {} or less each, \
-         make those calls together, and combine their reports. Largest parts: {parts}. Leave \
+         about {}). Split the work into steps of one plan, of about {} or less each, \
+         with a last step that joins their reports. Largest parts: {parts}. Leave \
          out build output and dependencies. If the task only searches the inputs instead of \
          reading them through, set \"search_only\": true on this step.",
         total.render(),

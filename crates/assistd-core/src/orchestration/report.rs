@@ -25,6 +25,18 @@ const REPORT_HEADER: &str = "[relay report: written by a sub-agent from untruste
 
 const REPORT_FOOTER: &str = "[end of relay report]";
 
+/// Follows the reports a call returns when a run among them stopped short.
+const PARTIAL_ADVICE: &str = "[a report above is partial: its `stopped` line says why, and it \
+     holds the last text the sub-agent wrote. Use: `continue` with the name on its \
+     `continue` line to have that sub-agent go on, or build on the text and on its file, \
+     rather than relaying the same task again]";
+
+/// Follows the reports a call returns when a run among them compacted its history.
+const COMPACTED_ADVICE: &str = "[a report above has a `compacted` line: its sub-agent \
+     answered from a summary of its earlier steps, which may have dropped what it found. If \
+     something it should have found is missing, split the task rather than relay it again \
+     unchanged]";
+
 /// Bytes of text one token is taken to hold, as the history's own estimate does.
 const BYTES_PER_TOKEN: usize = 4;
 
@@ -471,17 +483,33 @@ impl Returned {
         }
     }
 
-    /// The result as tool-result text: the reports within `budget_tokens`, one alone as
-    /// it renders and several, or any beside runs that gave none, as [`render_sharing`]
-    /// gives them; then what names those runs.
+    /// The result as tool-result text: the reports within `budget_tokens`, sharing it as
+    /// [`render_sharing`] gives them unless one came back alone; then what names the runs
+    /// that gave none, and what to do about a report that fell short.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
-        match (self.reports.as_slice(), &self.lacking) {
+        let reports = match (self.reports.as_slice(), &self.lacking) {
             ([only], None) => only.report.render(budget_tokens),
             (sinks, None) => render_sharing(sinks, budget_tokens),
             (sinks, Some(lacking)) => {
                 format!("{}\n\n{lacking}", render_sharing(sinks, budget_tokens))
             }
-        }
+        };
+        self.advice()
+            .fold(reports, |shown, advice| format!("{shown}\n\n{advice}"))
+    }
+
+    /// What the caller can do about a report that stopped short and about one whose
+    /// run compacted its history, each said once however many reports it holds for.
+    fn advice(&self) -> impl Iterator<Item = &'static str> {
+        let reports = || self.reports.iter().map(|shown| &shown.report);
+        let partial = reports().any(|report| matches!(report.status, RelayStatus::Partial(_)));
+        let compacted = reports().any(|report| report.compactions > 0);
+        [
+            partial.then_some(PARTIAL_ADVICE),
+            compacted.then_some(COMPACTED_ADVICE),
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 

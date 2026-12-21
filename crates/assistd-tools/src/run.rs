@@ -60,12 +60,15 @@ fn build_description(
          Supports pipelines (|), and/or (&&, ||), sequencing (;), `~` and \
          globs (*, ?, []) on unquoted arguments; quote an argument to pass \
          it through literally, including a `|` that belongs to the \
-         argument rather than the pipeline (`grep \"a|b\" f.txt`). \
+         argument rather than the pipeline (`grep \"a|b\" f.txt`); a `~/` \
+         written before the quotes still expands (`cat ~/\"my file.txt\"`). \
          Redirections (>, <, 2>, 2>&1), here-docs, expansion ($VAR, \
          $(…), backticks), `#` comments, a second line, and backgrounding \
          (&) are NOT supported and are rejected outside quotes: stderr is \
          already captured in the result, and `bash \"…\"` gives a real \
-         shell when needed. A pipeline fails when any stage fails, exiting \
+         shell when needed. Double quotes do not expand a `$VAR` either: \
+         outside a `bash \"…\"` script, write `~` for $HOME and single-quote \
+         a literal `$`. A pipeline fails when any stage fails, exiting \
          with the last failing stage's code, so `grep x f | wc -l` exits 1 \
          when nothing matches. ",
     );
@@ -204,7 +207,7 @@ fn parse_error_line(e: &ParseError) -> String {
         ),
         ParseError::Expansion => (
             Hint::Use,
-            "bash \"...\" to expand it, quotes to keep it literal, or ~ for $HOME",
+            "bash \"...\" to expand it, single quotes to keep it literal, or ~ for $HOME",
         ),
         ParseError::Newline => (
             Hint::Use,
