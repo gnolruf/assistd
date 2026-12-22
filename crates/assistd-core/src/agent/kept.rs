@@ -39,7 +39,7 @@ pub(crate) struct SubAgent {
 }
 
 /// A step of a stored `relay` call whose sub-agent stopped at questions for its caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct HeldStep {
     pub(crate) call: RelayCallId,
     /// The step's number in its plan, counted from 1.

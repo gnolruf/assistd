@@ -409,10 +409,9 @@ impl ReviewedStep<'_> {
             .report_from(sub_agent, task, self.agent, self.seat, plan.turn, touched)
             .await
             .map_err(|error| error.told())?;
-        let asked = revised.handoff.asks();
         let superseded = mem::replace(run, revised);
         delete_answer_files(vec![superseded.handoff.report.saved_as().to_path_buf()]).await;
-        if asked {
+        if run.handoff.asks() {
             return Err(ASKED_INSTEAD);
         }
         Ok(())

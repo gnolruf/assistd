@@ -147,7 +147,6 @@ pub(super) enum RunError {
     Unlisted(usize),
     #[error("not started: the model server failed the last {0} runs of this call")]
     ServerFailing(usize),
-    /// It was to be handed the reports of the runs named, which are held.
     #[error(
         "not started: it is handed the report of {}, held until a sub-agent's questions \
          are answered",

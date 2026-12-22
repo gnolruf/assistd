@@ -315,7 +315,8 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   run of a call stored while it runs keeps, in `report`, what it handed
   on: its report as later steps were shown it, whether it had read this
   machine and what its sub-agent was shown. For a step that stopped at
-  questions, the follow-up that answers them writes its own report there. A call that resumes the
+  questions, the follow-up that answers them writes its own report
+  there. A call that resumes the
   plan copies those rows to its own in place of running them, each
   marked `reused`, so one answer file may be named by runs of several
   calls, and is deleted with the last. Each planned run gets a row, one

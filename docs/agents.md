@@ -437,9 +437,10 @@ waited on is. In the chat window a step that was not run again reads
 A resumed plan runs as it was written. A step that failed over its own task
 will fail the same way, and the model is told to relay that work anew
 instead. A step that stopped at questions runs again from the start unless
-the model answered it first, in which case the plan goes on from its answer. The sub-agents of the earlier call are gone with its turn, so a
-report taken from it cannot be followed up with `continue`. Only the main
-agent and a task run resume, and only a plan of their own session.
+the model answered it first, in which case the plan goes on from its answer.
+The sub-agents of the earlier call are gone with its turn, so a report taken
+from it cannot be followed up with `continue`. Only the main agent and a task
+run resume, and only a plan of their own session.
 
 ## Background runs
 

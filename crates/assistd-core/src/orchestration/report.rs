@@ -15,7 +15,9 @@ use assistd_ipc::Question;
 use assistd_llm::{LlamaClientError, LlmError};
 use assistd_tools::MountedInput;
 use assistd_tools::policy::on_blocking_pool;
-use assistd_utils::text::{human_size, is_format, is_line_separator, neutralise_template_tokens};
+use assistd_utils::text::{
+    collapse_whitespace, human_size, is_format, is_line_separator, neutralise_template_tokens,
+};
 
 use super::answers::{create_saved_file, kept_out_dir};
 use super::artifacts::OutFiles;
@@ -774,10 +776,7 @@ pub(crate) fn quoted_between(header: &str, body: &str, footer: &str) -> String {
 
 /// `text` sanitised, with each run of whitespace, line breaks among it, as one space.
 fn on_one_line(text: &str) -> String {
-    sanitised(text)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    collapse_whitespace(&sanitised(text))
 }
 
 pub(crate) fn sanitised(text: &str) -> String {
