@@ -21,11 +21,11 @@ use assistd_tools::{ConfirmRouter, HostReads, ToolRegistry, TurnContext, Yieldab
 use super::announce::TaskReply;
 use super::event_triggers::Occurrence;
 use super::prompts::TaskRunParking;
-use super::run_lane::{LaneHold, RunLane};
+use super::run_lane::{LaneHold, RunLane, RunSpareLanes};
 use super::runner::RegisteredRun;
 use super::{FailedStep, TaskError, TaskService};
 use crate::admission::activity::RunDeference;
-use crate::admission::lanes::LaneLease;
+use crate::admission::lanes::{LaneLease, MAIN_LANE};
 use crate::admission::queue::QueuedRun;
 use crate::agent::{Agent, AgentDefinition, AgentTask};
 use crate::bus::EventSink;
@@ -343,7 +343,7 @@ impl TaskService {
         if let Some(stash) = &self.deps.slot_stash {
             stash.end(run).await;
             if on_main_lane {
-                stash.switch_to(SlotHolder::Main).await;
+                stash.switch_to(MAIN_LANE, SlotHolder::Main).await;
             }
         }
     }
@@ -475,8 +475,9 @@ impl TaskService {
     }
 
     /// The context of the run's turn on `lane`: every confirmation labelled as the run's
-    /// and approved by the task's mode or hosts, or parked, its history starting from the
-    /// reads of `opening`, and its `relay` calls stored as they run when it is persisted.
+    /// and approved by the task's mode or hosts, or parked, its sub-agents on the lanes the
+    /// waiting runs leave, its history starting from the reads of `opening`, and its
+    /// `relay` calls stored as they run when it is persisted.
     fn task_turn_context(
         &self,
         turn: &TaskRunTurn,
@@ -489,6 +490,10 @@ impl TaskService {
         };
         let parking = TaskRunParking {
             lane: Arc::clone(&lane),
+        };
+        let spare_lanes = RunSpareLanes {
+            tasks: Arc::clone(&lane.tasks),
+            cancel: lane.cancel.clone(),
         };
         let spec = &turn.task.spec;
         let prompt = spec.prompt.as_str().to_string();
@@ -503,6 +508,7 @@ impl TaskService {
         );
         let context = TurnContext::answered_by(router)
             .on_lane(lane)
+            .with_spare_lanes(Arc::new(spare_lanes))
             .reading_into(opening.host_reads.clone());
         match &opening.persist {
             Some(target) => context.storing_relays_in(self.deps.transcript.relay_log(target)),

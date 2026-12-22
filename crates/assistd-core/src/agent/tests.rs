@@ -12,7 +12,7 @@ use assistd_config::MAX_TOOL_STEPS;
 use assistd_ipc::{Handoff, StatusKind};
 use assistd_llm::{
     HealthSnapshot, HealthWaitError, LlmError, LlmEvent, LlmHealthProbe, ScriptedBackend,
-    SlotAssignment, SlotHolder, Step, ToolCall,
+    SlotAssignment, Step, ToolCall,
 };
 use assistd_tools::commands::EchoCommand;
 use assistd_tools::{
@@ -39,11 +39,10 @@ fn agent_with(
     health: Option<Arc<dyn LlmHealthProbe>>,
     tool_deadline: Duration,
 ) -> Agent {
-    let main = SlotAssignment::Shared(SlotHolder::Main);
     AgentHost::new(backend, health, tool_deadline).main(AgentDefinition::new(
         String::new(),
         tools,
-        main,
+        SlotAssignment::MAIN,
     ))
 }
 

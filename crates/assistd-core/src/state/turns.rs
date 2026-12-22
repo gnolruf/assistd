@@ -13,7 +13,7 @@ use tracing::{Instrument, debug, warn};
 use assistd_config::{Config, EmbeddingConfig};
 use assistd_embed::EmbedderHandle;
 use assistd_ipc::{Attachment, EventBody, Handoff, ImageAttachment, PlanMode, TaskRunId};
-use assistd_llm::{LlmBackend, LlmError, LlmEvent, SlotAssignment, SlotHolder};
+use assistd_llm::{LlmBackend, LlmError, LlmEvent, SlotAssignment};
 use assistd_memory::{PersistedMessage, RecallStore, SessionId};
 use assistd_tools::{ConfirmRouter, HostReads, SpareLanes, ToolCatalog, TurnContext, VoiceGate};
 use assistd_voice::VoiceManager;
@@ -596,7 +596,7 @@ impl TurnService {
         let main = AgentDefinition::new(
             system_prompt(&self.deps.config),
             self.deps.tools.snapshot(),
-            SlotAssignment::Shared(SlotHolder::Main),
+            SlotAssignment::MAIN,
         );
         if turn.asks_aloud() {
             return self.deps.planner.headless_turn_agent(turn, main);

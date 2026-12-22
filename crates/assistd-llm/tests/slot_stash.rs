@@ -5,6 +5,7 @@ use std::fs;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -12,14 +13,14 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use assistd_ipc::TaskRunId;
 use assistd_llm::{SlotDir, SlotHolder, SlotStash, SubAgentHolder};
 
 const RUN: SlotHolder = SlotHolder::TaskRun(TaskRunId(1));
 
-/// Records every slot action as `"<action> <filename>"` and answers it, a save
+/// Records every slot action as `"<action> <slot> <filename>"` and answers it, a save
 /// writing its file into `dir` first. The action named in `stalled` is held
 /// until [`FakeSlots::release`].
 #[derive(Clone)]
@@ -58,11 +59,11 @@ impl FakeSlots {
     }
 
     async fn serve(&self, mut sock: TcpStream) -> io::Result<()> {
-        let (action, filename) = read_slot_action(&mut sock).await?;
+        let (action, slot, filename) = read_slot_action(&mut sock).await?;
         self.actions
             .lock()
             .unwrap()
-            .push(format!("{action} {filename}"));
+            .push(format!("{action} {slot} {filename}"));
         let stalled = self
             .stalled
             .lock()
@@ -103,8 +104,9 @@ impl FakeSlots {
     }
 }
 
-/// The `action` query value and body `filename` of one slot request.
-async fn read_slot_action(sock: &mut TcpStream) -> io::Result<(String, String)> {
+/// The `action` query value, the slot in the path and the body `filename` of one slot
+/// request.
+async fn read_slot_action(sock: &mut TcpStream) -> io::Result<(String, String, String)> {
     let mut request = Vec::new();
     let body_start = loop {
         if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -126,13 +128,19 @@ async fn read_slot_action(sock: &mut TcpStream) -> io::Result<(String, String)> 
         .and_then(|(_, rest)| rest.split_whitespace().next())
         .unwrap_or_default()
         .to_string();
+    let slot = head
+        .split_once("/slots/")
+        .and_then(|(_, rest)| rest.split_once('?'))
+        .map_or_else(String::new, |(slot, _)| slot.to_string());
     let body: Value = serde_json::from_slice(&request[body_start..])?;
-    Ok((action, body["filename"].as_str().unwrap_or_default().into()))
+    let filename = body["filename"].as_str().unwrap_or_default().into();
+    Ok((action, slot, filename))
 }
 
 fn stash_at(addr: SocketAddr, dir: &TempDir) -> SlotStash {
     let slot_dir = SlotDir::new(dir.path().to_path_buf());
-    SlotStash::new(addr, None, "test-model".into(), slot_dir, None).unwrap()
+    let slots = watch::channel(NonZeroU32::new(3).unwrap()).1;
+    SlotStash::new(addr, None, "test-model".into(), slot_dir, None, slots).unwrap()
 }
 
 fn saved_files(dir: &TempDir) -> Vec<String> {
@@ -149,16 +157,41 @@ async fn a_switch_whose_caller_is_gone_finishes_before_its_holder_ends() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeSlots::saving_into(&dir);
     let stash = stash_at(fake.spawn().await, &dir);
-    stash.switch_to(RUN).await;
+    stash.switch_to(0, RUN).await;
 
     fake.stall_next("save");
-    fake.drop_mid_request(stash.switch_to(SlotHolder::Main))
+    fake.drop_mid_request(stash.switch_to(0, SlotHolder::Main))
         .await;
     tokio::join!(stash.end(RUN), async { fake.release() });
 
     assert!(!dir.path().join("task-run-1.bin").exists());
-    stash.switch_to(RUN).await;
-    assert_eq!(fake.actions(), ["save task-run-1.bin", "save main.bin"]);
+    stash.switch_to(0, RUN).await;
+    assert_eq!(fake.actions(), ["save 0 task-run-1.bin", "save 0 main.bin"]);
+}
+
+#[tokio::test]
+async fn each_slot_has_its_own_holder_and_a_holder_changes_slot_through_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeSlots::saving_into(&dir);
+    let stash = stash_at(fake.spawn().await, &dir);
+    let sub_agent = stash.sub_agent();
+
+    stash.switch_to(0, SlotHolder::Main).await;
+    stash.switch_to(1, sub_agent.holder()).await;
+    stash.switch_to(1, RUN).await;
+    stash.switch_to(2, sub_agent.holder()).await;
+    stash.switch_to(0, RUN).await;
+
+    assert_eq!(
+        fake.actions(),
+        [
+            "save 1 sub-agent-1.bin",
+            "restore 2 sub-agent-1.bin",
+            "save 1 task-run-1.bin",
+            "save 0 main.bin",
+            "restore 0 task-run-1.bin"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -180,14 +213,14 @@ async fn only_sub_agents_at_rest_are_evicted_oldest_first_and_a_dropped_one_leav
     let fake = FakeSlots::saving_into(&dir);
     let stash = stash_at(fake.spawn().await, &dir);
     let waiting = stash.sub_agent();
-    stash.switch_to(waiting.holder()).await;
+    stash.switch_to(0, waiting.holder()).await;
     let one_past_the_bound: Vec<SubAgentHolder> = (0..5).map(|_| stash.sub_agent()).collect();
     for sub_agent in &one_past_the_bound {
-        stash.switch_to(sub_agent.holder()).await;
+        stash.switch_to(0, sub_agent.holder()).await;
         sub_agent.rest();
     }
 
-    stash.switch_to(SlotHolder::Main).await;
+    stash.switch_to(0, SlotHolder::Main).await;
 
     assert_eq!(
         saved_files(&dir),
@@ -201,6 +234,6 @@ async fn only_sub_agents_at_rest_are_evicted_oldest_first_and_a_dropped_one_leav
     );
     drop(one_past_the_bound);
     drop(waiting);
-    stash.switch_to(SlotHolder::Main).await;
+    stash.switch_to(0, SlotHolder::Main).await;
     assert_eq!(saved_files(&dir), [] as [&str; 0]);
 }

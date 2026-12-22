@@ -18,10 +18,10 @@ pub struct ModelConfig {
     pub name: NonBlankString,
     /// Context window length in tokens.
     pub context_length: NonZeroU32,
-    /// Turns the model decodes at once, each with a context of `context_length`
-    /// tokens of its own, so the context's memory grows with it. `1` runs task
-    /// runs and a plan's sub-agents one at a time on the conversation's lane.
-    pub parallel: Bounded<1, 8>,
+    /// Turns the model decodes at once, `1..=64`, each with a context of
+    /// `context_length` tokens of its own, so the context's memory grows with it. `1` runs
+    /// task runs and a plan's sub-agents one at a time on the conversation's lane.
+    pub parallel: Bounded<1, 64>,
     /// Server binary path, or a name on `$PATH`; the embedding server runs
     /// it too.
     pub server_binary: NonBlankString,

@@ -18,7 +18,7 @@ use assistd_tools::{HeldLane, SpareLanes};
 use self::activity::{Activity, ActivityWatch, Work};
 use self::interaction::{InteractionTurn, UserInteraction};
 use self::lanes::LaneLease;
-use self::queue::{TaskQueue, TurnPlace, WaitingTurn};
+use self::queue::{SubAgentOrder, TaskQueue, TurnPlace, WaitingTurn};
 use crate::bus::EventSink;
 use crate::presence::SettledPresence;
 use crate::recovery::spawn_supervised;
@@ -184,7 +184,8 @@ impl TurnAdmission {
 #[async_trait]
 impl SpareLanes for TurnAdmission {
     async fn spare(&self) -> Box<dyn HeldLane> {
-        match self.task_queue.queue_sub_agent().granted().await {
+        let waiter = self.task_queue.queue_sub_agent(SubAgentOrder::AheadOfRuns);
+        match waiter.granted().await {
             Some(lane) => Box::new(lane),
             None => pending().await,
         }

@@ -362,7 +362,7 @@ fn build_backend_and_relay(
     Ok((llm, relay, slot_stash))
 }
 
-/// The stash that keeps each holder's state of the model server's slot.
+/// The stash that keeps each holder's state of the model server's slots.
 fn build_slot_stash(
     config: &Config,
     api_key: &ApiKey,
@@ -376,9 +376,10 @@ fn build_slot_stash(
         config.model.name.to_string(),
         slot_dir,
         Some(Arc::clone(health_probe)),
+        slots,
     )
     .context("failed to construct the slot stash client")?;
-    Ok(Arc::new(slot_stash.with_slot_count(slots)))
+    Ok(Arc::new(slot_stash))
 }
 
 /// What the `relay` tool runs sub-agents with: the main backend they share, the stash of its

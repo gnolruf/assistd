@@ -149,12 +149,14 @@ impl TaskQueue {
     }
 
     /// Queue a sub-agent of a turn that holds a lane for one beside the main lane, behind
-    /// the waiting sub-agents and ahead of the runs that have not started.
-    pub(crate) fn queue_sub_agent(self: &Arc<Self>) -> LaneWaiter {
+    /// the waiting sub-agents that start as `order` says.
+    pub(crate) fn queue_sub_agent(self: &Arc<Self>, order: SubAgentOrder) -> LaneWaiter {
         let (waiter, ()) = self.wait_for_lane(|state, _, waiter| {
-            state
-                .waiting
-                .insert(state.behind_waiting_sub_agents(), Waiting::SubAgent(waiter));
+            let at = match order {
+                SubAgentOrder::AheadOfRuns => state.behind_sub_agents_ahead_of_runs(),
+                SubAgentOrder::BehindRuns => state.waiting.len(),
+            };
+            state.waiting.insert(at, Waiting::SubAgent(waiter, order));
         });
         waiter
     }
@@ -481,6 +483,16 @@ pub(super) enum TurnPlace {
     BehindQueue,
 }
 
+/// When a waiting sub-agent takes a lane beside the main one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubAgentOrder {
+    /// Ahead of the waiting runs: a user turn's sub-agent, and a task run's that gave its
+    /// lane up to wait on the user.
+    AheadOfRuns,
+    /// Once every waiting run that may start has a lane: a task run's sub-agent.
+    BehindRuns,
+}
+
 /// A run granted its first lane, for the dispatcher to start.
 #[derive(Debug)]
 pub(crate) struct RunStart {
@@ -513,7 +525,7 @@ enum Waiting {
     Turn(QueuedTurn),
     Refine(Waiter),
     /// A sub-agent of a turn that holds another lane.
-    SubAgent(Waiter),
+    SubAgent(Waiter, SubAgentOrder),
     Title(Waiter),
 }
 
@@ -521,7 +533,7 @@ impl Waiting {
     fn run(&self) -> Option<&QueuedRun> {
         match self {
             Waiting::Run { queued, .. } => Some(queued),
-            Waiting::Turn(_) | Waiting::Refine(_) | Waiting::SubAgent(_) | Waiting::Title(_) => {
+            Waiting::Turn(_) | Waiting::Refine(_) | Waiting::SubAgent(..) | Waiting::Title(_) => {
                 None
             }
         }
@@ -540,7 +552,7 @@ impl Waiting {
     fn waiter(&self) -> Option<&Waiter> {
         match self {
             Waiting::Turn(turn) => Some(&turn.waiter),
-            Waiting::Refine(waiter) | Waiting::SubAgent(waiter) | Waiting::Title(waiter) => {
+            Waiting::Refine(waiter) | Waiting::SubAgent(waiter, _) | Waiting::Title(waiter) => {
                 Some(waiter)
             }
             Waiting::Run { .. } => None,
@@ -560,7 +572,7 @@ impl Waiting {
             Waiting::Run { queued, .. } => LaneUse::Run(queued.run),
             Waiting::Turn(_) => LaneUse::UserTurn,
             Waiting::Refine(_) => LaneUse::Refine,
-            Waiting::SubAgent(_) => LaneUse::SubAgent,
+            Waiting::SubAgent(..) => LaneUse::SubAgent,
             Waiting::Title(_) => LaneUse::Title,
         }
     }
@@ -572,7 +584,7 @@ impl Waiting {
         match self {
             Waiting::Turn(_) | Waiting::Refine(_) => true,
             Waiting::Run { .. } => activity.single_lane(),
-            Waiting::SubAgent(_) | Waiting::Title(_) => false,
+            Waiting::SubAgent(..) | Waiting::Title(_) => false,
         }
     }
 
@@ -590,8 +602,13 @@ impl Waiting {
                 id: turn.id.clone(),
                 preview: turn.preview.clone(),
             }),
-            Waiting::Refine(_) | Waiting::SubAgent(_) | Waiting::Title(_) => None,
+            Waiting::Refine(_) | Waiting::SubAgent(..) | Waiting::Title(_) => None,
         }
+    }
+
+    /// Whether the entry is a sub-agent that starts only on a lane the waiting runs leave.
+    fn starts_behind_runs(&self) -> bool {
+        matches!(self, Waiting::SubAgent(_, SubAgentOrder::BehindRuns))
     }
 }
 
@@ -661,16 +678,21 @@ impl QueueState {
 
     /// The index and lane of each waiting entry that may start now. Turns and refines take
     /// the main lane; runs take it when it is the only one, else another, unless held or
-    /// paused; a sub-agent takes a lane other than the main one; a title takes the main
-    /// lane when nothing else does while the daemon is `Active`.
+    /// paused; a sub-agent takes another than the main one, a task run's one the runs leave;
+    /// a title takes the main lane when nothing else does while the daemon is `Active`.
     fn startable(&self, activity: &Activity) -> Vec<(usize, u32)> {
         let mut free = activity.free_lanes();
         let mut starts = Vec::new();
-        for (index, waiting) in self.waiting.iter().enumerate() {
+        let (behind_runs, in_order): (Vec<_>, Vec<_>) = self
+            .waiting
+            .iter()
+            .enumerate()
+            .partition(|(_, waiting)| waiting.starts_behind_runs());
+        for (index, waiting) in in_order.into_iter().chain(behind_runs) {
             let lane = match waiting {
                 Waiting::Run { queued, .. } if self.holds(queued, activity) => None,
                 Waiting::Run { .. } if activity.single_lane() => free.take(&MAIN_LANE),
-                Waiting::Run { .. } | Waiting::SubAgent(_) => {
+                Waiting::Run { .. } | Waiting::SubAgent(..) => {
                     let beside_main = free.iter().copied().find(|&lane| lane != MAIN_LANE);
                     beside_main.and_then(|lane| free.take(&lane))
                 }
@@ -685,8 +707,8 @@ impl QueueState {
                 .iter()
                 .position(|waiting| matches!(waiting, Waiting::Title(_)));
             starts.extend(title.map(|index| (index, MAIN_LANE)));
-            starts.sort_unstable();
         }
+        starts.sort_unstable();
         starts
     }
 
@@ -703,7 +725,7 @@ impl QueueState {
         match waiting {
             Waiting::Turn(QueuedTurn { waiter, .. })
             | Waiting::Refine(waiter)
-            | Waiting::SubAgent(waiter)
+            | Waiting::SubAgent(waiter, _)
             | Waiting::Title(waiter) => Granted::Waiter(waiter.lease, lease),
             Waiting::Run { mut queued, resume } => {
                 queued.started_at.get_or_insert_with(Utc::now);
@@ -742,11 +764,14 @@ impl QueueState {
             .map_or(0, |last| last + 1)
     }
 
-    /// The index behind the waiting sub-agents, else the first.
-    fn behind_waiting_sub_agents(&self) -> usize {
+    /// The index behind the waiting sub-agents that start ahead of the runs, else the
+    /// first.
+    fn behind_sub_agents_ahead_of_runs(&self) -> usize {
         self.waiting
             .iter()
-            .rposition(|waiting| matches!(waiting, Waiting::SubAgent(_)))
+            .rposition(|waiting| {
+                matches!(waiting, Waiting::SubAgent(_, SubAgentOrder::AheadOfRuns))
+            })
             .map_or(0, |last| last + 1)
     }
 
@@ -797,7 +822,7 @@ impl QueueState {
             .position(|waiting| waiting.is_run(run))?;
         match self.waiting.remove(index) {
             Waiting::Run { resume, .. } => Some(resume),
-            Waiting::Turn(_) | Waiting::Refine(_) | Waiting::SubAgent(_) | Waiting::Title(_) => {
+            Waiting::Turn(_) | Waiting::Refine(_) | Waiting::SubAgent(..) | Waiting::Title(_) => {
                 None
             }
         }
@@ -816,13 +841,16 @@ mod tests {
     use super::super::interaction::UserInteraction;
     use super::*;
     use crate::presence::SleepCause;
-    use Class::{Refine, Run, SubAgent, Title, Turn};
+    use Class::{Refine, Run, RunSubAgent, SubAgent, Title, Turn};
 
     #[derive(Debug, Clone, Copy)]
     enum Class {
         Turn,
         Refine,
+        /// A user turn's sub-agent.
         SubAgent,
+        /// A task run's sub-agent.
+        RunSubAgent,
         Run,
         Title,
     }
@@ -865,7 +893,8 @@ mod tests {
                 waiter,
             }),
             Refine => Waiting::Refine(waiter),
-            SubAgent => Waiting::SubAgent(waiter),
+            SubAgent => Waiting::SubAgent(waiter, SubAgentOrder::AheadOfRuns),
+            RunSubAgent => Waiting::SubAgent(waiter, SubAgentOrder::BehindRuns),
             Title => Waiting::Title(waiter),
             Run => Waiting::Run {
                 queued: QueuedRun {
@@ -995,19 +1024,43 @@ mod tests {
                 starts: &[(1, 0)],
                 ..Case::IDLE
             },
+        ];
+        for case in cases {
+            assert_eq!(case.started(), case.starts, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn a_sub_agent_takes_a_lane_beside_the_main_one_and_a_runs_only_one_the_runs_leave() {
+        let cases = [
             Case {
                 name: "a sub-agent never takes the only lane",
-                waiting: &[SubAgent, Run],
-                starts: &[(1, 0)],
+                waiting: &[SubAgent, RunSubAgent, Run],
+                starts: &[(2, 0)],
                 ..Case::IDLE
             },
             Case {
                 name: "sub-agents take the lanes beside the main one and leave it free",
                 lanes: 3,
                 paused: true,
-                presence: gpu_sleep,
+                presence: SettledPresence::Sleeping(SleepCause::GpuBusy),
                 waiting: &[SubAgent, SubAgent, SubAgent, Run],
                 starts: &[(0, 1), (1, 2)],
+                ..Case::IDLE
+            },
+            Case {
+                name: "a run's sub-agent starts behind the runs and a user turn's sub-agent",
+                lanes: 4,
+                waiting: &[RunSubAgent, RunSubAgent, Run, SubAgent],
+                starts: &[(0, 3), (2, 1), (3, 2)],
+                ..Case::IDLE
+            },
+            Case {
+                name: "a run that is held leaves its lane to a run's sub-agent",
+                lanes: 2,
+                paused: true,
+                waiting: &[RunSubAgent, Run],
+                starts: &[(0, 1)],
                 ..Case::IDLE
             },
         ];
@@ -1173,6 +1226,25 @@ mod tests {
 
         drop(queued_before);
         assert!(granted(first.waiter).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_freed_lane_goes_to_a_user_turns_sub_agent_then_a_run_then_a_runs_sub_agent() {
+        let lanes = Lanes::new(2);
+        let holder = lanes
+            .push(1)
+            .expect("the lane beside the main one was free");
+        let of_run = lanes.queue.queue_sub_agent(SubAgentOrder::BehindRuns);
+        assert!(lanes.push(2).is_none());
+        let of_turn = lanes.queue.queue_sub_agent(SubAgentOrder::AheadOfRuns);
+
+        drop(holder);
+        let of_turn = granted(of_turn).expect("the user turn's sub-agent goes first");
+        assert!(lanes.granted_run().is_none());
+        drop(of_turn);
+        let run = lanes.granted_run().expect("the waiting run goes next");
+        drop(run);
+        assert!(granted(of_run).is_some());
     }
 
     #[tokio::test]

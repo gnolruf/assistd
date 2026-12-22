@@ -631,6 +631,7 @@ fn named_servers(mcp: &McpAccess) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
+    use std::num::NonZeroU32;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -700,6 +701,7 @@ pub(crate) mod tests {
                         "model".into(),
                         SlotDir::new(dir.join("slots")),
                         None,
+                        watch::channel(NonZeroU32::MIN).1,
                     )
                     .unwrap(),
                 ),
@@ -1023,10 +1025,7 @@ pub(crate) mod tests {
 
         let output = output.unwrap();
         assert_eq!(output.exit_code, 0, "{}", output.output);
-        assert_eq!(
-            sub_agent.seen().slots,
-            [SlotAssignment::Pinned(2), SlotAssignment::Pinned(1)]
-        );
+        assert_eq!(lanes_decoded_on(&sub_agent), [2, 1]);
     }
 
     #[tokio::test]
@@ -1072,21 +1071,35 @@ pub(crate) mod tests {
             let output = output.unwrap();
             assert_eq!(output.exit_code, 0, "{}", output.output);
             assert_eq!(at_once, spare_lane, "{}", output.output);
-            let mut seated_on =
-                sub_agents
-                    .each_ref()
-                    .map(|sub_agent| match sub_agent.seen().slots.as_slice() {
-                        [SlotAssignment::Shared(SlotHolder::SubAgent(_))] => "the shared main slot",
-                        [SlotAssignment::Pinned(1)] => "the spare lane",
-                        _ => "neither",
-                    });
+            let mut seated_on = sub_agents
+                .each_ref()
+                .map(|sub_agent| lanes_decoded_on(sub_agent));
             seated_on.sort_unstable();
             let expected = match spare_lane {
-                true => ["the shared main slot", "the spare lane"],
-                false => ["the shared main slot"; 2],
+                true => [vec![0], vec![1]],
+                false => [vec![0], vec![0]],
             };
             assert_eq!(seated_on, expected);
         }
+    }
+
+    /// The lane of each slot `sub_agent` was moved to as a stash holder, in order, a lane
+    /// it stayed on counted once.
+    fn lanes_decoded_on(sub_agent: &ScriptedBackend) -> Vec<u32> {
+        let mut lanes: Vec<u32> = sub_agent
+            .seen()
+            .slots
+            .iter()
+            .filter_map(|slot| match slot {
+                SlotAssignment::Shared {
+                    slot,
+                    holder: SlotHolder::SubAgent(_),
+                } => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        lanes.dedup();
+        lanes
     }
 
     /// The main agent over `parent`, offered `relay` alone.
@@ -2035,7 +2048,7 @@ pub(crate) mod tests {
         assert!(output.output.contains("level 1 done"), "{}", output.output);
         assert!(!relay.reads_host(&step));
         for level in &levels {
-            assert_eq!(level.seen().slots, [SlotAssignment::Pinned(1)]);
+            assert_eq!(lanes_decoded_on(level), [1]);
         }
         let (deepest, relaying) = levels.split_last().unwrap();
         for (level, below) in relaying.iter().zip(2..) {
