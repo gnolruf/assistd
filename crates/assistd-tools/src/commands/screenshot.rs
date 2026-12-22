@@ -4,9 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistd_config::Compositor;
 use assistd_ipc::{Attachment, ImageMime};
 use assistd_utils::text::human_size;
+use assistd_wm::{Abilities, Ability, DisplayServer};
 use async_trait::async_trait;
 
 use crate::chain::Word;
@@ -14,45 +14,18 @@ use crate::command::{Command, CommandError, CommandInput, CommandOutput, Hint, U
 use crate::vision::VisionGate;
 
 use capture::capture_target;
-use detect::detect_backend;
 
 mod capture;
-mod detect;
 mod geometry;
 
-/// Configuration for the screenshot command.
-#[derive(Debug, Clone)]
-pub struct ScreenshotPolicyCfg {
-    /// Picks the display server and the `--focused` method; `None` detects
-    /// the display server on every call and supports `--focused` on X11 only.
-    pub compositor: Option<Compositor>,
-    pub timeout: Duration,
-}
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 
-impl Default for ScreenshotPolicyCfg {
-    fn default() -> Self {
-        Self {
-            compositor: None,
-            timeout: Duration::from_secs(5),
-        }
-    }
-}
+const FOCUSED_USAGE: &str = " Pass --focused to capture only the currently focused window.";
 
-/// Display-server backend, which selects the capture binary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Backend {
-    X11,
-    Wayland,
-}
+const X11_TOOLS: &str = "Captures run maim. --monitor=<name> also runs xrandr, and \
+    `xrandr --listmonitors` lists the names.\n\n";
 
-impl Backend {
-    fn label(self) -> &'static str {
-        match self {
-            Self::X11 => "x11",
-            Self::Wayland => "wayland",
-        }
-    }
-}
+const WAYLAND_TOOLS: &str = "Captures run grim, which takes --monitor=<name> as an output name.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
@@ -75,24 +48,26 @@ impl Target {
 /// and attach it as a vision input for the next LLM turn.
 #[derive(Debug)]
 pub struct ScreenshotCommand {
-    cfg: Arc<ScreenshotPolicyCfg>,
+    abilities: Abilities,
     gate: Arc<VisionGate>,
 }
 
 impl ScreenshotCommand {
-    /// A `screenshot` command configured by `cfg` that refuses to run
-    /// while `gate` reports no vision support.
-    pub fn new(cfg: Arc<ScreenshotPolicyCfg>, gate: Arc<VisionGate>) -> Self {
-        Self { cfg, gate }
+    /// A `screenshot` command for the session `abilities` describes, offering `--focused`
+    /// when it has a focus report, that refuses to run while `gate` reports no vision support.
+    pub fn new(abilities: Abilities, gate: Arc<VisionGate>) -> Self {
+        Self { abilities, gate }
     }
 
-    fn resolve_backend(&self) -> Result<Backend, CommandError> {
-        match self.cfg.compositor {
-            Some(Compositor::I3) => Ok(Backend::X11),
-            Some(Compositor::Sway | Compositor::Hyprland) => Ok(Backend::Wayland),
-            None => detect_backend().map_err(|what| {
-                CommandError::new(2, what, Hint::Try, "running this from a graphical session")
-            }),
+    /// The capture tools of the session's display server, and how to list its monitors.
+    fn tools_usage(&self) -> String {
+        match self.abilities.display {
+            Some(DisplayServer::X11) => X11_TOOLS.to_string(),
+            Some(DisplayServer::Wayland) if self.abilities.has(Ability::WindowControl) => {
+                format!("{WAYLAND_TOOLS} `wm outputs` lists the names.\n\n")
+            }
+            Some(DisplayServer::Wayland) => format!("{WAYLAND_TOOLS}\n\n"),
+            None => String::new(),
         }
     }
 }
@@ -112,38 +87,34 @@ impl Command for ScreenshotCommand {
     }
 
     fn usage(&self) -> Usage {
+        let (synopsis, focused) = if self.abilities.has(Ability::FocusReport) {
+            ("[--full|--focused|--monitor=<name>]", FOCUSED_USAGE)
+        } else {
+            ("[--full|--monitor=<name>]", "")
+        };
         Usage::new(
-            "[--full|--focused|--monitor=<name>]",
-            "Capture the screen and attach it as a vision input for the next \
-         LLM turn (kept in memory; never written to disk by default).\n\
-         \n\
-         Without arguments, captures the full screen (which on multi-head \
-         setups means the bounding box across all monitors; pass \
-         --monitor=<name> to capture a single output). Pass --focused to \
-         capture only the currently focused window.\n\
-         \n\
-         The display server is auto-detected: maim is used on X11, grim \
-         on Wayland. --focused requires:\n  \
-           X11: xdotool to find the active window\n  \
-           Wayland (sway): swaymsg to read the focused node geometry\n  \
-           Wayland (Hyprland): hyprctl to read the active-window geometry\n\
-         \n\
-         --monitor=<name> requires:\n  \
-           X11: xrandr to resolve the connector name to a geometry\n  \
-           Wayland: grim's -o flag (no extra binary)\n\
-         List monitors with `xrandr --listmonitors` (X11) or \
-         `swaymsg -t get_outputs` / `hyprctl monitors` (Wayland).\n\
-         \n\
-         Exit codes:\n  \
-           0   success (image attached)\n  \
-           1   capture backend exited non-zero\n  \
-           2   no display server, unsupported compositor, or bad args\n  \
-           127 capture binary not found (Install: hint follows)\n  \
-           137 capture timed out\n\
-         \n\
-         Privacy: the captured pixels are sent to the LLM as part of its \
-         next turn. Only enable this command in environments where that \
-         is acceptable.\n",
+            synopsis,
+            format!(
+                "Capture the screen and attach it as a vision input for the next \
+                 LLM turn (kept in memory; never written to disk by default).\n\
+                 \n\
+                 Without arguments, captures the full screen (which on multi-head \
+                 setups means the bounding box across all monitors; pass \
+                 --monitor=<name> to capture a single output).{focused}\n\
+                 \n\
+                 {tools}\
+                 Exit codes:\n  \
+                   0   success (image attached)\n  \
+                   1   capture backend exited non-zero\n  \
+                   2   no display server, a target this session cannot capture, or bad args\n  \
+                   127 capture binary not found (Install: hint follows)\n  \
+                   137 capture timed out\n\
+                 \n\
+                 Privacy: the captured pixels are sent to the LLM as part of its \
+                 next turn. Only enable this command in environments where that \
+                 is acceptable.\n",
+                tools = self.tools_usage(),
+            ),
         )
     }
 
@@ -155,21 +126,30 @@ impl Command for ScreenshotCommand {
                 "a model with mmproj loaded",
             ));
         }
-        let target = parse_target(&input.args).map_err(|what| {
-            CommandError::usage(what, "screenshot --full or screenshot --focused")
+        let target = parse_target(&input.args)
+            .map_err(|what| CommandError::usage(what, "screenshot --full"))?;
+        let display = self.abilities.display.ok_or_else(|| {
+            CommandError::new(
+                2,
+                "the daemon sees no display server (no WAYLAND_DISPLAY or DISPLAY)",
+                Hint::Try,
+                "starting the daemon from a graphical session",
+            )
         })?;
-        let backend = self.resolve_backend()?;
-        let png = capture_target(backend, self.cfg.compositor, &target, self.cfg.timeout).await?;
-        Ok(attach_png(png, &target, backend))
+        let png = capture_target(display, &self.abilities, &target, CAPTURE_TIMEOUT).await?;
+        Ok(attach_png(png, &target, display))
     }
 }
 
-fn attach_png(png: Vec<u8>, target: &Target, backend: Backend) -> CommandOutput {
+fn attach_png(png: Vec<u8>, target: &Target, display: DisplayServer) -> CommandOutput {
     let stdout = format!(
         "captured PNG ({}, {}, backend={}); attached to next turn\n",
         human_size(png.len() as u64),
         target.label(),
-        backend.label(),
+        match display {
+            DisplayServer::X11 => "x11",
+            DisplayServer::Wayland => "wayland",
+        },
     );
     CommandOutput {
         attachments: vec![Attachment::Image {
@@ -189,7 +169,9 @@ fn parse_target(args: &[Word]) -> Result<Target, String> {
             Err("--monitor requires a value: --monitor=<name> (e.g. --monitor=DP-1)".into())
         }
         [flag] => match flag.strip_prefix("--monitor=") {
-            Some("") => Err("--monitor requires a name (try `xrandr --listmonitors` or `swaymsg -t get_outputs`)".into()),
+            Some("") => {
+                Err("--monitor requires a name: --monitor=<name> (e.g. --monitor=DP-1)".into())
+            }
             Some(name) => Ok(Target::Monitor(name.to_string())),
             None => Err(format!("unknown flag: {flag}")),
         },
@@ -225,10 +207,7 @@ mod tests {
 
     #[tokio::test]
     async fn vision_disabled_returns_exact_error() {
-        let cmd = ScreenshotCommand::new(
-            Arc::new(ScreenshotPolicyCfg::default()),
-            VisionGate::new(false),
-        );
+        let cmd = ScreenshotCommand::new(Abilities::none(), VisionGate::new(false));
         let input = CommandInput {
             args: args(&["--full"]),
             stdin: None,

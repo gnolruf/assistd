@@ -39,6 +39,9 @@ const SPOKEN_DETAIL_SHOWN: &str = " When there is detail that does not suit spee
      elsewhere. The user is asked before the window opens, \
      so do not ask first. When the user had you change existing files or data and a sentence \
      cannot describe the change, open the changed file the same way instead of describing it.\n";
+const TERMINAL_FOCUSED_NOTE: &str = " If the user asks to run a command, build, or test, \
+     prefer executing it directly with `run`, as in {\"command\": \"bash \\\"cargo test\\\"\"}";
+const TERMINAL_OVER_WM_OPEN: &str = ", over opening a new terminal with `wm open`.";
 const VOICE_APPROVALS_HEADLESS: &str = "Approvals: the user asked by voice and this turn is \
      headless: no screen shows them a confirmation prompt.";
 const VOICE_APPROVALS_EDITS_UNASKED: &str =
@@ -138,12 +141,12 @@ impl TurnService {
     }
 
     /// How to phrase a reply that is read aloud, and where its unspeakable detail goes: a
-    /// file opened on screen with a compositor connected. `None` when speech is muted or has
-    /// no output, or `voice.synthesis.conversational` is off.
+    /// file opened on screen while the compositor can launch one. `None` when speech is
+    /// muted or has no output, or `voice.synthesis.conversational` is off.
     pub(super) fn spoken_reply_note(&self) -> Option<String> {
         let speech = self.deps.voice.speech();
         let spoken = speech.enabled() && speech.output().is_ok();
-        let detail = if self.deps.window_manager.is_connected() {
+        let detail = if self.can_launch() {
             SPOKEN_DETAIL_SHOWN
         } else {
             SPOKEN_DETAIL_OFFERED
@@ -152,22 +155,29 @@ impl TurnService {
             .then(|| format!("{SPOKEN_REPLY_NOTE}{detail}"))
     }
 
-    /// Render the focused window as a context block. `None` when no
-    /// compositor is connected, nothing is focused, or the backend errored.
+    /// Whether `wm open` would reach the compositor now.
+    fn can_launch(&self) -> bool {
+        let launcher = self.deps.compositor.launcher.as_ref();
+        launcher.is_some_and(|launcher| launcher.is_connected())
+    }
+
+    /// Render the focused window as a context block. `None` when the
+    /// compositor reports no focus, nothing is focused, or the report failed.
     pub(super) async fn build_window_context(&self) -> Option<String> {
-        let focused = match self.deps.window_manager.focused_context().await {
+        let focus = self.deps.compositor.focus.as_ref()?;
+        let focused = match focus.focused_context().await {
             Ok(Some(focused)) => focused,
             Ok(None) => return None,
             Err(e) => {
                 debug!(
                     target: "assistd::context",
                     error = %e,
-                    "WindowManager::focused_context failed; skipping window context",
+                    "the focus report failed; skipping window context",
                 );
                 return None;
             }
         };
-        format_window_context_block(&focused)
+        format_window_context_block(&focused, self.can_launch())
     }
 }
 
@@ -195,8 +205,12 @@ pub(super) fn format_memory_line(hit: &SearchHit) -> Option<String> {
     ))
 }
 
-/// `None` when every field is empty after sanitising.
-pub(super) fn format_window_context_block(focused: &FocusedWindowContext) -> Option<String> {
+/// `None` when every field is empty after sanitising. `can_launch` says whether `wm open`
+/// is offered, which a terminal's note then steers away from.
+pub(super) fn format_window_context_block(
+    focused: &FocusedWindowContext,
+    can_launch: bool,
+) -> Option<String> {
     let class = focused.class.as_deref().and_then(sanitize_window_field);
     let title = focused.title.as_deref().and_then(sanitize_window_field);
     let workspace = focused.workspace.as_deref().and_then(sanitize_window_field);
@@ -228,11 +242,12 @@ pub(super) fn format_window_context_block(focused: &FocusedWindowContext) -> Opt
     };
     block.push_str(&format!("The user is interacting with a {kind} window."));
     if is_terminal {
-        block.push_str(
-            " If the user asks to run a command, build, or test, prefer executing it \
-             directly with `run`, as in {\"command\": \"bash \\\"cargo test\\\"\"}, over \
-             opening a new terminal with `wm open`.",
-        );
+        block.push_str(TERMINAL_FOCUSED_NOTE);
+        block.push_str(if can_launch {
+            TERMINAL_OVER_WM_OPEN
+        } else {
+            "."
+        });
     }
     Some(block)
 }

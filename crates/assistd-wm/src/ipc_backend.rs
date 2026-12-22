@@ -15,9 +15,9 @@ use crate::criteria::{
 };
 use crate::snapshot::{self, Snapshot, WindowChangeKind};
 use crate::{
-    ExecCommand, FocusedWindowContext, Layout, OutputInfo, ResizeDir, TransportError,
-    WM_IPC_TIMEOUT, Window, WindowId, WindowManager, WmError, WmHandle, WmResult, WorkspaceId,
-    WorkspaceInfo,
+    Abilities, DisplayServer, ExecCommand, FocusReport, FocusedWindowContext, Launcher, Layout,
+    OutputInfo, Rect, ResizeDir, TransportError, WM_IPC_TIMEOUT, Window, WindowControl, WindowId,
+    WmError, WmHandle, WmResult, WorkspaceId, WorkspaceInfo,
 };
 
 /// Labels for the IPC calls the shared machinery makes, reported as the
@@ -51,8 +51,9 @@ pub(crate) trait IpcProtocol: Send + Sync + Sized + 'static {
     type Events: Send + 'static;
     type Node: Send;
 
-    /// Compositor name used in log messages.
+    /// The compositor as log lines and messages name it.
     const NAME: &'static str;
+    const DISPLAY: DisplayServer;
     const OPS: OpLabels;
 
     /// Open a command connection and an event stream subscribed to
@@ -89,6 +90,9 @@ pub(crate) trait IpcProtocol: Send + Sync + Sized + 'static {
     fn is_focused(node: &Self::Node) -> bool;
 
     fn identity(node: &Self::Node) -> NodeIdentity;
+
+    /// Where `node` is on screen; `None` when its geometry is not a rectangle.
+    fn rect(node: &Self::Node) -> Option<Rect>;
 
     fn collect_windows(tree: &Self::Node) -> Vec<Window>;
 }
@@ -247,7 +251,7 @@ impl<P: IpcProtocol> IpcBackend<P> {
 }
 
 #[async_trait]
-impl<P: IpcProtocol> WindowManager for IpcBackend<P> {
+impl<P: IpcProtocol> WindowControl for IpcBackend<P> {
     async fn focus(&self, window: &WindowId) -> WmResult<()> {
         self.run_command(&format_focus(window)).await
     }
@@ -255,10 +259,6 @@ impl<P: IpcProtocol> WindowManager for IpcBackend<P> {
     async fn move_to_workspace(&self, window: &WindowId, workspace: &WorkspaceId) -> WmResult<()> {
         self.run_command(&format_move_to_workspace(window, workspace))
             .await
-    }
-
-    async fn focused_window(&self) -> WmResult<Option<WindowId>> {
-        Ok(snapshot::read_focused_id(&self.snapshot).await)
     }
 
     async fn list_windows(&self) -> WmResult<Vec<Window>> {
@@ -275,8 +275,9 @@ impl<P: IpcProtocol> WindowManager for IpcBackend<P> {
         .await
     }
 
-    async fn focused_context(&self) -> WmResult<Option<FocusedWindowContext>> {
-        Ok(snapshot::read_focused_context(&self.snapshot).await)
+    async fn list_outputs(&self) -> WmResult<Vec<OutputInfo>> {
+        self.with_conn(P::OPS.get_outputs, async |conn| P::get_outputs(conn).await)
+            .await
     }
 
     async fn resize_width(
@@ -292,18 +293,37 @@ impl<P: IpcProtocol> WindowManager for IpcBackend<P> {
     async fn set_layout(&self, layout: Layout) -> WmResult<()> {
         self.run_command(&format_layout(layout)).await
     }
+}
 
+#[async_trait]
+impl<P: IpcProtocol> Launcher for IpcBackend<P> {
     async fn exec(&self, workspace: Option<&WorkspaceId>, command: &ExecCommand) -> WmResult<()> {
         self.run_command(&format_exec(workspace, command)).await
     }
 
-    async fn list_outputs(&self) -> WmResult<Vec<OutputInfo>> {
-        self.with_conn(P::OPS.get_outputs, async |conn| P::get_outputs(conn).await)
-            .await
-    }
-
     fn is_connected(&self) -> bool {
         self.cmd.read().is_some()
+    }
+}
+
+#[async_trait]
+impl<P: IpcProtocol> FocusReport for IpcBackend<P> {
+    /// Read from the snapshot the event stream keeps, which is only
+    /// current while connected.
+    async fn focused_context(&self) -> WmResult<Option<FocusedWindowContext>> {
+        if !self.is_connected() {
+            return Err(WmError::Disconnected);
+        }
+        Ok(snapshot::read_focused_context(&self.snapshot).await)
+    }
+
+    async fn focused_rect(&self) -> WmResult<Option<Rect>> {
+        let tree = self
+            .with_conn(P::OPS.get_tree, async |conn| P::get_tree(conn).await)
+            .await?;
+        let focused =
+            find_map_node::<P, _>(&tree, &|node| P::is_focused(node).then(|| P::rect(node)));
+        Ok(focused.flatten())
     }
 }
 
@@ -332,16 +352,23 @@ struct Connection<P: IpcProtocol> {
 }
 
 /// Start `protocol`'s backend and supervisor, disconnected when the first
-/// connect fails.
+/// connect fails, and hand out every ability the backend has.
 pub(crate) async fn start_or_disconnected<P: IpcProtocol>(
     protocol: P,
     shutdown: watch::Receiver<bool>,
-) -> (Arc<dyn WindowManager>, Option<WmHandle>) {
+) -> (Abilities, Option<WmHandle>) {
     let (backend, supervisor_task) = IpcBackend::start(protocol, shutdown).await;
     if backend.is_connected() {
         tracing::info!(target: "assistd::wm", "{} backend connected", P::NAME);
     }
-    (backend, Some(WmHandle { supervisor_task }))
+    let abilities = Abilities {
+        name: P::NAME,
+        display: Some(P::DISPLAY),
+        windows: Some(backend.clone()),
+        launcher: Some(backend.clone()),
+        focus: Some(backend),
+    };
+    (abilities, Some(WmHandle { supervisor_task }))
 }
 
 async fn supervise<P: IpcProtocol>(
@@ -512,6 +539,7 @@ mod tests {
         type Node = ();
 
         const NAME: &'static str = "fake";
+        const DISPLAY: DisplayServer = DisplayServer::Wayland;
         const OPS: OpLabels = OpLabels {
             run_command: "fake RUN_COMMAND",
             get_tree: "fake GET_TREE",
@@ -563,6 +591,10 @@ mod tests {
 
         fn identity((): &()) -> NodeIdentity {
             NodeIdentity::default()
+        }
+
+        fn rect((): &()) -> Option<Rect> {
+            None
         }
 
         fn collect_windows((): &()) -> Vec<Window> {

@@ -12,7 +12,7 @@ use assistd_tools::{ToolCatalog, ToolRegistry, ToolsDisabled, WatchedPaths};
 use assistd_utils::child_server::ChildServerStatus;
 use assistd_utils::readiness::{Readiness, ReadinessCell};
 use assistd_voice::VoiceManager;
-use assistd_wm::{NoWindowManager, WindowManager};
+use assistd_wm::Abilities;
 
 use super::mcp_handlers::McpAccounts;
 use crate::agent::OfferedAgents;
@@ -75,7 +75,8 @@ pub struct Subsystems {
     /// What planning turns may use.
     pub planning: PlanningTools,
     pub voice: Arc<VoiceManager>,
-    pub window_manager: Arc<dyn WindowManager>,
+    /// What the compositor can do.
+    pub compositor: Abilities,
     pub vision_revalidator: Option<Arc<VisionRevalidator>>,
     pub mcp_servers: Arc<[McpServerStatus]>,
     /// Signs OAuth MCP servers in and out; `None` while MCP is off.
@@ -94,8 +95,8 @@ pub struct Subsystems {
 }
 
 impl Subsystems {
-    /// Bundle the required subsystems, with no sub-agents, no planning tools, no window
-    /// manager, no vision revalidator, no MCP servers, no web search, and no document
+    /// Bundle the required subsystems, with no sub-agents, no planning tools, no compositor
+    /// abilities, no vision revalidator, no MCP servers, no web search, and no document
     /// extraction.
     pub fn new(
         llm: Arc<dyn LlmBackend>,
@@ -110,7 +111,7 @@ impl Subsystems {
             sub_agents: OfferedAgents::default(),
             planning: PlanningTools::default(),
             voice,
-            window_manager: Arc::new(NoWindowManager),
+            compositor: Abilities::none(),
             vision_revalidator: None,
             mcp_servers: Arc::default(),
             mcp_accounts: None,
@@ -143,9 +144,9 @@ impl Subsystems {
         self
     }
 
-    /// Replace the window manager.
-    pub fn with_window_manager(mut self, window_manager: Arc<dyn WindowManager>) -> Self {
-        self.window_manager = window_manager;
+    /// Use the abilities of the session's compositor.
+    pub fn with_compositor(mut self, compositor: Abilities) -> Self {
+        self.compositor = compositor;
         self
     }
 

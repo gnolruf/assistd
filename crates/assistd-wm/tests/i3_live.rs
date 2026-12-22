@@ -16,12 +16,11 @@ use tokio::sync::watch;
 async fn connects_and_passes_shared_assertions() {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let (wm, handle) = assistd_wm::start(Compositor::I3, shutdown_rx).await;
+    let (wm, handle) = assistd_wm::start(Some(Compositor::I3), shutdown_rx).await;
     let handle = handle.expect("i3 backend did not start; is i3 running and $I3SOCK set?");
 
     common::assert_is_connected(&wm);
     common::assert_focused_window_present(&wm).await;
-    common::assert_focused_context_agrees(&wm).await;
     common::assert_at_least_one_workspace_focused(&wm).await;
     common::assert_focused_window_in_list_windows(&wm).await;
 

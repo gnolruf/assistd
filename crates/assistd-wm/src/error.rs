@@ -1,16 +1,17 @@
-//! Typed error for the [`WindowManager`](crate::WindowManager) trait.
+//! Typed error for the calls on a compositor's abilities.
 
 use std::time::Duration;
 
-/// Errors produced by [`WindowManager`](crate::WindowManager) methods.
+/// Why a call on one of a compositor's abilities failed.
 #[derive(thiserror::Error, Debug)]
 pub enum WmError {
-    /// No backend is configured, the initial connect failed, or the
-    /// reconnection supervisor is mid-backoff.
+    /// The initial connect failed, or the reconnection supervisor is
+    /// mid-backoff.
     #[error("compositor IPC disconnected")]
     Disconnected,
 
-    /// The compositor accepted the IPC frame but rejected the command.
+    /// The compositor accepted the IPC frame but rejected the command, or
+    /// its query tool exited with an error.
     #[error("compositor rejected command: {0}")]
     Rejected(String),
 
@@ -38,7 +39,6 @@ pub enum TransportError {
     Sway(#[from] swayipc_async::Error),
 }
 
-#[cfg(any(feature = "i3", feature = "sway"))]
 impl WmError {
     pub(crate) fn ipc(op: &'static str, source: impl Into<TransportError>) -> Self {
         Self::Ipc {

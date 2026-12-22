@@ -8,7 +8,10 @@ use std::time::Duration;
 
 use assistd_embed::{EmbedError, Embedder};
 use assistd_ipc::{Event, PermissionMode, Question, QuestionAnswer};
-use assistd_wm::{NoWindowManager, WindowManager};
+use assistd_wm::{
+    Abilities, ExecCommand, FocusReport, FocusedWindowContext, Launcher, Layout, OutputInfo, Rect,
+    ResizeDir, Window, WindowControl, WindowId, WmResult, WorkspaceId, WorkspaceInfo,
+};
 use async_trait::async_trait;
 use parking_lot::Mutex;
 use rustix::fs::{Mode, OFlags};
@@ -16,8 +19,8 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
 use super::{
-    BashCommand, CatCommand, ScreenshotCommand, ScreenshotPolicyCfg, SeeCommand, WebCommand,
-    WmCommand, WriteCommand, WritePolicyCfg, register_readers,
+    BashCommand, CatCommand, ScreenshotCommand, SeeCommand, WebCommand, WmCommand, WriteCommand,
+    WritePolicyCfg, register_readers,
 };
 use crate::TurnContext;
 use crate::command::CommandRegistry;
@@ -49,6 +52,91 @@ impl Embedder for FixedEmbedder {
     }
 }
 
+/// A compositor with every ability, recording each call that changes a window.
+#[derive(Debug, Default)]
+pub(crate) struct StubWm {
+    pub(crate) windows: Vec<Window>,
+    pub(crate) outputs: Vec<OutputInfo>,
+    pub(crate) focus_calls: Mutex<Vec<WindowId>>,
+    pub(crate) move_calls: Mutex<Vec<(WindowId, WorkspaceId)>>,
+    pub(crate) resize_calls: Mutex<Vec<(WindowId, ResizeDir, u32)>>,
+    pub(crate) layout_calls: Mutex<Vec<Layout>>,
+}
+
+impl StubWm {
+    /// Every ability, each backed by this stub.
+    pub(crate) fn abilities(self: &Arc<Self>) -> Abilities {
+        Abilities {
+            name: "StubWm",
+            display: None,
+            windows: Some(self.clone()),
+            launcher: Some(self.clone()),
+            focus: Some(self.clone()),
+        }
+    }
+
+    pub(crate) fn no_backend_calls(&self) -> bool {
+        self.focus_calls.lock().is_empty()
+            && self.move_calls.lock().is_empty()
+            && self.resize_calls.lock().is_empty()
+            && self.layout_calls.lock().is_empty()
+    }
+}
+
+#[async_trait]
+impl WindowControl for StubWm {
+    async fn focus(&self, window: &WindowId) -> WmResult<()> {
+        self.focus_calls.lock().push(*window);
+        Ok(())
+    }
+    async fn move_to_workspace(&self, window: &WindowId, workspace: &WorkspaceId) -> WmResult<()> {
+        self.move_calls.lock().push((*window, workspace.clone()));
+        Ok(())
+    }
+    async fn list_windows(&self) -> WmResult<Vec<Window>> {
+        Ok(self.windows.clone())
+    }
+    async fn list_workspaces(&self) -> WmResult<Vec<WorkspaceInfo>> {
+        Ok(Vec::new())
+    }
+    async fn list_outputs(&self) -> WmResult<Vec<OutputInfo>> {
+        Ok(self.outputs.clone())
+    }
+    async fn resize_width(
+        &self,
+        window: &WindowId,
+        direction: ResizeDir,
+        pixels: u32,
+    ) -> WmResult<()> {
+        self.resize_calls.lock().push((*window, direction, pixels));
+        Ok(())
+    }
+    async fn set_layout(&self, layout: Layout) -> WmResult<()> {
+        self.layout_calls.lock().push(layout);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Launcher for StubWm {
+    async fn exec(&self, _workspace: Option<&WorkspaceId>, _command: &ExecCommand) -> WmResult<()> {
+        Ok(())
+    }
+    fn is_connected(&self) -> bool {
+        true
+    }
+}
+
+#[async_trait]
+impl FocusReport for StubWm {
+    async fn focused_context(&self) -> WmResult<Option<FocusedWindowContext>> {
+        Ok(None)
+    }
+    async fn focused_rect(&self) -> WmResult<Option<Rect>> {
+        Ok(None)
+    }
+}
+
 /// Every command, never asking, over a sandbox that starts nothing.
 pub(crate) fn test_registry() -> CommandRegistry {
     test_registry_in(&test_sandbox())
@@ -66,7 +154,7 @@ pub(crate) fn test_registry_in(sandbox: &Arc<SandboxInfo>) -> CommandRegistry {
         None,
     ));
     registry.register(test_bash(Arc::clone(sandbox)));
-    registry.register(test_wm(Arc::new(NoWindowManager)));
+    registry.register(test_wm(Arc::<StubWm>::default().abilities()));
     registry
 }
 
@@ -119,22 +207,21 @@ pub(crate) fn test_see() -> SeeCommand {
 }
 
 pub(crate) fn test_screenshot() -> ScreenshotCommand {
-    ScreenshotCommand::new(
-        Arc::new(ScreenshotPolicyCfg::default()),
-        VisionGate::new(true),
-    )
+    ScreenshotCommand::new(Abilities::none(), VisionGate::new(true))
 }
 
 pub(crate) fn test_bash(sandbox: Arc<SandboxInfo>) -> BashCommand {
     BashCommand::new(Arc::new(bash_policy()), sandbox, Arc::new(AlwaysAllowGate))
 }
 
-pub(crate) fn test_wm(wm: Arc<dyn WindowManager>) -> WmCommand {
+/// `wm` over `abilities`, which must hold at least one, never asking.
+pub(crate) fn test_wm(abilities: Abilities) -> WmCommand {
     WmCommand::new(
-        wm,
+        abilities,
         Arc::new(AlwaysAllowGate),
         Arc::new(Approvals::unsaved()),
     )
+    .expect("an ability to offer")
 }
 
 /// Path of a new FIFO named `pipe` in `dir`.

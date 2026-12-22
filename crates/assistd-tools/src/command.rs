@@ -392,12 +392,12 @@ fn rendered<C: Command + ?Sized>(
 mod tests {
     use std::sync::Arc;
 
-    use assistd_wm::NoWindowManager;
+    use assistd_wm::Abilities;
 
     use super::*;
     use crate::commands::{
-        BashCommand, LsCommand, WebCommand, WmCommand, permissive_write, test_cat, test_sandbox,
-        test_screenshot, test_see, test_wm,
+        BashCommand, LsCommand, StubWm, WebCommand, WmCommand, permissive_write, test_cat,
+        test_sandbox, test_screenshot, test_see, test_wm,
     };
     use crate::policy::{ApprovalGate, Approvals};
     use crate::test_support::{AlwaysAllowGate, DenyAllGate, bash_policy};
@@ -457,8 +457,13 @@ mod tests {
         )
     }
 
-    fn wm_without_compositor() -> WmCommand {
-        test_wm(Arc::new(NoWindowManager))
+    fn wm_reporting_focus_only() -> WmCommand {
+        let stub = Arc::<StubWm>::default();
+        test_wm(Abilities {
+            windows: None,
+            launcher: None,
+            ..stub.abilities()
+        })
     }
 
     /// One failing invocation per command that writes its own error lines (`echo` cannot fail,
@@ -508,7 +513,7 @@ mod tests {
             ),
             (
                 "wm",
-                run_cmd(wm_without_compositor(), &["focus", "Firefox"]).await,
+                run_cmd(wm_reporting_focus_only(), &["focus", "Firefox"]).await,
             ),
         ]
     }

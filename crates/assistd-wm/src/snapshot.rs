@@ -60,10 +60,6 @@ pub(crate) async fn apply_workspace_focus(snap: &RwLock<Snapshot>, workspace: Op
     snap.write().await.active_workspace = workspace;
 }
 
-pub(crate) async fn read_focused_id(snap: &RwLock<Snapshot>) -> Option<WindowId> {
-    snap.read().await.focused_id
-}
-
 /// `None` only when every field is empty; a partial snapshot still
 /// yields a context.
 pub(crate) async fn read_focused_context(snap: &RwLock<Snapshot>) -> Option<FocusedWindowContext> {

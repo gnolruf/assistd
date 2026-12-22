@@ -11,7 +11,10 @@ use tokio_i3ipc::{
 
 use crate::ipc_backend::{IpcEvent, IpcProtocol, NodeIdentity, OpLabels};
 use crate::snapshot::WindowChangeKind;
-use crate::{OutputInfo, TransportError, Window, WindowId, WmError, WmResult, WorkspaceInfo};
+use crate::{
+    DisplayServer, OutputInfo, Rect, TransportError, Window, WindowId, WmError, WmResult,
+    WorkspaceInfo,
+};
 
 pub(crate) struct I3Ipc;
 
@@ -21,6 +24,7 @@ impl IpcProtocol for I3Ipc {
     type Node = reply::Node;
 
     const NAME: &'static str = "i3";
+    const DISPLAY: DisplayServer = DisplayServer::X11;
     const OPS: OpLabels = OpLabels {
         run_command: "i3 RUN_COMMAND",
         get_tree: "i3 GET_TREE",
@@ -108,6 +112,28 @@ impl IpcProtocol for I3Ipc {
                 .and_then(|props| props.class.clone()),
             title: node.name.clone(),
         }
+    }
+
+    /// The client window of a container that holds one, without the border
+    /// i3 draws around it; otherwise the container.
+    fn rect(node: &reply::Node) -> Option<Rect> {
+        let (container, client) = (&node.rect, &node.window_rect);
+        let (x, y, width, height) = if node.window.is_some() {
+            (
+                container.x + client.x,
+                container.y + client.y,
+                client.width,
+                client.height,
+            )
+        } else {
+            (container.x, container.y, container.width, container.height)
+        };
+        Some(Rect {
+            x: i32::try_from(x).ok()?,
+            y: i32::try_from(y).ok()?,
+            width: u32::try_from(width).ok()?,
+            height: u32::try_from(height).ok()?,
+        })
     }
 
     fn collect_windows(tree: &reply::Node) -> Vec<Window> {

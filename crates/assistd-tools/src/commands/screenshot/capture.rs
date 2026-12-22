@@ -3,14 +3,13 @@
 use std::io;
 use std::time::Duration;
 
-use assistd_config::Compositor;
 use assistd_ipc::attachment::MAX_IMAGE_BYTES;
 use assistd_utils::text::human_size;
-use serde_json::Value;
+use assistd_wm::{Abilities, Ability, DisplayServer, Rect, WmError};
 use tokio::process::Command as ProcCommand;
 
-use super::geometry::{find_focused_sway_rect, parse_hyprland_geom, parse_xrandr_monitor_geom};
-use super::{Backend, Target};
+use super::Target;
+use super::geometry::{grim_region, maim_region, parse_xrandr_monitor_geom};
 use crate::command::{CommandError, Hint};
 use crate::exec::{SPAWN_FAILED_EXIT, TIMEOUT_EXIT, WaitOutcome, capture, exit_code};
 
@@ -37,9 +36,11 @@ pub(super) enum CaptureError {
     TooLarge {
         size: usize,
     },
-    FocusedUnsupportedOnWayland {
-        compositor: String,
+    NoFocusReport {
+        compositor: &'static str,
     },
+    FocusReport(WmError),
+    NothingFocused,
     Parse {
         what: String,
     },
@@ -50,8 +51,10 @@ impl CaptureError {
         match self {
             Self::BinaryMissing { .. } => SPAWN_FAILED_EXIT,
             Self::Timeout => TIMEOUT_EXIT,
-            Self::FocusedUnsupportedOnWayland { .. } => 2,
+            Self::NoFocusReport { .. } => 2,
             Self::Spawn { .. }
+            | Self::FocusReport(_)
+            | Self::NothingFocused
             | Self::NonZero { .. }
             | Self::EmptyOutput { .. }
             | Self::TooLarge { .. }
@@ -102,10 +105,20 @@ impl CaptureError {
                 Hint::Try,
                 "--focused, or capture a single monitor".into(),
             ),
-            Self::FocusedUnsupportedOnWayland { compositor } => (
-                format!("--focused not supported on Wayland compositor: {compositor}"),
+            Self::NoFocusReport { compositor } => (
+                format!("--focused: {compositor} has no {}", Ability::FocusReport),
                 Hint::Use,
-                "screenshot --full (supported compositors for --focused: sway, Hyprland)".into(),
+                "screenshot --full".into(),
+            ),
+            Self::FocusReport(error) => (
+                format!("--focused: the focused window was not reported: {error}"),
+                Hint::Try,
+                "screenshot --full".into(),
+            ),
+            Self::NothingFocused => (
+                "--focused: no window has focus".into(),
+                Hint::Try,
+                "screenshot --full".into(),
             ),
             Self::Parse { what } => (
                 format!("failed to parse: {what}"),
@@ -128,20 +141,26 @@ impl From<CaptureError> for CommandError {
     }
 }
 
-/// Capture `target` as PNG bytes with the binaries `backend` uses.
+/// Capture `target` as PNG bytes with the capture tool of `display`.
 pub(super) async fn capture_target(
-    backend: Backend,
-    compositor: Option<Compositor>,
+    display: DisplayServer,
+    abilities: &Abilities,
     target: &Target,
     deadline: Duration,
 ) -> Result<Vec<u8>, CaptureError> {
-    match (backend, target) {
-        (Backend::X11, Target::Full) => run_capture("maim", &[], deadline).await,
-        (Backend::X11, Target::Focused) => capture_x11_focused(deadline).await,
-        (Backend::X11, Target::Monitor(name)) => capture_x11_monitor(name, deadline).await,
-        (Backend::Wayland, Target::Full) => run_capture("grim", &["-"], deadline).await,
-        (Backend::Wayland, Target::Focused) => capture_wayland_focused(compositor, deadline).await,
-        (Backend::Wayland, Target::Monitor(name)) => {
+    match (display, target) {
+        (DisplayServer::X11, Target::Full) => run_capture("maim", &[], deadline).await,
+        (DisplayServer::X11, Target::Focused) => {
+            let region = maim_region(focused_rect(abilities).await?);
+            run_capture("maim", &["-g", &region], deadline).await
+        }
+        (DisplayServer::X11, Target::Monitor(name)) => capture_x11_monitor(name, deadline).await,
+        (DisplayServer::Wayland, Target::Full) => run_capture("grim", &["-"], deadline).await,
+        (DisplayServer::Wayland, Target::Focused) => {
+            let region = grim_region(focused_rect(abilities).await?);
+            run_capture("grim", &["-g", &region, "-"], deadline).await
+        }
+        (DisplayServer::Wayland, Target::Monitor(name)) => {
             run_capture("grim", &["-o", name, "-"], deadline).await
         }
     }
@@ -156,54 +175,19 @@ async fn capture_x11_monitor(monitor: &str, deadline: Duration) -> Result<Vec<u8
     run_capture("maim", &["-g", &geom], deadline).await
 }
 
-async fn capture_x11_focused(deadline: Duration) -> Result<Vec<u8>, CaptureError> {
-    let id_bytes = run_capture("xdotool", &["getactivewindow"], deadline).await?;
-    let window_id = String::from_utf8_lossy(&id_bytes).trim().to_string();
-    if window_id.is_empty() || window_id.parse::<u64>().is_err() {
-        return Err(CaptureError::Parse {
-            what: format!("xdotool active window id: {window_id:?}"),
-        });
-    }
-    run_capture("maim", &["-i", &window_id], deadline).await
-}
-
-async fn capture_wayland_focused(
-    compositor: Option<Compositor>,
-    deadline: Duration,
-) -> Result<Vec<u8>, CaptureError> {
-    let geom = match compositor {
-        Some(Compositor::Sway) => focused_geom_sway(deadline).await?,
-        Some(Compositor::Hyprland) => focused_geom_hyprland(deadline).await?,
-        Some(Compositor::I3) | None => {
-            return Err(CaptureError::FocusedUnsupportedOnWayland {
-                compositor: std::env::var("XDG_CURRENT_DESKTOP")
-                    .ok()
-                    .filter(|desktop| !desktop.is_empty())
-                    .unwrap_or_else(|| "unknown".into()),
-            });
-        }
-    };
-    run_capture("grim", &["-g", &geom, "-"], deadline).await
-}
-
-async fn focused_geom_sway(deadline: Duration) -> Result<String, CaptureError> {
-    let json = run_capture("swaymsg", &["-t", "get_tree", "-r"], deadline).await?;
-    let tree: Value = serde_json::from_slice(&json).map_err(|e| CaptureError::Parse {
-        what: format!("swaymsg JSON: {e}"),
-    })?;
-    find_focused_sway_rect(&tree).ok_or_else(|| CaptureError::Parse {
-        what: "no focused node in swaymsg tree".to_string(),
-    })
-}
-
-async fn focused_geom_hyprland(deadline: Duration) -> Result<String, CaptureError> {
-    let json = run_capture("hyprctl", &["activewindow", "-j"], deadline).await?;
-    let window: Value = serde_json::from_slice(&json).map_err(|e| CaptureError::Parse {
-        what: format!("hyprctl JSON: {e}"),
-    })?;
-    parse_hyprland_geom(&window).ok_or_else(|| CaptureError::Parse {
-        what: "missing at/size in hyprctl activewindow".to_string(),
-    })
+/// Where the focused window is, asked of the session's focus report.
+async fn focused_rect(abilities: &Abilities) -> Result<Rect, CaptureError> {
+    let focus = abilities
+        .focus
+        .as_deref()
+        .ok_or(CaptureError::NoFocusReport {
+            compositor: abilities.name,
+        })?;
+    focus
+        .focused_rect()
+        .await
+        .map_err(CaptureError::FocusReport)?
+        .ok_or(CaptureError::NothingFocused)
 }
 
 /// Run `binary` and return its stdout, which must be non-empty and within
@@ -272,9 +256,6 @@ fn install_hint(binary: &str) -> &'static str {
     match binary {
         "maim" => "pacman -S maim or apt install maim",
         "grim" => "pacman -S grim or apt install grim",
-        "xdotool" => "pacman -S xdotool or apt install xdotool",
-        "swaymsg" => "install sway (the swaymsg binary ships with it)",
-        "hyprctl" => "install Hyprland (the hyprctl binary ships with it)",
         _ => "the appropriate package for your distro",
     }
 }

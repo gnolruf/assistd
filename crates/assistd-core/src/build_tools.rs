@@ -21,9 +21,9 @@ use assistd_tools::{
     RememberTool, RunTool, SandboxError, SandboxInfo, SandboxRequest, SharedDirs,
     StandingApprovals, ToolRegistry, ToolSandbox, VisionGate,
     commands::{
-        BashCommand, BashPolicyCfg, DocsCommand, SavedSessions, ScreenshotCommand,
-        ScreenshotPolicyCfg, SearchCommand, Searched, SeeCommand, WebCommand, WmCommand,
-        WriteCommand, WritePolicyCfg, register_readers,
+        BashCommand, BashPolicyCfg, DocsCommand, SavedSessions, ScreenshotCommand, SearchCommand,
+        Searched, SeeCommand, WebCommand, WmCommand, WriteCommand, WritePolicyCfg,
+        register_readers,
     },
     presentation::is_spill_file_name,
     probe_sandbox,
@@ -31,7 +31,7 @@ use assistd_tools::{
 use assistd_utils::child_server::ChildServerStatus;
 use assistd_utils::path::expand_tilde_from_env;
 use assistd_utils::readiness::ReadinessCell;
-use assistd_wm::WindowManager;
+use assistd_wm::Abilities;
 
 use crate::agent::OfferedAgents;
 use crate::orchestration::{AnswerDirs, RelayDeps, RelayPolicy};
@@ -107,7 +107,8 @@ pub struct BuildToolsDeps<'a> {
     pub semantic: Arc<dyn SemanticStore>,
     /// The active session, whose messages still in context `search` excludes.
     pub current_session: watch::Receiver<SessionId>,
-    pub window_manager: Arc<dyn WindowManager>,
+    /// What the compositor can do, which `wm` and `screenshot` offer.
+    pub compositor: Abilities,
     /// Readiness of the SearXNG instance `web search` goes through.
     pub web_search: Arc<ReadinessCell<ChildServerStatus>>,
     pub relay: RelayDeps,
@@ -189,7 +190,7 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         embedder,
         semantic,
         current_session,
-        window_manager,
+        compositor,
         web_search,
         relay,
         agents,
@@ -255,14 +256,10 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         write_cfg,
         approved_hosts,
         approved_apps,
-        screenshot_cfg: Arc::new(ScreenshotPolicyCfg {
-            compositor: config.compositor.resolve(),
-            ..ScreenshotPolicyCfg::default()
-        }),
         sandbox,
         confirmation_gate,
         vision_gate,
-        window_manager,
+        compositor,
         search,
         docs: stored_text.docs_command(),
         stored_search: stored_text.search_command(),
@@ -461,11 +458,10 @@ struct BuiltinCommandDeps {
     write_cfg: Arc<WritePolicyCfg>,
     approved_hosts: ApprovalGate,
     approved_apps: Arc<Approvals>,
-    screenshot_cfg: Arc<ScreenshotPolicyCfg>,
     sandbox: Arc<SandboxInfo>,
     confirmation_gate: Arc<dyn ConfirmationGate>,
     vision_gate: Arc<VisionGate>,
-    window_manager: Arc<dyn WindowManager>,
+    compositor: Abilities,
     search: Option<SearxngClient>,
     docs: Option<DocsCommand>,
     stored_search: Option<SearchCommand>,
@@ -477,11 +473,10 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         write_cfg,
         approved_hosts,
         approved_apps,
-        screenshot_cfg,
         sandbox,
         confirmation_gate,
         vision_gate,
-        window_manager,
+        compositor,
         search,
         docs,
         stored_search,
@@ -499,7 +494,7 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         sandbox.clone(),
         confirmation_gate.clone(),
     ));
-    commands.register(ScreenshotCommand::new(screenshot_cfg, vision_gate));
+    commands.register(ScreenshotCommand::new(compositor.clone(), vision_gate));
     commands.register(WebCommand::new(approved_hosts, search));
     if let Some(docs) = docs {
         commands.register(docs);
@@ -512,11 +507,9 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         sandbox.clone(),
         confirmation_gate.clone(),
     ));
-    commands.register(WmCommand::new(
-        window_manager,
-        confirmation_gate,
-        approved_apps,
-    ));
+    if let Some(wm) = WmCommand::new(compositor, confirmation_gate, approved_apps) {
+        commands.register(wm);
+    }
     commands
 }
 

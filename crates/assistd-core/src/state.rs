@@ -283,7 +283,7 @@ impl AppState {
             vision_revalidator: subsystems.vision_revalidator.clone(),
             voice: Arc::clone(&subsystems.voice),
             voice_gate,
-            window_manager: Arc::clone(&subsystems.window_manager),
+            compositor: subsystems.compositor.clone(),
             embedder: Arc::clone(&memory.embedder),
             recall: Arc::clone(&memory.recall),
             embedding_cfg: memory.embedding_cfg.clone(),
