@@ -24,6 +24,35 @@ guides have the config snippets.
 - Bind `listen-toggle`, `voice-toggle` and `voice-skip` the same way
   if you want them; they act on press only.
 
+## What each compositor offers
+
+The key bindings above work anywhere. What the model can do with your
+windows depends on the compositor, and it is only offered what yours
+can do: `wm` lists the subcommands that work, and is absent where none
+does.
+
+| Session | Window control | Launching | Focus report |
+|---|---|---|---|
+| i3 | yes | yes | yes |
+| Sway | yes | yes | yes |
+| Hyprland | no | no | yes, through `hyprctl` |
+| Another X11 window manager | no | no | yes, with `xdotool` installed |
+| Another Wayland compositor | no | no | no |
+
+The first three are the values of `compositor.type`, which `auto`
+detects. The last two are what a session gets when it finds none of
+them.
+
+- **Window control** is `wm list`, `focus`, `move`, `resize`,
+  `workspaces`, `outputs` and `layout`.
+- **Launching** is `wm open`, and with it a spoken reply puts its
+  detail on screen instead of offering to.
+- **Focus report** is the focused window in each turn's context,
+  `wm active`, and `screenshot --focused`.
+
+`screenshot` of the whole screen or of one monitor needs none of
+these: it runs `maim` on X11 and `grim` on Wayland.
+
 ## What the commands do
 
 - **`assistd daemon`** must be running; `assistd chat` and

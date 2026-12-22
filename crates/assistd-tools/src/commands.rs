@@ -35,7 +35,7 @@ pub use docs::DocsCommand;
 pub use echo::EchoCommand;
 pub use ls::LsCommand;
 pub use program::ProgramCommand;
-pub use screenshot::{ScreenshotCommand, ScreenshotPolicyCfg};
+pub use screenshot::ScreenshotCommand;
 pub use search::{SavedSessions, SearchCommand, Searched};
 pub use see::SeeCommand;
 pub use web::WebCommand;
@@ -44,8 +44,8 @@ pub use write::{WriteCommand, WritePolicyCfg};
 
 #[cfg(test)]
 pub(crate) use test_support::{
-    FixedEmbedder, RecordingGate, hold_fifo_open, make_fifo, permissive_write, probed_sandbox,
-    register_test_readers, test_cat, test_registry, test_registry_in, test_sandbox,
+    FixedEmbedder, RecordingGate, StubWm, hold_fifo_open, make_fifo, permissive_write,
+    probed_sandbox, register_test_readers, test_cat, test_registry, test_registry_in, test_sandbox,
     test_screenshot, test_see, test_wm,
 };
 

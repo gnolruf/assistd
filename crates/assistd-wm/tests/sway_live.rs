@@ -16,16 +16,18 @@ use tokio::sync::watch;
 async fn connects_and_passes_shared_assertions() {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let (wm, handle) = assistd_wm::start(Compositor::Sway, shutdown_rx).await;
+    let (wm, handle) = assistd_wm::start(Some(Compositor::Sway), shutdown_rx).await;
     let handle = handle.expect("sway backend did not start; is sway running and $SWAYSOCK set?");
 
     common::assert_is_connected(&wm);
     common::assert_focused_window_present(&wm).await;
-    common::assert_focused_context_agrees(&wm).await;
     common::assert_at_least_one_workspace_focused(&wm).await;
     common::assert_focused_window_in_list_windows(&wm).await;
 
     let outputs = wm
+        .windows
+        .as_ref()
+        .expect("window control")
         .list_outputs()
         .await
         .expect("sway list_outputs query failed");

@@ -1,5 +1,5 @@
-//! Window manager integration: the [`WindowManager`] trait, and [`start`],
-//! which runs the i3 or Sway backend that implements it over IPC.
+//! Window manager integration: the abilities a compositor can have, each a
+//! trait, and [`start`], which hands out the ones the running session has.
 
 use std::convert::Infallible;
 use std::fmt;
@@ -13,21 +13,25 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 pub mod criteria;
+mod display;
 pub mod error;
+mod hyprland;
 #[cfg(feature = "i3")]
 mod i3;
 #[cfg(any(feature = "i3", feature = "sway"))]
 mod ipc_backend;
+mod query;
 #[cfg(any(feature = "i3", feature = "sway"))]
 pub(crate) mod snapshot;
 #[cfg(feature = "sway")]
 mod sway;
+mod x11;
 
+pub use display::DisplayServer;
 pub use error::{TransportError, WmError, WmResult};
 
-/// Per-call IPC timeout, so a wedged compositor cannot block a request
+/// Per-call timeout, so a wedged compositor cannot block a request
 /// indefinitely.
-#[cfg(any(feature = "i3", feature = "sway"))]
 pub(crate) const WM_IPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// `WM_CLASS` values of known terminal emulators, matched
@@ -205,7 +209,7 @@ impl ExecCommand {
 #[error("a double quote or control character cannot be passed through the compositor")]
 pub struct UnquotableCommand;
 
-/// One row of [`WindowManager::list_windows`].
+/// One row of [`WindowControl::list_windows`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     pub id: WindowId,
@@ -217,7 +221,7 @@ pub struct Window {
     pub workspace: Option<String>,
 }
 
-/// One row of [`WindowManager::list_workspaces`].
+/// One row of [`WindowControl::list_workspaces`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceInfo {
     /// `-1` when the workspace name does not begin with a number.
@@ -230,7 +234,7 @@ pub struct WorkspaceInfo {
     pub output: String,
 }
 
-/// One row of [`WindowManager::list_outputs`].
+/// One row of [`WindowControl::list_outputs`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutputInfo {
     /// Connector name (e.g. `"DP-1"`).
@@ -337,37 +341,55 @@ impl FromStr for Layout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParseLayoutError;
 
-/// Focused window and workspace, read from the backend's event cache.
-/// Fields are independently optional since each arrives in its own event.
+/// Focused window and workspace. Fields are independently optional since
+/// a backend may learn each from a different event.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FocusedWindowContext {
     pub id: Option<WindowId>,
-    /// X11 `WM_CLASS`, or `app_id` on Wayland-native Sway.
+    /// X11 `WM_CLASS`, or `app_id` on a Wayland-native window.
     pub class: Option<String>,
     /// `_NET_WM_NAME` / `WM_NAME`.
     pub title: Option<String>,
     pub workspace: Option<String>,
 }
 
-/// True when `class` is a known terminal emulator.
-pub fn is_terminal_class(class: &str) -> bool {
-    TERMINAL_CLASSES
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(class))
+/// A rectangle in the display server's layout coordinates, which span
+/// every output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
-/// Async interface to a window manager. Each method is one IPC call; one
-/// that times out returns [`WmError::Timeout`] and triggers reconnection.
+/// Something a compositor may be able to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ability {
+    WindowControl,
+    Launching,
+    FocusReport,
+}
+
+impl fmt::Display for Ability {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Ability::WindowControl => "window control",
+            Ability::Launching => "application launching",
+            Ability::FocusReport => "focus report",
+        })
+    }
+}
+
+/// Listing and arranging windows. Each method is one IPC call; one that
+/// times out returns [`WmError::Timeout`] and triggers reconnection.
 #[async_trait]
-pub trait WindowManager: fmt::Debug + Send + Sync + 'static {
+pub trait WindowControl: fmt::Debug + Send + Sync + 'static {
     /// Focus the window with the given id.
     async fn focus(&self, window: &WindowId) -> WmResult<()>;
 
     /// Move the window to the given workspace.
     async fn move_to_workspace(&self, window: &WindowId, workspace: &WorkspaceId) -> WmResult<()>;
-
-    /// The focused window, or `None` when nothing holds focus.
-    async fn focused_window(&self) -> WmResult<Option<WindowId>>;
 
     /// Enumerate every mapped window the compositor knows about.
     async fn list_windows(&self) -> WmResult<Vec<Window>>;
@@ -375,9 +397,8 @@ pub trait WindowManager: fmt::Debug + Send + Sync + 'static {
     /// Enumerate every workspace the compositor knows about.
     async fn list_workspaces(&self) -> WmResult<Vec<WorkspaceInfo>>;
 
-    /// Snapshot of the focused window and active workspace. `Ok(None)`
-    /// when nothing is focused.
-    async fn focused_context(&self) -> WmResult<Option<FocusedWindowContext>>;
+    /// Enumerate every output the compositor knows about.
+    async fn list_outputs(&self) -> WmResult<Vec<OutputInfo>>;
 
     /// Resize the window's width by `pixels`.
     async fn resize_width(
@@ -389,89 +410,100 @@ pub trait WindowManager: fmt::Debug + Send + Sync + 'static {
 
     /// Set the layout of the focused container.
     async fn set_layout(&self, layout: Layout) -> WmResult<()>;
+}
 
+/// Starting programs through the compositor.
+#[async_trait]
+pub trait Launcher: fmt::Debug + Send + Sync + 'static {
     /// Run `command` through the compositor's shell, detached from this
     /// process, after switching to `workspace` when given.
     async fn exec(&self, workspace: Option<&WorkspaceId>, command: &ExecCommand) -> WmResult<()>;
 
-    /// Enumerate every output the compositor knows about.
-    async fn list_outputs(&self) -> WmResult<Vec<OutputInfo>>;
-
-    /// Whether the backend is connected to a compositor.
+    /// Whether a launch would reach the compositor now.
     fn is_connected(&self) -> bool;
 }
 
-/// Placeholder [`WindowManager`] that refuses every operation.
-#[derive(Debug)]
-pub struct NoWindowManager;
-
+/// Reporting which window has focus.
 #[async_trait]
-impl WindowManager for NoWindowManager {
-    async fn focus(&self, _window: &WindowId) -> WmResult<()> {
-        Err(WmError::Disconnected)
+pub trait FocusReport: fmt::Debug + Send + Sync + 'static {
+    /// The focused window and active workspace. `Ok(None)` when nothing
+    /// is focused.
+    async fn focused_context(&self) -> WmResult<Option<FocusedWindowContext>>;
+
+    /// Where the focused window is on screen. `Ok(None)` when nothing is
+    /// focused.
+    async fn focused_rect(&self) -> WmResult<Option<Rect>>;
+}
+
+/// What the running session offers: its display server, and one object
+/// per ability its compositor has. An ability it lacks is `None`.
+#[derive(Debug, Clone)]
+pub struct Abilities {
+    /// The compositor as a message names it, e.g. `"Sway"`.
+    pub name: &'static str,
+    /// `None` when the session has no display server.
+    pub display: Option<DisplayServer>,
+    pub windows: Option<Arc<dyn WindowControl>>,
+    pub launcher: Option<Arc<dyn Launcher>>,
+    pub focus: Option<Arc<dyn FocusReport>>,
+}
+
+impl Abilities {
+    /// A session with no display server, which offers nothing.
+    pub fn none() -> Self {
+        Self::bare("this session", None)
     }
-    async fn move_to_workspace(
-        &self,
-        _window: &WindowId,
-        _workspace: &WorkspaceId,
-    ) -> WmResult<()> {
-        Err(WmError::Disconnected)
+
+    pub fn has(&self, ability: Ability) -> bool {
+        match ability {
+            Ability::WindowControl => self.windows.is_some(),
+            Ability::Launching => self.launcher.is_some(),
+            Ability::FocusReport => self.focus.is_some(),
+        }
     }
-    async fn focused_window(&self) -> WmResult<Option<WindowId>> {
-        Ok(None)
-    }
-    async fn list_windows(&self) -> WmResult<Vec<Window>> {
-        Err(WmError::Disconnected)
-    }
-    async fn list_workspaces(&self) -> WmResult<Vec<WorkspaceInfo>> {
-        Err(WmError::Disconnected)
-    }
-    async fn focused_context(&self) -> WmResult<Option<FocusedWindowContext>> {
-        Ok(None)
-    }
-    async fn resize_width(
-        &self,
-        _window: &WindowId,
-        _direction: ResizeDir,
-        _pixels: u32,
-    ) -> WmResult<()> {
-        Err(WmError::Disconnected)
-    }
-    async fn set_layout(&self, _layout: Layout) -> WmResult<()> {
-        Err(WmError::Disconnected)
-    }
-    async fn exec(&self, _workspace: Option<&WorkspaceId>, _command: &ExecCommand) -> WmResult<()> {
-        Err(WmError::Disconnected)
-    }
-    async fn list_outputs(&self) -> WmResult<Vec<OutputInfo>> {
-        Err(WmError::Disconnected)
-    }
-    fn is_connected(&self) -> bool {
-        false
+
+    fn bare(name: &'static str, display: Option<DisplayServer>) -> Self {
+        Self {
+            name,
+            display,
+            windows: None,
+            launcher: None,
+            focus: None,
+        }
     }
 }
 
-/// Start the backend for `compositor` with its reconnecting supervisor.
-/// A compositor with no backend in this build yields [`NoWindowManager`]
-/// and no handle; one that cannot be reached yet starts disconnected.
+/// True when `class` is a known terminal emulator.
+pub fn is_terminal_class(class: &str) -> bool {
+    TERMINAL_CLASSES
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(class))
+}
+
+/// Hand out the abilities of `compositor`, or with `None` those of any
+/// session on the display server the environment names. An IPC backend
+/// starts disconnected when the compositor cannot be reached yet.
 pub async fn start(
-    compositor: Compositor,
+    compositor: Option<Compositor>,
     shutdown: watch::Receiver<bool>,
-) -> (Arc<dyn WindowManager>, Option<WmHandle>) {
-    connect(compositor, shutdown).await
+) -> (Abilities, Option<WmHandle>) {
+    match compositor {
+        Some(compositor) => connect(compositor, shutdown).await,
+        None => (unnamed_session(), None),
+    }
 }
 
 #[cfg(any(feature = "i3", feature = "sway"))]
 async fn connect(
     compositor: Compositor,
     shutdown: watch::Receiver<bool>,
-) -> (Arc<dyn WindowManager>, Option<WmHandle>) {
+) -> (Abilities, Option<WmHandle>) {
     match compositor {
         #[cfg(feature = "i3")]
         Compositor::I3 => ipc_backend::start_or_disconnected(i3::I3Ipc, shutdown).await,
         #[cfg(feature = "sway")]
         Compositor::Sway => ipc_backend::start_or_disconnected(sway::SwayIpc, shutdown).await,
-        other => without_backend(other),
+        other => (without_ipc_backend(other), None),
     }
 }
 
@@ -479,26 +511,40 @@ async fn connect(
 fn connect(
     compositor: Compositor,
     _shutdown: watch::Receiver<bool>,
-) -> std::future::Ready<(Arc<dyn WindowManager>, Option<WmHandle>)> {
-    std::future::ready(without_backend(compositor))
+) -> std::future::Ready<(Abilities, Option<WmHandle>)> {
+    std::future::ready((without_ipc_backend(compositor), None))
 }
 
-fn without_backend(compositor: Compositor) -> (Arc<dyn WindowManager>, Option<WmHandle>) {
+fn without_ipc_backend(compositor: Compositor) -> Abilities {
     match compositor {
-        Compositor::I3 => tracing::warn!(
-            target: "assistd::wm",
-            "i3 backend not compiled into this build (feature `i3`); window operations disabled"
-        ),
-        Compositor::Sway => tracing::warn!(
-            target: "assistd::wm",
-            "sway backend not compiled into this build (feature `sway`); window operations disabled"
-        ),
-        Compositor::Hyprland => tracing::info!(
-            target: "assistd::wm",
-            "no hyprland backend; window operations disabled"
-        ),
+        Compositor::I3 => {
+            tracing::warn!(
+                target: "assistd::wm",
+                "i3 backend not compiled into this build (feature `i3`); window control disabled"
+            );
+            x11::abilities()
+        }
+        Compositor::Sway => {
+            tracing::warn!(
+                target: "assistd::wm",
+                "sway backend not compiled into this build (feature `sway`); window control disabled"
+            );
+            wayland_session()
+        }
+        Compositor::Hyprland => hyprland::abilities(),
     }
-    (Arc::new(NoWindowManager), None)
+}
+
+fn unnamed_session() -> Abilities {
+    match DisplayServer::detect() {
+        Some(DisplayServer::X11) => x11::abilities(),
+        Some(DisplayServer::Wayland) => wayland_session(),
+        None => Abilities::none(),
+    }
+}
+
+fn wayland_session() -> Abilities {
+    Abilities::bare("this Wayland session", Some(DisplayServer::Wayland))
 }
 
 #[cfg(test)]

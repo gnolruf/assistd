@@ -15,7 +15,7 @@ use assistd_tools::{
 };
 use assistd_utils::child_server::ChildServerStatus;
 use assistd_utils::readiness::ReadinessCell;
-use assistd_wm::WindowManager;
+use assistd_wm::Abilities;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
@@ -51,7 +51,7 @@ pub(super) struct ToolDeps<'a> {
     pub memory: &'a MemorySubsystem,
     pub embed: &'a EmbeddingHandles,
     pub current_session: watch::Receiver<SessionId>,
-    pub window_manager: Arc<dyn WindowManager>,
+    pub compositor: Abilities,
     pub web_search: Arc<ReadinessCell<ChildServerStatus>>,
     pub relay: RelayDeps,
 }
@@ -104,7 +104,7 @@ pub(super) fn init(
         embedder: deps.embed.embedder.clone(),
         semantic: deps.embed.semantic_store.clone(),
         current_session: deps.current_session,
-        window_manager: deps.window_manager,
+        compositor: deps.compositor,
         web_search: deps.web_search,
         relay: deps.relay,
         agents: load_agents(config, config_path),

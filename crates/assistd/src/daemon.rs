@@ -162,7 +162,7 @@ async fn start(
             memory: &memory,
             embed: &embed,
             current_session: session_ctx.session_updates(),
-            window_manager: window.manager.clone(),
+            compositor: window.abilities.clone(),
             web_search: web_search.clone(),
             relay,
         },
@@ -175,7 +175,7 @@ async fn start(
 
     let watched_paths = tools.watched_paths();
     let subsystems = Subsystems::new(llm, presence.clone(), tools.registry, voice.clone())
-        .with_window_manager(window.manager.clone())
+        .with_compositor(window.abilities.clone())
         .with_vision_revalidator(vision_revalidator.clone())
         .with_mcp_servers(tools.mcp_servers, tools.mcp_fleet.clone())
         .with_web_search(web_search)

@@ -1,93 +1,23 @@
 use std::path::PathBuf;
 
 use assistd_ipc::PermissionMode;
-use assistd_wm::{
-    ExecCommand, FocusedWindowContext, Layout, OutputInfo, ResizeDir, Window, WindowId, WmResult,
-    WorkspaceId, WorkspaceInfo,
-};
-use parking_lot::Mutex;
+use assistd_wm::{Abilities, OutputInfo, ResizeDir, Window, WindowId, WorkspaceId};
 
 use super::desktop_entry::{DesktopEntry, Executable};
 use super::*;
 use crate::TurnContext;
 use crate::command::run_rendered;
 use crate::commands::test_support::router_in;
-use crate::commands::{RecordingGate, test_wm};
+use crate::commands::{RecordingGate, StubWm, test_wm};
 use crate::policy::IpcConfirmationGate;
 
 fn id(n: u64) -> WindowId {
     WindowId::new(n).expect("test ids are non-zero")
 }
 
-/// [`WindowManager`] fixture recording every mutating call.
-#[derive(Debug, Default)]
-struct StubWm {
-    windows: Vec<Window>,
-    outputs: Vec<OutputInfo>,
-    focus_calls: Mutex<Vec<WindowId>>,
-    move_calls: Mutex<Vec<(WindowId, WorkspaceId)>>,
-    resize_calls: Mutex<Vec<(WindowId, ResizeDir, u32)>>,
-    layout_calls: Mutex<Vec<Layout>>,
-}
-
-impl StubWm {
-    fn no_backend_calls(&self) -> bool {
-        self.focus_calls.lock().is_empty()
-            && self.move_calls.lock().is_empty()
-            && self.resize_calls.lock().is_empty()
-            && self.layout_calls.lock().is_empty()
-    }
-}
-
-#[async_trait]
-impl WindowManager for StubWm {
-    async fn focus(&self, window: &WindowId) -> WmResult<()> {
-        self.focus_calls.lock().push(*window);
-        Ok(())
-    }
-    async fn move_to_workspace(&self, window: &WindowId, workspace: &WorkspaceId) -> WmResult<()> {
-        self.move_calls.lock().push((*window, workspace.clone()));
-        Ok(())
-    }
-    async fn focused_window(&self) -> WmResult<Option<WindowId>> {
-        Ok(None)
-    }
-    async fn focused_context(&self) -> WmResult<Option<FocusedWindowContext>> {
-        Ok(None)
-    }
-    async fn list_windows(&self) -> WmResult<Vec<Window>> {
-        Ok(self.windows.clone())
-    }
-    async fn list_workspaces(&self) -> WmResult<Vec<WorkspaceInfo>> {
-        Ok(Vec::new())
-    }
-    async fn resize_width(
-        &self,
-        window: &WindowId,
-        direction: ResizeDir,
-        pixels: u32,
-    ) -> WmResult<()> {
-        self.resize_calls.lock().push((*window, direction, pixels));
-        Ok(())
-    }
-    async fn set_layout(&self, layout: Layout) -> WmResult<()> {
-        self.layout_calls.lock().push(layout);
-        Ok(())
-    }
-    async fn exec(&self, _workspace: Option<&WorkspaceId>, _command: &ExecCommand) -> WmResult<()> {
-        Ok(())
-    }
-    async fn list_outputs(&self) -> WmResult<Vec<OutputInfo>> {
-        Ok(self.outputs.clone())
-    }
-    fn is_connected(&self) -> bool {
-        true
-    }
-}
-
-async fn run_wm(wm: Arc<dyn WindowManager>, args: &[&str]) -> CommandOutput {
+async fn run_wm(abilities: Abilities, args: &[&str]) -> CommandOutput {
     run_rendered(
-        &test_wm(wm),
+        &test_wm(abilities),
         CommandInput {
             args: args.iter().copied().map(Word::bare).collect(),
             stdin: None,
@@ -96,6 +26,47 @@ async fn run_wm(wm: Arc<dyn WindowManager>, args: &[&str]) -> CommandOutput {
         },
     )
     .await
+}
+
+fn wm_asking(gate: Arc<dyn ConfirmationGate>, approved: Arc<Approvals>) -> WmCommand {
+    WmCommand::new(Arc::<StubWm>::default().abilities(), gate, approved)
+        .expect("an ability to offer")
+}
+
+#[tokio::test]
+async fn only_the_subcommands_the_compositor_has_abilities_for_are_offered() {
+    let stub = Arc::<StubWm>::default();
+    let reporting_focus_only = Abilities {
+        name: "Hyprland",
+        windows: None,
+        launcher: None,
+        ..stub.abilities()
+    };
+    let wm = test_wm(reporting_focus_only.clone());
+    assert_eq!(wm.usage().synopsis, "<active> [args...]");
+    let help = wm.help();
+    for absent in ["wm list", "move <id>", "open ["] {
+        assert!(!help.contains(absent), "{absent:?} in {help}");
+    }
+
+    let out = run_wm(reporting_focus_only, &["move", "42", "3"]).await;
+    assert_eq!(out.exit_code, 2);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "[error] wm: move: Hyprland has no window control. Available: active\n"
+    );
+    assert!(stub.no_backend_calls());
+
+    let unoffered = WmCommand::new(
+        Abilities::none(),
+        RecordingGate::new(true),
+        Arc::new(Approvals::unsaved()),
+    );
+    assert!(unoffered.is_none());
+    assert_eq!(
+        test_wm(stub.abilities()).usage().synopsis,
+        "<focus|move|open|active|resize|list|workspaces|outputs|layout> [args...]"
+    );
 }
 
 #[tokio::test]
@@ -130,7 +101,7 @@ async fn malformed_arguments_are_rejected_before_the_backend() {
     ];
     for (args, stderr) in cases {
         let stub = Arc::new(StubWm::default());
-        let out = run_wm(stub.clone(), args).await;
+        let out = run_wm(stub.abilities(), args).await;
         assert_eq!(out.exit_code, 2, "{args:?}");
         assert_eq!(String::from_utf8_lossy(&out.stderr), stderr, "{args:?}");
         assert!(stub.no_backend_calls(), "{args:?}");
@@ -140,7 +111,7 @@ async fn malformed_arguments_are_rejected_before_the_backend() {
 #[tokio::test]
 async fn resize_dispatches_typed_args() {
     let stub = Arc::new(StubWm::default());
-    let out = run_wm(stub.clone(), &["resize", "42", "grow", "50"]).await;
+    let out = run_wm(stub.abilities(), &["resize", "42", "grow", "50"]).await;
     assert_eq!(out.exit_code, 0);
     assert_eq!(*stub.resize_calls.lock(), [(id(42), ResizeDir::Grow, 50)]);
 }
@@ -216,11 +187,7 @@ fn open_options_must_precede_the_application() {
 #[tokio::test]
 async fn a_file_in_place_of_the_application_always_asks_and_is_named_in_the_prompt() {
     let gate = RecordingGate::new(true);
-    let cmd = WmCommand::new(
-        Arc::new(StubWm::default()),
-        gate.clone(),
-        Arc::new(Approvals::unsaved()),
-    );
+    let cmd = wm_asking(gate.clone(), Arc::new(Approvals::unsaved()));
     for (words, subject) in [
         (
             &["~/notes/report.md"][..],
@@ -255,7 +222,7 @@ async fn approved_apps_skip_the_prompt_only_when_launched_without_targets_or_cwd
         .approve("/usr/share/applications/viewer.desktop -> /usr/bin/viewer")
         .await
         .expect("unsaved approvals never fail");
-    let cmd = WmCommand::new(Arc::new(StubWm::default()), gate.clone(), approved);
+    let cmd = wm_asking(gate.clone(), approved);
     let confirmed = async |args: &[&str]| {
         let args = open_args(args);
         let launch = PreparedLaunch::new(viewer("viewer %F"), pinned(), &args).expect("launchable");
@@ -288,7 +255,7 @@ async fn an_approval_holds_only_for_the_program_it_was_given_with() {
     ] {
         approved.approve(key).await.expect("unsaved");
     }
-    let cmd = WmCommand::new(Arc::new(StubWm::default()), gate.clone(), approved);
+    let cmd = wm_asking(gate.clone(), approved);
     let args = open_args(&["viewer"]);
     let writable = PathBuf::from("/home/me/bin/viewer");
     for (executable, always_allow, unattended_never) in [
@@ -331,8 +298,7 @@ async fn an_approval_holds_only_for_the_program_it_was_given_with() {
 
 #[tokio::test]
 async fn a_target_for_an_app_that_takes_urls_asks_even_in_auto_mode() {
-    let cmd = WmCommand::new(
-        Arc::new(StubWm::default()),
+    let cmd = wm_asking(
         Arc::new(IpcConfirmationGate),
         Arc::new(Approvals::unsaved()),
     );
@@ -377,7 +343,7 @@ async fn list_emits_tsv_sorted_by_workspace_then_app() {
         ],
         ..Default::default()
     });
-    let out = run_wm(stub, &["list"]).await;
+    let out = run_wm(stub.abilities(), &["list"]).await;
     assert_eq!(out.exit_code, 0);
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
@@ -408,7 +374,7 @@ async fn outputs_emits_tsv_sorted_by_name() {
         ],
         ..Default::default()
     });
-    let out = run_wm(stub, &["outputs"]).await;
+    let out = run_wm(stub.abilities(), &["outputs"]).await;
     assert_eq!(out.exit_code, 0);
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),

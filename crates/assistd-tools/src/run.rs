@@ -54,7 +54,7 @@ fn build_description(
     desc.push_str(
         "Execute a shell-style command line in the daemon's working \
          directory. The commands listed below exist only as the first word \
-         of this tool's `command` string, e.g. {\"command\": \"wm list\"}; \
+         of this tool's `command` string, e.g. {\"command\": \"ls ~\"}; \
          they are not tools and cannot be called by name. Every other entry \
          in the tool list is a separate tool with its own arguments. \
          Supports pipelines (|), and/or (&&, ||), sequencing (;), `~` and \

@@ -74,7 +74,7 @@ flowchart TB
 | `assistd-tools`  | `Tool` and `Command` traits, registries, `RunTool`, all built-in commands, policy gates.             | `config`, `embed`, `memory`, `ipc`, `search`, `wm`, `utils`                      |
 | `assistd-utils`  | Shared helpers: backoff + `RestartPolicy`, the `backlog` loop that drains stored rows lacking their result, the allowlist of environment variables a child may inherit, tilde expansion, `human_size`, Hugging Face file IDs, binary-content sniffing, non-blocking regular-file open, size-capped HTTP body reads, public-address classification and the `FilteredResolver` that drops non-public DNS answers, `find_program` (a `PATH` lookup that says why a program cannot be run), the chat-template token list and its neutraliser for text and JSON, terminal-safe escaping of daemon-supplied text, child-output line forwarding, `/proc` listener ownership, `ProcessGroup`, `ReadinessCell` for subsystems that start in the background, the `ChildServer` supervisor, and the `pipe_worker` supervisor and pending-reply map the extraction and voice workers run under. | none                                                                             |
 | `assistd-voice`  | `VoiceInput` (Parakeet STT, Silero VAD and wake-phrase keyword spotting through sherpa-onnx) + `VoiceOutput` (sherpa-onnx TTS, played through rodio) + per-sentence `SpeakDecision` + the Hugging Face downloader that caches their models, run in a supervised `voice-worker` child behind daemon-side proxies. | `config`, `ipc`, `utils`                                                         |
-| `assistd-wm`     | `WindowManager` trait + i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) backends, plus `NoWindowManager`. | `config`, `utils`                                                                |
+| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools. | `config`, `utils`                                                                |
 
 `utils` sits at the bottom with no internal dependencies; `config`
 and `ipc` build only on it, and most other crates build on those
@@ -2258,21 +2258,42 @@ ended, and the next sentence reopens the device. Tunables live in
 
 ### Window manager (`assistd-wm`)
 
-Pure abstraction over the compositor IPC. The daemon optionally
-queries the active window at the start of each turn (title + class +
-workspace) and folds it into that turn's user message, inside a
-delimited context block labelled as untrusted, so the model knows
-what you're looking at. Titles are application-controlled (a web
-page sets its tab's title), so they are flattened to one bounded
-line and any copy of the block's delimiters inside them is
-neutralised before the text reaches the model. The `wm` command surfaces this same backend
-to the model as a tool: `run wm list`, `run wm focus 'firefox'`, and
-similar.
+What a compositor can do differs from one to the next, so each ability
+is a trait of its own: `WindowControl` (list, focus, move, resize,
+layout), `Launcher` (start a program through the compositor) and
+`FocusReport` (which window has focus, and where it is). `start`
+returns an `Abilities` value holding one `Option<Arc<dyn …>>` per
+ability, with the compositor's name and the display server. Code that
+holds an object can call it; code that got `None` has nothing to call,
+so no caller checks a flag first and no backend carries a method it
+cannot perform. The [abilities table](wm/README.md#what-each-compositor-offers)
+says which compositor has which.
 
-If neither i3 nor Sway is reachable (no compositor running, or
-running an unsupported one like Hyprland today), `NoWindowManager`
-returns convention-compliant errors so commands fail gracefully
-instead of panicking.
+`Compositor` is matched in two places only: `assistd-config`, which
+resolves `auto`, and `assistd-wm`, which chooses what to hand out.
+Everything else asks `Abilities`. A new compositor-specific ability is
+a new trait and a new field there, present on the compositors that
+have it.
+
+The tools offer what is present. `wm` builds its summary, usage and
+subcommand list from the abilities, and is not registered when there
+are none; a subcommand the compositor lacks exits with one line naming
+the compositor and the missing ability. `screenshot` picks its capture
+tool from the display server and offers `--focused` when there is a
+focus report.
+
+With a focus report, the daemon reads the focused window at the start
+of each turn (title + class + workspace) and folds it into that turn's
+user message, inside a delimited context block labelled as untrusted,
+so the model knows what you're looking at. Titles are
+application-controlled (a web page sets its tab's title), so they are
+flattened to one bounded line and any copy of the block's delimiters
+inside them is neutralised before the text reaches the model.
+
+The i3 and Sway backends keep one command connection and one event
+stream under a supervisor that reconnects with backoff. While it is
+down, their calls fail with `WmError::Disconnected` and the tools say
+the compositor is not connected.
 
 ### MCP (`assistd-mcp`)
 

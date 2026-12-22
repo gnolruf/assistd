@@ -9,7 +9,10 @@ use swayipc_async::{
 
 use crate::ipc_backend::{IpcEvent, IpcProtocol, NodeIdentity, OpLabels};
 use crate::snapshot::WindowChangeKind;
-use crate::{OutputInfo, TransportError, Window, WindowId, WmError, WmResult, WorkspaceInfo};
+use crate::{
+    DisplayServer, OutputInfo, Rect, TransportError, Window, WindowId, WmError, WmResult,
+    WorkspaceInfo,
+};
 
 pub(crate) struct SwayIpc;
 
@@ -18,7 +21,8 @@ impl IpcProtocol for SwayIpc {
     type Events = EventStream;
     type Node = Node;
 
-    const NAME: &'static str = "sway";
+    const NAME: &'static str = "Sway";
+    const DISPLAY: DisplayServer = DisplayServer::Wayland;
     const OPS: OpLabels = OpLabels {
         run_command: "sway RUN_COMMAND",
         get_tree: "sway GET_TREE",
@@ -116,6 +120,15 @@ impl IpcProtocol for SwayIpc {
                 .clone()
                 .or_else(|| props.and_then(|props| props.title.clone())),
         }
+    }
+
+    fn rect(node: &Node) -> Option<Rect> {
+        Some(Rect {
+            x: node.rect.x,
+            y: node.rect.y,
+            width: u32::try_from(node.rect.width).ok()?,
+            height: u32::try_from(node.rect.height).ok()?,
+        })
     }
 
     fn collect_windows(tree: &Node) -> Vec<Window> {

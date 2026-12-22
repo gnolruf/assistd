@@ -17,7 +17,7 @@ use assistd_llm::{LlmBackend, LlmError, LlmEvent, SlotAssignment};
 use assistd_memory::{PersistedMessage, RecallStore, SessionId};
 use assistd_tools::{ConfirmRouter, HostReads, SpareLanes, ToolCatalog, TurnContext, VoiceGate};
 use assistd_voice::VoiceManager;
-use assistd_wm::WindowManager;
+use assistd_wm::Abilities;
 
 use super::branches::BranchService;
 use super::chat_focus::ChatFocusSlot;
@@ -186,7 +186,7 @@ pub(super) struct TurnDeps {
     pub(super) vision_revalidator: Option<Arc<VisionRevalidator>>,
     pub(super) voice: Arc<VoiceManager>,
     pub(super) voice_gate: Arc<VoiceConfirmationGate>,
-    pub(super) window_manager: Arc<dyn WindowManager>,
+    pub(super) compositor: Abilities,
     pub(super) embedder: Arc<EmbedderHandle>,
     pub(super) recall: Arc<dyn RecallStore>,
     pub(super) embedding_cfg: EmbeddingConfig,
