@@ -11,10 +11,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::warn;
 
+use assistd_ipc::Question;
 use assistd_llm::{LlamaClientError, LlmError};
 use assistd_tools::MountedInput;
 use assistd_tools::policy::on_blocking_pool;
-use assistd_utils::text::{human_size, is_format, is_line_separator, neutralise_template_tokens};
+use assistd_utils::text::{
+    collapse_whitespace, human_size, is_format, is_line_separator, neutralise_template_tokens,
+};
 
 use super::answers::{create_saved_file, kept_out_dir};
 use super::artifacts::OutFiles;
@@ -30,6 +33,13 @@ const PARTIAL_ADVICE: &str = "[a report above is partial: its `stopped` line say
      holds the last text the sub-agent wrote. Use: `continue` with the name on its \
      `continue` line to have that sub-agent go on, or build on the text and on its file, \
      rather than relaying the same task again]";
+
+/// Follows the reports a call returns when a run among them stopped at questions.
+const ASKING_ADVICE: &str = "[a report above is asking: its sub-agent stopped at the \
+     questions under its `status` line and has not finished its task. Answer the ones you \
+     can from what you know and `raise` the rest. Then use: `continue` with the name on its \
+     `continue` line and every answer as `task`, and it goes on from them. Do that before \
+     you resume its plan or relay the steps that wait on it]";
 
 /// Follows the reports a call returns when a run among them compacted its history.
 const COMPACTED_ADVICE: &str = "[a report above has a `compacted` line: its sub-agent \
@@ -100,10 +110,14 @@ pub(super) enum RelayStatus {
     Done,
     /// The run reported less than a finished answer.
     Partial(Shortfall),
+    /// The run stopped at these questions for the agent that set its task, never none,
+    /// and goes on once it is continued with the answers.
+    Asking(Vec<Question>),
 }
 
 impl RelayStatus {
-    /// The report's `status` line, and under it a `stopped` line when the run fell short.
+    /// The report's `status` line, and under it a `stopped` line when the run fell short,
+    /// or each question with its options when it stopped to ask.
     fn lines(&self) -> String {
         match self {
             Self::Done => "status: done".to_string(),
@@ -112,6 +126,23 @@ impl RelayStatus {
                     "status: partial\nstopped: {}",
                     sanitised(&shortfall.reason())
                 )
+            }
+            Self::Asking(questions) => {
+                let mut lines = "status: asking".to_string();
+                for (number, question) in (1..).zip(questions) {
+                    let options: Vec<String> = question
+                        .options
+                        .iter()
+                        .map(|option| on_one_line(option))
+                        .collect();
+                    let _ = write!(
+                        lines,
+                        "\nquestion {number}: {}\n  options: {}",
+                        on_one_line(&question.text),
+                        options.join(" | ")
+                    );
+                }
+                lines
             }
         }
     }
@@ -289,6 +320,11 @@ impl RelayReport {
             answer,
             ..self
         }
+    }
+
+    /// Whether the run stopped at questions for the agent that set its task.
+    pub(super) fn asks(&self) -> bool {
+        matches!(self.status, RelayStatus::Asking(_))
     }
 
     /// The file on this machine the sub-agent's whole answer was saved to.
@@ -498,14 +534,17 @@ impl Returned {
             .fold(reports, |shown, advice| format!("{shown}\n\n{advice}"))
     }
 
-    /// What the caller can do about a report that stopped short and about one whose
-    /// run compacted its history, each said once however many reports it holds for.
+    /// What the caller can do about a report that stopped short, about one that asks and
+    /// about one whose run compacted its history, each said once however many reports it
+    /// holds for.
     fn advice(&self) -> impl Iterator<Item = &'static str> {
         let reports = || self.reports.iter().map(|shown| &shown.report);
         let partial = reports().any(|report| matches!(report.status, RelayStatus::Partial(_)));
+        let asking = reports().any(RelayReport::asks);
         let compacted = reports().any(|report| report.compactions > 0);
         [
             partial.then_some(PARTIAL_ADVICE),
+            asking.then_some(ASKING_ADVICE),
             compacted.then_some(COMPACTED_ADVICE),
         ]
         .into_iter()
@@ -572,8 +611,8 @@ fn shares_within(needs: &[u32], budget: u32) -> Vec<u32> {
 }
 
 /// The report of a run that ended with `outcome`, what it wrote saved to the new file
-/// `answer_file`. A run that failed after streaming text reports that text as partial; one
-/// that streamed none, or was cancelled, is an error.
+/// `answer_file`. A run that failed after streaming text reports that text as partial, and
+/// one that stopped to ask its questions; one that streamed none or was cancelled errors.
 pub(super) async fn report_of(
     outcome: AgentOutcome,
     answer_file: PathBuf,
@@ -587,6 +626,7 @@ pub(super) async fn report_of(
     let status = match end {
         AgentEnd::Answered => RelayStatus::Done,
         AgentEnd::ToolsWithdrawn => RelayStatus::Partial(Shortfall::ToolsWithdrawn),
+        AgentEnd::Asked(questions) => RelayStatus::Asking(questions),
         AgentEnd::Interrupted => return Err(SubAgentError::Cancelled),
         AgentEnd::Failed(error) if written.message.is_empty() => return Err(error.into()),
         AgentEnd::Failed(error) => {
@@ -732,6 +772,11 @@ pub(crate) fn quoted_between(header: &str, body: &str, footer: &str) -> String {
     }
     rendered.push_str(footer);
     rendered
+}
+
+/// `text` sanitised, with each run of whitespace, line breaks among it, as one space.
+fn on_one_line(text: &str) -> String {
+    collapse_whitespace(&sanitised(text))
 }
 
 pub(crate) fn sanitised(text: &str) -> String {

@@ -366,6 +366,19 @@ pub(super) fn end_agent_run(
     insert_summary(tx, run_id, record.summary.as_ref())
 }
 
+/// Store `handed_on` as what run `step` of stored call `call` hands on; nothing when no
+/// such run is stored.
+pub(super) fn hand_on_agent_run(
+    tx: &Transaction<'_>,
+    call: RelayCallId,
+    step: u32,
+    handed_on: &str,
+) -> rusqlite::Result<()> {
+    tx.prepare_cached("UPDATE agent_runs SET report = ?3 WHERE call_id = ?1 AND step = ?2")?
+        .execute(rusqlite::params![call.0, step, handed_on])?;
+    Ok(())
+}
+
 /// Store `runs` under `owner`'s call, numbering them from `first` in the order given,
 /// each that ended with its summary and its history, under whose tool results go the
 /// runs they started.

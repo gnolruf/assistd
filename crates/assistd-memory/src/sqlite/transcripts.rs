@@ -30,9 +30,9 @@ mod agent_runs;
 pub(super) use agent_runs::session_answer_files;
 use agent_runs::{
     ResultOwner, all_answer_files, begin_relay_call, branch_agent_runs,
-    branches_with_cut_off_relays, delete_unreferenced_calls, end_agent_run, insert_result_runs,
-    link_relay_call, plan_agent_runs, stored_relay_call, unanswered_calls, unnamed_answer_files,
-    unreferenced_answer_files,
+    branches_with_cut_off_relays, delete_unreferenced_calls, end_agent_run, hand_on_agent_run,
+    insert_result_runs, link_relay_call, plan_agent_runs, stored_relay_call, unanswered_calls,
+    unnamed_answer_files, unreferenced_answer_files,
 };
 
 /// The columns [`stored_message`] reads of a `messages` row `m`.
@@ -278,6 +278,19 @@ impl TranscriptStore for SqliteTranscriptStore {
     async fn end_agent_run(&self, call: RelayCallId, ended: EndedAgentRun) -> Result<()> {
         self.handle
             .write("end_agent_run", move |tx| end_agent_run(tx, call, ended))
+            .await
+    }
+
+    async fn hand_on_agent_run(
+        &self,
+        call: RelayCallId,
+        step: u32,
+        handed_on: String,
+    ) -> Result<()> {
+        self.handle
+            .write("hand_on_agent_run", move |tx| {
+                hand_on_agent_run(tx, call, step, &handed_on)
+            })
             .await
     }
 

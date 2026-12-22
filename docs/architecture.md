@@ -620,7 +620,10 @@ A call cut off, or one some of whose steps gave no report, says in its result
 what it is stored as, and `relay {"resume": N}` reads that call's stored
 arguments again as a new call. A step whose stored run reported, or a part of
 a map step expanded again, is handed on from its `report` without starting;
-[Resuming a plan](agents.md#resuming-a-plan) says which those are. At start
+[Resuming a plan](agents.md#resuming-a-plan) says which those are. A step that
+stopped at questions is not one of them until a follow-up has answered it:
+the kept `SubAgent` holds the step's call and number, and the follow-up's
+report is written over the step's `report` through `RelayLog::hand_on`. At start
 the daemon answers every tool call that a stored call's turn left without a
 result, as cut off, the `relay` among them naming its number.
 
@@ -661,7 +664,11 @@ withdrawn first (a repeated call or the step ceiling), one whose last step
 reached the output-token limit on every retry, whose message is then the
 longest of those attempts, and one that failed after some step streamed text,
 whose message is the text of the last step that did. A run that fails before
-any text is a failed tool result, as is one whose file cannot be saved.
+any text is a failed tool result, as is one whose file cannot be saved. A run
+that stopped at a `raise` is `asking`: under the status line come its
+questions, each on a `question` line with its options beneath, and the message
+is what its sub-agent wrote before the call
+([Questions for the user](#questions-for-the-user-raise)).
 A run whose history was compacted adds a `compacted` line under those with how
 many times, whatever its status: its answer was written from a summary of its
 own earlier steps, and the report is the only thing that leaves the run to say
@@ -1011,7 +1018,11 @@ handed the reports of the steps it names that reported and one line for each
 that did not, which gives the kind of failure and never the error's text, since
 that can hold what the failed run was shown. It is failed without starting when
 none did, as is a map step
-whose list a failed step was to leave. The result is the sinks that reported,
+whose list a failed step was to leave. A step that stopped at questions
+hands its report to no step: its report comes back to the caller beside the
+sinks', and every step that waits on it, directly or through another, is
+failed without starting, to be run by a `resume` once the questions are
+answered. The result is the sinks that reported,
 then every failed step and at most twelve failed parts of map steps, each with
 its error and the answer file and kept directory of each run it was handed,
 for the model to read instead of relaying that work again. Only a plan with no
@@ -1060,10 +1071,13 @@ follow-up to a sub-agent on the web asks first when the calling turn has read
 this machine, as a new relay would, and takes no `agent`, `inputs` or `sites`.
 It may carry `attachments`: a sub-agent sent images is recorded as having read
 this machine from then on, given a `HostReads` if it had none, so its later
-fetches ask and its answers save among the relays that hold host data. A plan keeps the sub-agent of each sink, named on that sink's report, and a fork is
+fetches ask and its answers save among the relays that hold host data. A plan keeps the sub-agent of each sink and of each step that stopped at questions, named on that step's report, and a fork is
 never kept. The registry is dropped when the calling run ends (a task run's
 when the run does), which removes the quarantines; a `continue` after that is
-refused with a result saying to start a new relay. A kept sub-agent that
+refused with a result saying to start a new relay. The run of a sub-agent that
+itself stopped at questions is the exception: its registry is held over on its
+`Agent` and is the registry of the run that goes on from the answers, so it can
+still continue the sub-agents below it. A kept sub-agent that
 decoded on the main lane's slot is at rest in the `SlotStash`, so a follow-up
 seated on that lane goes on from its saved state while the stash still has it.
 One that decoded on a lane of its own keeps nothing, and its follow-up may
@@ -1367,7 +1381,8 @@ not written as a chain by leaving the field out.
 The main agent asks the user something with the `raise` tool: one to four
 questions, each with two to six options. It is told to put questions that do not
 depend on each other in one call. The client adds a last row to type an answer on, so the
-options are never the only choices. Sub-agents and forks do not have the tool. The call waits in
+options are never the only choices. Forks do not have the tool, and a sub-agent's goes to its caller
+([below](#a-sub-agents-questions)). The call waits in
 `ConfirmRouter::raise`, with no timeout, and its result pairs each question with
 the option's text or the user's own words, or says it was not answered. No permission mode, grant or judge answers it, and it
 approves nothing. The session decides who is asked:
@@ -1387,6 +1402,23 @@ question passed over until then. Esc sends the answers given so far. When a
 question is left unanswered, or the call reaches nobody, the result tells the
 agent not to raise it again, and to go on only with work that does not depend
 on it.
+
+#### A sub-agent's questions
+
+A sub-agent that does a step's own task is offered a `raise` with the same
+schema (`RaiseToCaller`), which asks nobody: it leaves the questions on the
+sub-agent's `TurnContext`, and the loop ends the run once that step's calls
+have their results, as `AgentEnd::Asked`. The run's report is `asking`, lists
+the questions and comes back to the agent that made the relay call, whose
+result tells it to answer from what it knows, to `raise` what it cannot, and
+to pass the answers on with `continue`. They are the sub-agent's next user
+message, after the `raise` result in its history. A caller that is itself a
+sub-agent raises in turn, so a question reaches the user only as the main
+agent's own `raise`, and nothing a sub-agent wrote is put in front of the
+user. The items and joins of a map step and the checkers of a review are not
+offered the tool: their reports go to another sub-agent, which could not send
+an answer back. A step that asks is not reviewed, and one that asks while
+revising ends its review as not revised.
 
 ### Plan mode (`assistd-core::Planner`)
 

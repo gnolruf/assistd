@@ -45,7 +45,7 @@ use super::report::{
 };
 use super::resume::{Reused, resume_hint};
 use super::{CallEnd, Orchestrator, RESULT_PERCENT};
-use crate::agent::kept::{self, SubAgent};
+use crate::agent::kept::{self, HeldStep, SubAgent};
 use crate::agent::{AgentEnd, AgentTask, Permissions};
 
 use review::ReviewedStep;
@@ -98,13 +98,36 @@ const SAVED_USE: &str = "Use: the files saved, and relay only the work that is m
 /// Most failed parts of map steps that one call's result lists.
 const MAX_PARTS_LISTED: usize = 12;
 
+/// What a run is told of a report held until a sub-agent's questions are answered.
+const AWAITS_ANSWERS: &str = "it is held until a sub-agent's questions are answered";
+
 /// Runs in a row the model server must fail, each started once more, before the runs of
 /// their call not yet started are no longer started.
 const SERVER_FAILURES_TO_STOP: usize = 3;
 
 /// How each run that is handed on ended, by the run's number: with its handoff, or with
-/// what a run handed it is told of why there is none.
-type Handoffs = BTreeMap<usize, Result<Arc<Handoff>, &'static str>>;
+/// why it hands none on.
+type Handoffs = BTreeMap<usize, Result<Arc<Handoff>, Unhanded>>;
+
+/// Why a run hands no report on.
+#[derive(Debug, Clone, Copy)]
+enum Unhanded {
+    /// It gave none, for the reason a run that was to be handed it is told.
+    Failed(&'static str),
+    /// It stopped at questions for its caller, or was to be handed the report of a run
+    /// that did.
+    AwaitsAnswers,
+}
+
+impl Unhanded {
+    /// Why there is no report, as a run that was to be handed it is told.
+    fn told(self) -> &'static str {
+        match self {
+            Self::Failed(why) => why,
+            Self::AwaitsAnswers => AWAITS_ANSWERS,
+        }
+    }
+}
 
 /// Why an agent's run gave no report.
 #[derive(Debug, Error)]
@@ -124,6 +147,12 @@ pub(super) enum RunError {
     Unlisted(usize),
     #[error("not started: the model server failed the last {0} runs of this call")]
     ServerFailing(usize),
+    #[error(
+        "not started: it is handed the report of {}, held until a sub-agent's questions \
+         are answered",
+        .0.join(", ")
+    )]
+    AwaitsAnswers(Vec<String>),
 }
 
 impl RunError {
@@ -144,6 +173,15 @@ impl RunError {
                 "it was not started, as the runs it waited on gave no report"
             }
             Self::ServerFailing(_) => "it was not started, as the model server kept failing",
+            Self::AwaitsAnswers(_) => AWAITS_ANSWERS,
+        }
+    }
+
+    /// Why the run that failed with this hands no report on.
+    fn unhanded(&self) -> Unhanded {
+        match self {
+            Self::AwaitsAnswers(_) => Unhanded::AwaitsAnswers,
+            failed => Unhanded::Failed(failed.told()),
         }
     }
 }
@@ -272,6 +310,12 @@ impl Handoff {
     pub(super) fn from_stored(stored: &str) -> Option<Self> {
         serde_json::from_str(stored).ok()
     }
+
+    /// Whether its run stopped at questions for its caller, so that no later run builds
+    /// on the report.
+    pub(super) fn asks(&self) -> bool {
+        self.report.asks()
+    }
 }
 
 /// A run's end that its turn is told as a report.
@@ -292,17 +336,16 @@ struct Handed {
     handoff: Arc<Handoff>,
 }
 
-/// A run that was to hand a step its report and gave none, with what names it and what
-/// the step is told of why.
+/// A run that was to hand a step its report and handed none, with what names it and why.
 #[derive(Debug, Clone)]
 struct Missing {
     named: String,
-    why: &'static str,
+    why: Unhanded,
 }
 
 /// A step's ties to the rest of its plan: the reports it is handed under `intro`, the
-/// runs that gave it none, whether what it is handed or its list carries what a step read
-/// of this machine, and the tokens of its own report sure to be shown where that goes.
+/// runs that handed it none, whether those or its list carry what a step read of this
+/// machine, its own report's sure tokens, and whether its sub-agent may ask the caller.
 #[derive(Debug)]
 struct StepLinks {
     handed: Vec<Handed>,
@@ -310,16 +353,25 @@ struct StepLinks {
     intro: &'static str,
     host_data: bool,
     report_tokens: u32,
+    asks_caller: bool,
 }
 
 impl StepLinks {
-    /// Why a run with these links is not started: it was to be handed reports, and none
-    /// came.
-    fn nothing_handed(&self) -> Option<RunError> {
-        (self.handed.is_empty() && !self.missing.is_empty()).then(|| {
-            let named = self.missing.iter().map(|missing| missing.named.clone());
-            RunError::NothingHanded(named.collect())
-        })
+    /// Why a run with these links is not started: a report it was to be handed is held
+    /// until questions are answered, or it was to be handed reports and none came.
+    fn unmet(&self) -> Option<RunError> {
+        let named = |missing: &Missing| missing.named.clone();
+        let held: Vec<String> = self
+            .missing
+            .iter()
+            .filter(|missing| matches!(missing.why, Unhanded::AwaitsAnswers))
+            .map(named)
+            .collect();
+        if !held.is_empty() {
+            return Some(RunError::AwaitsAnswers(held));
+        }
+        (self.handed.is_empty() && !self.missing.is_empty())
+            .then(|| RunError::NothingHanded(self.missing.iter().map(named).collect()))
     }
 
     /// What each run handed here saved, under what names that run.
@@ -401,6 +453,39 @@ pub(super) struct StepRun {
 }
 
 impl StepRun {
+    /// This run, a step of stored call `call` when that is given, with its sub-agent
+    /// noted as holding the step while its report asks.
+    fn holding(mut self, call: Option<RelayCallId>, step: usize) -> Self {
+        if let (Some(sub_agent), Some(call), true) =
+            (&mut self.sub_agent, call, self.handoff.asks())
+        {
+            sub_agent.holds = Some(HeldStep {
+                call,
+                step: wire_number(step),
+            });
+        }
+        self
+    }
+
+    /// This run, a follow-up to a sub-agent whose questions held the stored step `held`,
+    /// with its report stored as what that step hands on. While it asks again, its
+    /// sub-agent holds the step still.
+    pub(super) async fn answering(mut self, held: Option<HeldStep>, turn: &TurnContext) -> Self {
+        let Some(held) = held else {
+            return self;
+        };
+        if self.handoff.asks() {
+            if let Some(sub_agent) = &mut self.sub_agent {
+                sub_agent.holds = Some(held);
+            }
+            return self;
+        }
+        if let Some((log, handed_on)) = turn.relay_log().zip(self.handoff.stored()) {
+            log.hand_on(held.call, held.step, handed_on).await;
+        }
+        self
+    }
+
     /// The run's report. Its sub-agent, if the run left one to continue, is kept by the
     /// calling run under `name`, or a new name without one, which the report then gives.
     pub(super) fn into_report(self, name: Option<String>) -> RelayReport {
@@ -525,7 +610,10 @@ impl MapRun {
                     listing: Arc::clone(listing),
                     list,
                 },
-                Err(_) => return Err(RunError::Unlisted(list.step)),
+                Err(Unhanded::Failed(_)) => return Err(RunError::Unlisted(list.step)),
+                Err(Unhanded::AwaitsAnswers) => {
+                    return Err(RunError::AwaitsAnswers(vec![step_named(list.step)]));
+                }
             },
         };
         Ok(Self {
@@ -592,6 +680,7 @@ impl Expansion<'_> {
                 intro: self.links.intro,
                 host_data: self.links.host_data,
                 report_tokens,
+                asks_caller: false,
             };
             (item, links)
         } else {
@@ -605,6 +694,7 @@ impl Expansion<'_> {
                 missing,
                 intro: JOIN_INTRO,
                 report_tokens,
+                asks_caller: false,
             };
             (PartKind::Join, links)
         };
@@ -651,7 +741,7 @@ impl PlanRun<'_> {
         if let Some(handoff) = self.reused.step(position.step) {
             return self.reuse(position, handoff).await;
         }
-        match links.nothing_handed().map_or(mapped, Err) {
+        match links.unmet().map_or(mapped, Err) {
             Ok(Some(mapped)) => self.run_map(template, mapped, position, links).await,
             Ok(None) => self.run_seated(template, position, links).await,
             Err(unmet) => self.not_started(position, unmet, &links).await,
@@ -667,7 +757,7 @@ impl PlanRun<'_> {
         links: StepLinks,
         reused: Option<Arc<Handoff>>,
     ) -> StepEnded {
-        match (reused, links.nothing_handed()) {
+        match (reused, links.unmet()) {
             (Some(handoff), _) => self.reuse(position, handoff).await,
             (None, Some(unmet)) => self.not_started(position, unmet, &links).await,
             (None, None) => self.run_seated(work, position, links).await,
@@ -920,7 +1010,8 @@ impl PlanRun<'_> {
     }
 
     /// Run a new sub-agent on `work` in `seat` as the run at `position`, which ends once
-    /// the answer it reports has been through the review `work` carries, if any.
+    /// the answer it reports has been through the review `work` carries, if any. A run
+    /// that stopped at questions has no answer to review.
     async fn run_once(
         &self,
         work: &Assignment,
@@ -935,7 +1026,7 @@ impl PlanRun<'_> {
                 .orchestrator
                 .run_subagent(work, links, agent, seat, self.turn, touched)
                 .await?;
-            let Some(review) = &work.review else {
+            let Some(review) = work.review.as_ref().filter(|_| !run.handoff.asks()) else {
                 return Ok(run);
             };
             let step = ReviewedStep {
@@ -999,7 +1090,10 @@ impl Orchestrator {
                 .filter_map(|access| outside_quarantine(access, &input_dir, &inputs)),
         );
         let read_host = sub_agent.host_reads.as_ref().is_some_and(HostReads::seen);
-        let answered = matches!(outcome.end, AgentEnd::Answered | AgentEnd::ToolsWithdrawn);
+        let answered = matches!(
+            outcome.end,
+            AgentEnd::Answered | AgentEnd::ToolsWithdrawn | AgentEnd::Asked(_)
+        );
         let answer_file = self.answer_file(read_host || turn.chain_has_read_host());
         let report = report_of(outcome, answer_file).await?;
         let out_dir = sub_agent.quarantine.out_dir();
@@ -1018,9 +1112,9 @@ impl Orchestrator {
         })
     }
 
-    /// Runs each step once the steps it names have ended, and returns the sinks' reports
-    /// with each run that gave none listed under them; errors with those runs when no sink
-    /// reported. A sink's sub-agent is kept, and what the sub-agents touched joins `touched`.
+    /// Runs each step once the steps it names have ended. Returns the reports of the sinks
+    /// and of the steps that stopped at questions, their sub-agents kept, with each run that
+    /// gave none listed under them; errors with those runs when no report comes back.
     async fn run_steps(
         &self,
         mut plan: Plan,
@@ -1068,6 +1162,7 @@ impl Orchestrator {
                 missing,
                 intro: HANDOFF_INTRO,
                 report_tokens: self.report_tokens(handed_beside.get(&step), sink_count),
+                asks_caller: true,
             };
             let position = StepPosition {
                 step,
@@ -1093,7 +1188,7 @@ impl Orchestrator {
             .into_iter()
             .map(|(step, run)| StepReport {
                 named: step_named(step),
-                report: run.into_report(None),
+                report: run.holding(stored_as, step).into_report(None),
             })
             .collect();
         match failures.count() {
@@ -1186,6 +1281,7 @@ impl Orchestrator {
             quarantine: &quarantine,
             sites: &work.sites,
             host_reads: host_reads.as_ref(),
+            asks_caller: links.asks_caller,
         };
         let definition = self.subagent_definition(
             &work.spec,
@@ -1215,6 +1311,7 @@ impl Orchestrator {
             spec: Arc::clone(&work.spec),
             quarantine,
             host_reads,
+            holds: None,
         };
         self.report_from(sub_agent, task, agent, seat, turn, touched)
             .await
@@ -1259,7 +1356,7 @@ impl Orchestrator {
         }
         let _ = write!(message, "\n\n{MISSING_INTRO}");
         for Missing { named, why } in &links.missing {
-            let _ = write!(message, "\n[no report of {named}: {why}]");
+            let _ = write!(message, "\n[no report of {named}: {}]", why.told());
         }
         message
     }
@@ -1281,7 +1378,7 @@ impl Shown<'_> {
 
 /// Starts each of `waiting` once the runs it waits on have ended and returns how they all
 /// ended. A run that reported and is `handed_on` gives up its sub-agent and quarantine;
-/// one that failed leaves the others going.
+/// one that failed leaves the others going, and one that asks holds those that wait on it.
 async fn run_in_order<Work, Started>(
     mut waiting: Vec<Waiting<Work>>,
     handed_on: impl Fn(usize) -> bool,
@@ -1308,16 +1405,20 @@ where
         };
         touched.extend(run.touched);
         ended.failed_parts.extend(run.failed_parts);
+        let is_handed_on = handed_on(run.number);
         match run.outcome {
-            Ok(reported) if handed_on(run.number) => {
+            Ok(reported) if is_handed_on && !reported.handoff.asks() => {
                 handed.insert(run.number, Ok(reported.handoff));
             }
             Ok(reported) => {
+                if is_handed_on {
+                    handed.insert(run.number, Err(Unhanded::AwaitsAnswers));
+                }
                 ended.reported.insert(run.number, reported);
             }
             Err(failed) => {
-                if handed_on(run.number) {
-                    handed.insert(run.number, Err(failed.failed.source.told()));
+                if is_handed_on {
+                    handed.insert(run.number, Err(failed.failed.source.unhanded()));
                 }
                 ended.failed.insert(run.number, failed);
             }
@@ -1340,7 +1441,7 @@ fn handed_from(
                 named,
                 handoff: Arc::clone(handoff),
             }),
-            Err(why) => missing.push(Missing { named, why }),
+            Err(why) => missing.push(Missing { named, why: *why }),
         }
     }
     (handed, missing)

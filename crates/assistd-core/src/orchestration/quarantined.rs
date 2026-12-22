@@ -16,6 +16,7 @@ use assistd_utils::text::human_size;
 use super::Orchestrator;
 use super::artifacts::{MAX_KEPT_BYTES, MAX_KEPT_FILES};
 use crate::agent::{AgentDefinition, AgentLimits, McpAccess, Permissions};
+use crate::raise::RaiseToCaller;
 use crate::relay::{RELAY, RelayTool};
 
 const SUBAGENT_PROMPT: &str = "You are a sub-agent of assistd, working alone on one task. \
@@ -69,18 +70,25 @@ const RELAY_NOTE: &str = " With the `relay` tool you can hand parts of the task 
 const NO_RELAY_NOTE: &str = " You are at the deepest level of sub-agents, so you have no \
      `relay` tool and cannot hand work on: do the whole task yourself.";
 
+/// What a sub-agent offered `raise` is told of it.
+const RAISE_NOTE: &str = " With the `raise` tool you can ask the agent that set your task \
+     for what only it or the user knows and the task cannot be done well without; your \
+     work stops until it answers.";
+
 /// What a sub-agent that can make files is told to do about compaction.
 const KEEP_NOTES: &str = " Keep notes of what you find in a file in your home directory as \
      you go, and read them back before you answer, so that compaction and a run that is cut \
      off lose less.";
 
 /// What one sub-agent works in: its quarantine with the inputs shown there, the sites it
-/// was handed, and where its reads of this machine are recorded.
+/// was handed, where its reads of this machine are recorded, and whether it may stop at
+/// questions for the agent that set its task.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SubAgentWorld<'a> {
     pub(super) quarantine: &'a Quarantine,
     pub(super) sites: &'a [HostName],
     pub(super) host_reads: Option<&'a HostReads>,
+    pub(super) asks_caller: bool,
 }
 
 impl SubAgentWorld<'_> {
@@ -147,7 +155,7 @@ impl Orchestrator {
         gate: Arc<dyn ConfirmationGate>,
         turn: &TurnContext,
     ) -> AgentDefinition {
-        let tools = self.subagent_tools(world.quarantine, gate, spec, &permissions, turn);
+        let tools = self.subagent_tools(world, gate, spec, &permissions, turn);
         let reach = [
             world.files_note(&permissions),
             self.index_note(&spec.tools),
@@ -155,6 +163,7 @@ impl Orchestrator {
             world.network_note(&permissions, turn.granted_hosts().is_some()),
             kept_files_note(&spec.tools, world.quarantine),
             relay_note(&spec.tools, &tools).to_string(),
+            raise_note(world).to_string(),
         ]
         .join("");
         let limits = AgentLimits::default();
@@ -177,17 +186,18 @@ impl Orchestrator {
         }
     }
 
-    /// `run` over those of the quarantine's commands, and of `docs` and `search`, that
-    /// `spec` lists, `relay` when it lists that and may start sub-agents of its own, and
-    /// the MCP tools `permissions` allow out of those the main agent is offered.
+    /// `run` over the commands `spec` lists of `world`'s quarantine, `docs` and `search`,
+    /// `relay` when it may start sub-agents of its own, `raise` when `world` lets it ask
+    /// its caller, and the MCP tools `permissions` allow of those the main agent is offered.
     fn subagent_tools(
         &self,
-        quarantine: &Quarantine,
+        world: &SubAgentWorld<'_>,
         gate: Arc<dyn ConfirmationGate>,
         spec: &AgentSpec,
         permissions: &Permissions,
         turn: &TurnContext,
     ) -> ToolRegistry {
+        let quarantine = world.quarantine;
         let output_cap = Arc::new(OutputCap::new(PresentSpec::from_config(
             &self.policy.output,
             quarantine.output_dir(),
@@ -206,6 +216,9 @@ impl Orchestrator {
         tools.register(run);
         if let Some(orchestrator) = self.of_sub_agent(spec, gate, turn) {
             tools.register(RelayTool::over(orchestrator));
+        }
+        if world.asks_caller {
+            tools.register(RaiseToCaller);
         }
         if let Some(offered) = self.mcp_tools(turn) {
             tools.adopt(offered, |name| permissions.mcp.allows_tool(name));
@@ -316,6 +329,11 @@ fn relay_note(listed: &AgentTools, tools: &ToolRegistry) -> &'static str {
         (true, false) => NO_RELAY_NOTE,
         (false, _) => "",
     }
+}
+
+/// What a sub-agent in `world` is told of asking its caller; nothing when it cannot.
+fn raise_note(world: &SubAgentWorld<'_>) -> &'static str {
+    if world.asks_caller { RAISE_NOTE } else { "" }
 }
 
 /// What a sub-agent is told of the MCP tools among `tools`; nothing when there are none.

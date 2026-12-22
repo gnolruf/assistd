@@ -1,21 +1,24 @@
 //! The sub-agents the relays of one agent's run keep, each with its history and its
-//! quarantine, so a later relay of that run can continue one; all go when the run ends.
+//! quarantine, so a later relay of that run can continue one. All go when the run ends,
+//! unless it stopped at questions for its caller: then they are held over to its next run.
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::mem;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 
 use assistd_config::AgentSpec;
-use assistd_llm::SubAgentHolder;
+use assistd_ipc::RelayCallId;
+use assistd_llm::{LlmError, SubAgentHolder};
 use assistd_tools::{HostReads, Quarantine};
 
-use super::Agent;
+use super::{Agent, AgentEnd};
 
 tokio::task_local! {
     /// What the agent's run this task is in has kept.
-    static KEPT: Mutex<KeptSubAgents>;
+    static KEPT: Arc<Mutex<KeptSubAgents>>;
 }
 
 /// A sub-agent and what it works in: dropping it removes its quarantine and its saved
@@ -30,6 +33,17 @@ pub(crate) struct SubAgent {
     pub(crate) quarantine: Arc<Quarantine>,
     /// Where its reads of this machine are recorded; `None` when it can make none.
     pub(crate) host_reads: Option<HostReads>,
+    /// The stored step its questions hold the rest of a plan at; `None` unless its last
+    /// run stopped at questions as a step of a plan stored while it ran.
+    pub(crate) holds: Option<HeldStep>,
+}
+
+/// A step of a stored `relay` call whose sub-agent stopped at questions for its caller.
+#[derive(Debug)]
+pub(crate) struct HeldStep {
+    pub(crate) call: RelayCallId,
+    /// The step's number in its plan, counted from 1.
+    pub(crate) step: u32,
 }
 
 impl SubAgent {
@@ -46,9 +60,23 @@ struct KeptSubAgents {
     named: u32,
 }
 
-/// Run `run`, an agent's turn, keeping the sub-agents its relays report from until it ends.
-pub(super) async fn keeping_sub_agents<F: Future>(run: F) -> F::Output {
-    KEPT.scope(Mutex::default(), run).await
+/// The sub-agents an agent's run kept when it stopped at questions for its caller, until
+/// the run that goes on from the answers takes them. Clones share them.
+#[derive(Debug, Clone, Default)]
+pub(super) struct HeldOver(Arc<Mutex<KeptSubAgents>>);
+
+/// Run `run`, an agent's turn, keeping the sub-agents its relays report from until it
+/// ends, beside those `held_over` holds. A run that stops at questions holds them over.
+pub(super) async fn keeping_sub_agents(
+    held_over: &HeldOver,
+    run: impl Future<Output = Result<AgentEnd, LlmError>>,
+) -> Result<AgentEnd, LlmError> {
+    let kept = Arc::new(Mutex::new(mem::take(&mut *held_over.0.lock())));
+    let end = KEPT.scope(Arc::clone(&kept), run).await;
+    if matches!(end, Ok(AgentEnd::Asked(_))) {
+        *held_over.0.lock() = mem::take(&mut *kept.lock());
+    }
+    end
 }
 
 /// Keep `sub_agent` for the rest of the run under `name`, or under a new name when it

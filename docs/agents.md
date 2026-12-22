@@ -396,6 +396,26 @@ is not kept. Of a plan's steps, the ones kept are those whose reports come
 back: the steps no later step was handed the report of. A step whose report
 went on to a later step is gone, with its sandbox, once it has reported.
 
+## Questions from a sub-agent
+
+A sub-agent that needs something only you know does not guess. It has a
+`raise` tool like the main agent's, with one to four questions and options
+for each, but its call does not reach you: its work stops there and its
+report comes back as `asking`, with the questions listed. The agent that
+started it answers what it can from what it knows and sends the answers with
+`continue`, and the sub-agent goes on from where it stopped. What the main
+agent cannot answer it raises with you itself, in its own words, so text a
+sub-agent took from a web page is never shown to you as a question. A
+sub-agent that relays does the same one level up: it raises the question with
+its own caller, and keeps its sub-agents until the answer comes back down.
+
+In a plan, a step that asks holds the steps that wait on its report. Its
+report comes back with those of the plan's last steps, the held steps are
+listed as not started, and once the model has answered with `continue` it
+resumes the plan, which runs the held steps on the finished answer. The items
+of a map, the sub-agents that join them and the checkers of a review cannot
+ask.
+
 A sub-agent inside a task run pauses when the run gives the model to you: a
 command it is running finishes, it stops before its next model step, and it
 goes on from there when the run resumes.
@@ -416,9 +436,11 @@ waited on is. In the chat window a step that was not run again reads
 
 A resumed plan runs as it was written. A step that failed over its own task
 will fail the same way, and the model is told to relay that work anew
-instead. The sub-agents of the earlier call are gone with its turn, so a
-report taken from it cannot be followed up with `continue`. Only the main
-agent and a task run resume, and only a plan of their own session.
+instead. A step that stopped at questions runs again from the start unless
+the model answered it first, in which case the plan goes on from its answer.
+The sub-agents of the earlier call are gone with its turn, so a report taken
+from it cannot be followed up with `continue`. Only the main agent and a task
+run resume, and only a plan of their own session.
 
 ## Background runs
 

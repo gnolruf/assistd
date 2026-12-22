@@ -162,10 +162,13 @@ fn is_step(run: &PersistedAgentRun, planned: &RelayStepPlan) -> bool {
         && run.after == planned.after
 }
 
-/// What stored `run` handed on; `None` when it gave no report or the report was not stored.
+/// What stored `run` handed on; `None` when it gave no report, the report was not stored,
+/// or it stopped at questions that were never answered, so that it runs again.
 fn handoff_of(run: &PersistedAgentRun) -> Option<Arc<Handoff>> {
     let stored = run.record.as_ref()?.handed_on.as_deref()?;
-    Handoff::from_stored(stored).map(Arc::new)
+    Handoff::from_stored(stored)
+        .filter(|handoff| !handoff.asks())
+        .map(Arc::new)
 }
 
 /// The parts map step `step` of `stored` turned into, in the order they were announced.

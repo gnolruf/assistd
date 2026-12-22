@@ -336,6 +336,15 @@ pub trait TranscriptStore: fmt::Debug + Send + Sync + 'static {
     /// Record how a run of stored call `call` ended, in place of any earlier end of it.
     async fn end_agent_run(&self, call: RelayCallId, ended: EndedAgentRun) -> Result<()>;
 
+    /// Store `handed_on` as what run `step` of stored call `call` hands on, in place of
+    /// what its end left; nothing when no such run is stored.
+    async fn hand_on_agent_run(
+        &self,
+        call: RelayCallId,
+        step: u32,
+        handed_on: String,
+    ) -> Result<()>;
+
     /// Stored call `call` when it is one of `branch`'s session that a later call can
     /// resume; `None` for any other.
     async fn relay_call(

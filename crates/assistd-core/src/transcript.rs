@@ -294,6 +294,15 @@ impl RelayLog for TurnRelayLog {
             }
         }
     }
+
+    async fn hand_on(&self, call: RelayCallId, step: u32, handed_on: String) {
+        let write = RunsWrite::HandedOn {
+            call,
+            step,
+            handed_on,
+        };
+        self.transcript.persist_runs(write).await;
+    }
 }
 
 #[cfg(test)]
@@ -430,6 +439,14 @@ mod tests {
             &self,
             _call: RelayCallId,
             _ended: EndedAgentRun,
+        ) -> assistd_memory::Result<()> {
+            Ok(())
+        }
+        async fn hand_on_agent_run(
+            &self,
+            _call: RelayCallId,
+            _step: u32,
+            _handed_on: String,
         ) -> assistd_memory::Result<()> {
             Ok(())
         }

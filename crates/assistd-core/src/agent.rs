@@ -7,6 +7,8 @@ use std::time::Duration;
 use assistd_ipc::{Attachment, TaskRunId};
 use assistd_llm::{LlmBackend, LlmHealthProbe, LlmResult, TurnBackend};
 
+use self::kept::HeldOver;
+
 mod definition;
 mod dispatch;
 mod fork;
@@ -66,6 +68,7 @@ impl AgentHost {
             definition,
             backend: Arc::clone(&history) as Arc<dyn TurnBackend>,
             history,
+            held_over: HeldOver::default(),
         }
     }
 }
@@ -78,6 +81,7 @@ pub struct Agent {
     history: Arc<dyn LlmBackend>,
     /// What the loop drives: `history`, or a wrapper of it.
     backend: Arc<dyn TurnBackend>,
+    held_over: HeldOver,
 }
 
 impl Agent {

@@ -71,7 +71,7 @@ impl Agent {
             truncated_steps: 0,
             record: Mutex::default(),
         };
-        let end = keeping_sub_agents(self.run_to_end(opening, &mut turn))
+        let end = keeping_sub_agents(&self.held_over, self.run_to_end(opening, &mut turn))
             .await
             .unwrap_or_else(AgentEnd::Failed);
         turn.record.into_inner().ended(end)
@@ -85,7 +85,9 @@ impl Agent {
         let opening_calls = self.open_turn(opening).await?;
         if !opening_calls.is_empty() {
             self.backend.push_tool_calls(opening_calls.clone()).await?;
-            self.take_tool_step(turn, opening_calls).await?;
+            if let Some(end) = self.take_tool_step(turn, opening_calls).await? {
+                return Ok(end);
+            }
         }
         loop {
             if turn.stop_requested() {
@@ -115,7 +117,11 @@ impl Agent {
                     self.refuse_withdrawn_calls(turn, &calls).await?;
                     return Ok(AgentEnd::ToolsWithdrawn);
                 }
-                StepOutcome::ToolCalls(calls) => self.take_tool_step(turn, calls).await?,
+                StepOutcome::ToolCalls(calls) => {
+                    if let Some(end) = self.take_tool_step(turn, calls).await? {
+                        return Ok(end);
+                    }
+                }
             }
         }
     }
@@ -133,18 +139,28 @@ impl Agent {
     }
 
     /// Run `calls`, append their results and count the step, withdrawing the tools once
-    /// the turn's budget of tool steps is spent.
-    async fn take_tool_step(&self, turn: &mut Turn, calls: Vec<ToolCall>) -> Result<(), LlmError> {
+    /// the turn's budget of tool steps is spent. A step whose calls passed questions up
+    /// ends the run there instead: its end is returned.
+    async fn take_tool_step(
+        &self,
+        turn: &mut Turn,
+        calls: Vec<ToolCall>,
+    ) -> Result<Option<AgentEnd>, LlmError> {
         turn.truncated_steps = 0;
         let (results, stuck) = self.dispatch_tool_calls(turn, calls).await;
         self.backend.push_tool_results(results).await?;
+        let asked = turn.context.take_passed_up();
+        if !asked.is_empty() {
+            turn.emit(LlmEvent::Done).await;
+            return Ok(Some(AgentEnd::Asked(asked)));
+        }
         turn.offer(self.tools_for(&turn.context));
         turn.iteration += 1;
         let limits = self.definition.limits;
         if let Some(why) = ToolBudgetExhausted::check(stuck, turn.iteration, limits) {
             self.withdraw_tools(turn, why).await;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// The planning tools while `context`'s turn plans, else the acting ones.
