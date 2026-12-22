@@ -119,7 +119,6 @@ const LAYOUT_HELP: &str = "usage: wm layout <default|tabbed|stacking|splith|spli
     toggles between split, tabbed, and stacking based on the \
     container's previous layout.\n";
 
-/// One subcommand of `wm`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Subcommand {
     Focus,
@@ -148,7 +147,6 @@ impl Subcommand {
         }
     }
 
-    /// What the compositor must be able to do for this subcommand to work.
     fn needs(self) -> Ability {
         match self {
             Self::Open => Ability::Launching,
@@ -209,7 +207,6 @@ impl WmCommand {
         offers_a_subcommand.then_some(command)
     }
 
-    /// The subcommands the compositor has the ability for.
     fn offered(&self) -> impl Iterator<Item = Subcommand> + '_ {
         SUBCOMMANDS
             .into_iter()

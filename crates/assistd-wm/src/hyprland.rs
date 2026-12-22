@@ -26,7 +26,6 @@ impl FocusReport for HyprctlFocus {
     }
 }
 
-/// What `hyprctl activewindow -j` says of the focused window.
 #[derive(Debug, PartialEq, Eq)]
 struct ActiveWindow {
     context: FocusedWindowContext,
@@ -72,7 +71,6 @@ fn parse_active_window(window: &Value) -> Option<ActiveWindow> {
     })
 }
 
-/// A window address as Hyprland writes it, `0x` and hexadecimal digits.
 fn parse_address(address: &str) -> Option<WindowId> {
     let digits = address.strip_prefix("0x")?;
     u64::from_str_radix(digits, 16).ok().and_then(WindowId::new)

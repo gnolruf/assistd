@@ -64,7 +64,6 @@ pub(crate) struct StubWm {
 }
 
 impl StubWm {
-    /// Every ability, each backed by this stub.
     pub(crate) fn abilities(self: &Arc<Self>) -> Abilities {
         Abilities {
             name: "StubWm",

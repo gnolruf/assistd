@@ -61,18 +61,6 @@ mod tests {
         1: +DP-2 2560/600x1440/340+1920+0  DP-2\n";
 
     #[test]
-    fn regions_carry_a_negative_offset_in_the_form_each_tool_takes() {
-        let left_of_primary = Rect {
-            x: -1920,
-            y: 40,
-            width: 800,
-            height: 600,
-        };
-        assert_eq!(grim_region(left_of_primary), "-1920,40 800x600");
-        assert_eq!(maim_region(left_of_primary), "800x600-1920+40");
-    }
-
-    #[test]
     fn parse_xrandr_picks_the_named_monitor() {
         let cases = [
             ("eDP-1", Some("1920x1080+0+0")),

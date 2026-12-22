@@ -155,7 +155,6 @@ impl TurnService {
             .then(|| format!("{SPOKEN_REPLY_NOTE}{detail}"))
     }
 
-    /// Whether `wm open` would reach the compositor now.
     fn can_launch(&self) -> bool {
         let launcher = self.deps.compositor.launcher.as_ref();
         launcher.is_some_and(|launcher| launcher.is_connected())

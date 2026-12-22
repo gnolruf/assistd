@@ -175,7 +175,6 @@ async fn capture_x11_monitor(monitor: &str, deadline: Duration) -> Result<Vec<u8
     run_capture("maim", &["-g", &geom], deadline).await
 }
 
-/// Where the focused window is, asked of the session's focus report.
 async fn focused_rect(abilities: &Abilities) -> Result<Rect, CaptureError> {
     let focus = abilities
         .focus

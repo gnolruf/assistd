@@ -75,7 +75,6 @@ pub struct Subsystems {
     /// What planning turns may use.
     pub planning: PlanningTools,
     pub voice: Arc<VoiceManager>,
-    /// What the compositor can do.
     pub compositor: Abilities,
     pub vision_revalidator: Option<Arc<VisionRevalidator>>,
     pub mcp_servers: Arc<[McpServerStatus]>,

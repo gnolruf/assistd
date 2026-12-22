@@ -3,7 +3,6 @@
 
 use assistd_wm::Abilities;
 
-/// Asserts that the focused window has an id, and a rectangle with an area.
 pub(crate) async fn assert_focused_window_present(abilities: &Abilities) {
     let focus = abilities.focus.as_ref().expect("a focus report");
     let context = focus

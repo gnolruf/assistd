@@ -363,8 +363,7 @@ pub struct Rect {
     pub height: u32,
 }
 
-/// Something a compositor may be able to do. Displays as the name a tool
-/// gives when the session lacks it.
+/// Something a compositor may be able to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ability {
     WindowControl,
@@ -455,7 +454,6 @@ impl Abilities {
         Self::bare("this session", None)
     }
 
-    /// Whether the session has `ability`.
     pub fn has(&self, ability: Ability) -> bool {
         match ability {
             Ability::WindowControl => self.windows.is_some(),
@@ -484,8 +482,7 @@ pub fn is_terminal_class(class: &str) -> bool {
 
 /// Hand out the abilities of `compositor`, or with `None` those of any
 /// session on the display server the environment names. An IPC backend
-/// comes with its reconnecting supervisor, and starts disconnected when
-/// the compositor cannot be reached yet.
+/// starts disconnected when the compositor cannot be reached yet.
 pub async fn start(
     compositor: Option<Compositor>,
     shutdown: watch::Receiver<bool>,
@@ -518,9 +515,6 @@ fn connect(
     std::future::ready((without_ipc_backend(compositor), None))
 }
 
-/// What `compositor` offers without an IPC connection to it: on Hyprland
-/// what `hyprctl` reports, otherwise what any session on its display
-/// server has.
 fn without_ipc_backend(compositor: Compositor) -> Abilities {
     match compositor {
         Compositor::I3 => {

@@ -107,7 +107,6 @@ pub struct BuildToolsDeps<'a> {
     pub semantic: Arc<dyn SemanticStore>,
     /// The active session, whose messages still in context `search` excludes.
     pub current_session: watch::Receiver<SessionId>,
-    /// What the compositor can do, which `wm` and `screenshot` offer.
     pub compositor: Abilities,
     /// Readiness of the SearXNG instance `web search` goes through.
     pub web_search: Arc<ReadinessCell<ChildServerStatus>>,

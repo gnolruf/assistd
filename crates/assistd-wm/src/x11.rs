@@ -29,7 +29,6 @@ impl FocusReport for XdotoolFocus {
     }
 }
 
-/// What `xdotool` says of the active window. X11 has no workspace name to give.
 #[derive(Debug, PartialEq, Eq)]
 struct ActiveWindow {
     context: FocusedWindowContext,

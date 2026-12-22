@@ -23,11 +23,9 @@ pub(crate) fn installed(binary: &'static str) -> bool {
     }
 }
 
-/// What `binary args` prints, given [`WM_IPC_TIMEOUT`] to finish.
-///
-/// # Errors
-/// [`WmError::Ipc`] when `binary` cannot be started, and
-/// [`WmError::Rejected`] with its stderr when it exits non-zero.
+/// What `binary args` prints, given [`WM_IPC_TIMEOUT`] to finish. Fails
+/// with [`WmError::Ipc`] when `binary` cannot be started, and with
+/// [`WmError::Rejected`] and its stderr when it exits non-zero.
 pub(crate) async fn run(binary: &'static str, args: &[&str]) -> WmResult<Vec<u8>> {
     let mut command = Command::new(binary);
     command.args(args).stdin(Stdio::null()).kill_on_drop(true);
