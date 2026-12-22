@@ -220,10 +220,9 @@ yielding run does.
 
 A spare lane that frees so goes to a user turn's sub-agent first, then to a
 waiting run, then to a task run's sub-agent: a run waits for one sub-agent
-of a user's tree to report, and never for a tree another run grows. The
-sub-agent left without a lane decodes on its caller's. A task run's
-sub-agent that gave its lane up to wait on the user waits ahead of the runs
-for its next one, as its run does.
+of a user's tree to report, and never for a tree another run grows. A task
+run's sub-agent that gave its lane up to wait on the user waits ahead of the
+runs for its next one, as its run does.
 
 `startable` is the one function that says which waiting entries may take
 which lane. `grant_lanes` applies it after every change to the queue (an
@@ -925,14 +924,13 @@ lane's slot for a user turn, and for a task run the slot of whichever lane
 the run holds at each model step. On any lane's slot the caller and
 the sub-agent are each a holder in the `SlotStash`, so neither processes its
 history again when the slot comes back to it. A user turn's and a task
-run's `TurnContext` both carry `SpareLanes`: a user turn's sub-agents queue
-ahead of the waiting runs, a task run's behind them. A sub-agent that waits
-on a relay of its own lends its lane to the sub-agents under it as the
-calling turn does: its seat stays held, and they take a spare lane or decode
-one at a time on the lane it is seated on. `TurnContext::lane` is that lane
-for a sub-agent seated on a spare lane and for a task run, asked for before
-each model step, and is unset on the main lane of a user turn. A tree never
-waits on a lane one of its own agents holds.
+run's `TurnContext` both carry `SpareLanes`. A sub-agent that waits on a
+relay of its own lends its lane to the sub-agents under it as the calling
+turn does: its seat stays held, and they take a spare lane or decode one at
+a time on the lane it is seated on. `TurnContext::lane` is that lane for a
+sub-agent seated on a spare lane and for a task run, asked for before each
+model step, and is unset on the main lane of a user turn. A tree never waits
+on a lane one of its own agents holds.
 
 A prompt from a task run's sub-agent parks the whole run, which gives up
 its own lane and its hold on the model being awake. An agent decoding on

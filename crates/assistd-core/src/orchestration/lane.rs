@@ -106,8 +106,7 @@ impl Seat<'_> {
         }
     }
 
-    /// Where `sub_agent`'s requests go while it is seated here: to the seat's own lane,
-    /// else to the lane `turn`'s agent decodes on.
+    /// Where `sub_agent`'s requests go while it is seated here.
     fn decoding(&self, sub_agent: &SubAgent, turn: &TurnContext) -> Decoding {
         let lane = match (&self.lane, turn.lane()) {
             (SeatLane::Spare(lane), _) => lane.decoded_on(),

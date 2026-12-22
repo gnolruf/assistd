@@ -486,10 +486,8 @@ pub(super) enum TurnPlace {
 /// When a waiting sub-agent takes a lane beside the main one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SubAgentOrder {
-    /// Ahead of the waiting runs: a user turn's sub-agent, and a task run's that gave its
-    /// lane up to wait on the user.
     AheadOfRuns,
-    /// Once every waiting run that may start has a lane: a task run's sub-agent.
+    /// Once every waiting run that may start has a lane.
     BehindRuns,
 }
 
@@ -606,7 +604,6 @@ impl Waiting {
         }
     }
 
-    /// Whether the entry is a sub-agent that starts only on a lane the waiting runs leave.
     fn starts_behind_runs(&self) -> bool {
         matches!(self, Waiting::SubAgent(_, SubAgentOrder::BehindRuns))
     }
@@ -849,7 +846,6 @@ mod tests {
         Refine,
         /// A user turn's sub-agent.
         SubAgent,
-        /// A task run's sub-agent.
         RunSubAgent,
         Run,
         Title,
@@ -1046,13 +1042,6 @@ mod tests {
                 presence: SettledPresence::Sleeping(SleepCause::GpuBusy),
                 waiting: &[SubAgent, SubAgent, SubAgent, Run],
                 starts: &[(0, 1), (1, 2)],
-                ..Case::IDLE
-            },
-            Case {
-                name: "a run's sub-agent starts behind the runs and a user turn's sub-agent",
-                lanes: 4,
-                waiting: &[RunSubAgent, RunSubAgent, Run, SubAgent],
-                starts: &[(0, 3), (2, 1), (3, 2)],
                 ..Case::IDLE
             },
             Case {

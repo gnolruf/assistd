@@ -147,7 +147,6 @@ impl SlotAssignment {
 /// Every failure is logged and costs only that.
 #[derive(Debug)]
 pub struct SlotStash {
-    /// The server's slot count.
     slots: watch::Receiver<NonZeroU32>,
     transitions: mpsc::UnboundedSender<QueuedTransition>,
     sub_agents_numbered: AtomicU64,

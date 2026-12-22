@@ -475,9 +475,8 @@ impl TaskService {
     }
 
     /// The context of the run's turn on `lane`: every confirmation labelled as the run's
-    /// and approved by the task's mode or hosts, or parked, its sub-agents on the lanes the
-    /// waiting runs leave, its history starting from the reads of `opening`, and its
-    /// `relay` calls stored as they run when it is persisted.
+    /// and approved by the task's mode or hosts, or parked, its history starting from the
+    /// reads of `opening`, and its `relay` calls stored as they run when it is persisted.
     fn task_turn_context(
         &self,
         turn: &TaskRunTurn,
