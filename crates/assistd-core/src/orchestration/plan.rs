@@ -36,7 +36,7 @@ use super::answers::kept_out_dir;
 use super::artifacts::keep_out;
 use super::brief::{Brief, show_also};
 use super::call::{Plan, Step};
-use super::lane::{Seat, Seats};
+use super::lane::{Seat, Seats, aside_while_parked};
 use super::map::{self, Item, ListFile, Map, Over, Part, SeenFiles, Written, check_items};
 use super::quarantined::{SubAgentWorld, mounted_at, outside_quarantine, subagent_host_reads};
 use super::report::{
@@ -571,8 +571,11 @@ impl ConfirmationGate for StepGate {
                 run: None,
             },
         };
-        let _asking = self.asking.lock().await;
-        self.inner.confirm(turn, request).await
+        let asked = async {
+            let _asking = self.asking.lock().await;
+            self.inner.confirm(turn, request).await
+        };
+        aside_while_parked(turn, asked).await
     }
 }
 

@@ -4,11 +4,12 @@
 use std::future::pending;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use tokio::sync::watch;
 
 use assistd_ipc::TaskRunId;
 use assistd_llm::{SlotAssignment, SlotHolder};
-use assistd_tools::HeldLane;
+use assistd_tools::{HeldLane, YieldableLane};
 
 use super::queue::TaskQueue;
 
@@ -49,16 +50,11 @@ impl LaneLease {
     pub(crate) fn slot(&self, holder: SlotHolder) -> SlotAssignment {
         slot_on(self.lane, holder)
     }
-
-    /// Whether this is the main backend's lane and slot.
-    pub(crate) fn on_main_lane(&self) -> bool {
-        self.lane == MAIN_LANE
-    }
 }
 
 impl HeldLane for LaneLease {
-    fn number(&self) -> u32 {
-        self.lane
+    fn decoded_on(&self) -> Arc<dyn YieldableLane> {
+        Arc::new(KeptLane(self.lane))
     }
 }
 
@@ -68,14 +64,26 @@ impl Drop for LaneLease {
     }
 }
 
-/// The slot assignment for `holder` on `lane`: the main lane's slot is shared, its state
-/// kept for `holder` while others use it, and any other lane's is pinned.
-pub(crate) fn slot_on(lane: u32, holder: SlotHolder) -> SlotAssignment {
-    if lane == MAIN_LANE {
-        SlotAssignment::Shared(holder)
-    } else {
-        SlotAssignment::Pinned(lane)
+/// The lane with this number as whoever decodes on it asks for it, for a lane its holder
+/// keeps until it drops the lease.
+#[derive(Debug)]
+pub(crate) struct KeptLane(pub(crate) u32);
+
+#[async_trait]
+impl YieldableLane for KeptLane {
+    async fn yield_requested(&self) {
+        pending::<()>().await;
     }
+
+    async fn give_way(&self) -> Option<u32> {
+        Some(self.0)
+    }
+}
+
+/// The slot assignment for `holder` on `lane`: the lane's slot, its state kept for
+/// `holder` while another holder uses it.
+pub(crate) fn slot_on(lane: u32, holder: SlotHolder) -> SlotAssignment {
+    SlotAssignment::Shared { slot: lane, holder }
 }
 
 /// Wait for `rx` to change; never returns once its sender is gone.

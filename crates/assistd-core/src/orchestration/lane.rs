@@ -1,8 +1,9 @@
 //! Where the sub-agents of one call decode: each on a lane of its own beside the calling
-//! turn's while one is granted, else on the calling agent's lane, one at a time, the main
-//! lane's slot kept for each in the stash while another agent uses it.
+//! turn's while one is granted, else on the calling agent's lane, one at a time, a lane's
+//! slot kept for each in the stash while another agent uses it.
 
 use std::future::{Future, pending};
+use std::pin::pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -59,20 +60,20 @@ impl Seat<'_> {
     /// the sub-agents it starts.
     pub(super) fn turn_of_seated(&self, turn: TurnContext) -> TurnContext {
         match &self.lane {
-            SeatLane::Spare(lane) => turn.seated_on(lane.number()),
+            SeatLane::Spare(lane) => turn.on_lane(lane.decoded_on()),
             SeatLane::Callers { .. } => turn,
         }
     }
 
-    /// `sub_agent`'s agent decoding here: on the seat's lane's slot, or, on the lane `turn`
-    /// may have to give up, with its model steps giving way as the turn's do. A step in
-    /// flight is then redone once a lane is held again, and its finished steps stand.
+    /// `sub_agent`'s agent decoding here: on the main lane's slot, or on the slot of the
+    /// lane it asks for before each model step. When that lane is given up, a step in
+    /// flight is redone once a lane is held again, and its finished steps stand.
     pub(super) fn seated(&self, sub_agent: &SubAgent, turn: &TurnContext) -> Agent {
         let agent = sub_agent.agent.clone();
         match self.decoding(sub_agent, turn) {
             Decoding::GivingWay(lane) => agent.yielding_on(lane),
-            Decoding::On(lane) => {
-                let slot = slot_on(lane, sub_agent.slot.holder());
+            Decoding::OnMainLane => {
+                let slot = slot_on(MAIN_LANE, sub_agent.slot.holder());
                 agent.history().move_to_slot(slot);
                 agent
             }
@@ -80,7 +81,7 @@ impl Seat<'_> {
     }
 
     /// What `request` gives, a model request `sub_agent` makes here outside its loop. On
-    /// the lane `turn` may have to give up, it is made again when the lane was given up
+    /// a lane that may be given up, it is made again when the lane was given up
     /// meanwhile. `None` when the calling run was cancelled while it waited.
     pub(super) async fn asked<Request: Future>(
         &self,
@@ -89,8 +90,8 @@ impl Seat<'_> {
         request: impl Fn() -> Request,
     ) -> Option<Request::Output> {
         match self.decoding(sub_agent, turn) {
-            Decoding::On(lane) => {
-                let slot = slot_on(lane, sub_agent.slot.holder());
+            Decoding::OnMainLane => {
+                let slot = slot_on(MAIN_LANE, sub_agent.slot.holder());
                 sub_agent.agent.history().move_to_slot(slot);
                 Some(request().await)
             }
@@ -107,25 +108,25 @@ impl Seat<'_> {
 
     /// Where `sub_agent`'s requests go while it is seated here.
     fn decoding(&self, sub_agent: &SubAgent, turn: &TurnContext) -> Decoding {
-        match (&self.lane, turn.lane()) {
-            (SeatLane::Callers { .. }, Some(lane)) => Decoding::GivingWay(Arc::new(SubAgentLane {
-                lane: Arc::clone(lane),
-                holder: sub_agent.slot.holder(),
-                history: Arc::clone(sub_agent.agent.history()),
-            })),
-            (SeatLane::Spare(lane), _) => Decoding::On(lane.number()),
-            (SeatLane::Callers { .. }, None) => {
-                Decoding::On(turn.seated_lane().unwrap_or(MAIN_LANE))
-            }
-        }
+        let lane = match (&self.lane, turn.lane()) {
+            (SeatLane::Spare(lane), _) => lane.decoded_on(),
+            (SeatLane::Callers { .. }, Some(lane)) => Arc::clone(lane),
+            (SeatLane::Callers { .. }, None) => return Decoding::OnMainLane,
+        };
+        Decoding::GivingWay(Arc::new(SubAgentLane {
+            lane,
+            holder: sub_agent.slot.holder(),
+            history: Arc::clone(sub_agent.agent.history()),
+        }))
     }
 }
 
 /// Where a seated sub-agent's requests go.
 enum Decoding {
-    /// To the slot of the lane with this number.
-    On(u32),
-    /// To the slot of whichever lane the calling run holds, after giving way on it.
+    /// To the main lane's slot, which the calling turn holds until it ends.
+    OnMainLane,
+    /// To the slot of whichever lane is held for it at each model step, after giving way
+    /// on it.
     GivingWay(Arc<SubAgentLane>),
 }
 
@@ -138,8 +139,8 @@ enum SeatLane<'seats> {
     Callers { _held: MutexGuard<'seats, ()> },
 }
 
-/// The lane of a calling task run as its sub-agent decodes on it: each time a lane is
-/// held again, the sub-agent's requests move to that lane's slot.
+/// A lane as a sub-agent decodes on it: each time the lane is held again, the sub-agent's
+/// requests move to its slot.
 #[derive(Debug)]
 struct SubAgentLane {
     lane: Arc<dyn YieldableLane>,
@@ -160,4 +161,23 @@ impl YieldableLane for SubAgentLane {
         self.history.move_to_slot(slot_on(lane, self.holder));
         Some(lane)
     }
+}
+
+/// What `asked` gives, a prompt `turn`'s agent waits on, with the lane the agent decodes
+/// on set aside once a prompt of the turn is parked.
+pub(super) async fn aside_while_parked<Asked: Future>(
+    turn: &TurnContext,
+    asked: Asked,
+) -> Asked::Output {
+    let (Some(lane), Some(mut parked)) = (turn.lane(), turn.parked()) else {
+        return asked.await;
+    };
+    let mut asked = pin!(asked);
+    let parked = async { parked.wait_for(|parked| *parked).await.is_ok() };
+    tokio::select! {
+        biased;
+        answer = &mut asked => return answer,
+        true = parked => lane.set_aside(),
+    }
+    asked.await
 }

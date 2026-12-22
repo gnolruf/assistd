@@ -210,8 +210,11 @@ those were handed in turn.
 What comes back is the report of each step no later step was handed: one
 for a pipeline, several when the plan fans out, which then share the room one
 report gets. A step starts once the steps it names have reported. Steps that
-wait on no other run at the same time when `model.parallel` is above 1 and
-the turn is yours; otherwise, and always inside a task run, they take turns.
+wait on no other run at the same time when `model.parallel` leaves them a
+lane: in your turn any lane beside the conversation's, in a task run a lane
+no waiting run needs. The rest take turns on the lane of the agent that
+called them. A step of a task run that needs you pauses the run; the steps
+on lanes of their own finish first.
 The chat window shows one prompt at a time whichever step asks.
 
 A web step handed the report of a step that read this machine, directly or

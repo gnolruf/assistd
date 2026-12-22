@@ -16,21 +16,27 @@ use assistd_memory::StoredRelayCall;
 use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest, FileScope};
 use crate::{Quarantine, ToolRegistry};
 
-/// The model lane a task run's turn holds, which the user's interaction may ask for.
+/// The model lane an agent decodes on, asked for before each of its model steps, which
+/// its holder may have to give up meanwhile.
 #[async_trait]
 pub trait YieldableLane: fmt::Debug + Send + Sync + 'static {
-    /// Wait until the user's interaction wants the lane. Cancel-safe.
+    /// Wait until the lane is wanted from whoever decodes on it: by the user's interaction,
+    /// or because its holder gave it up. Cancel-safe.
     async fn yield_requested(&self);
 
     /// Give the lane up if it is wanted, then wait to hold one again: the number of the
     /// lane then held, or `None` when the run was cancelled first.
     async fn give_way(&self) -> Option<u32>;
+
+    /// Give the lane up while whoever decodes on it waits on a parked prompt, until the
+    /// next [`Self::give_way`]. A lane that is not given up for a prompt stays held.
+    fn set_aside(&self) {}
 }
 
-/// A hold on one model lane, which is free again once this is dropped.
+/// A hold on one model lane beside a turn's own, which is free again once this is dropped.
 pub trait HeldLane: fmt::Debug + Send + Sync + 'static {
-    /// The lane's number.
-    fn number(&self) -> u32;
+    /// The lane as the sub-agent it is held for, and those below it, decode on it.
+    fn decoded_on(&self) -> Arc<dyn YieldableLane>;
 }
 
 /// Where a turn gets lanes beside its own, for the sub-agents it runs at once.
@@ -108,9 +114,9 @@ struct CallStream {
 }
 
 /// The turn a tool call belongs to: who answers its prompts, its agent's event stream, the lane
-/// it may have to give up, where it gets lanes for sub-agents, and what its history has read
+/// its agent asks for, where it gets lanes for sub-agents, and what its history has read
 /// from this machine. The default belongs to no turn: prompts are denied, events go nowhere,
-/// it holds no lane and gets no other, its agent is on the host, and its history is new.
+/// its agent is on the main lane and gets no other, on the host, and its history is new.
 #[derive(Debug, Clone)]
 pub struct TurnContext {
     router: Option<Arc<ConfirmRouter>>,
@@ -121,8 +127,6 @@ pub struct TurnContext {
     call: Option<CallStream>,
     lane: Option<Arc<dyn YieldableLane>>,
     spare_lanes: Option<Arc<dyn SpareLanes>>,
-    /// The spare lane the turn's agent holds as a sub-agent; `None` on the turn's own lane.
-    seated_lane: Option<u32>,
     /// `None` in a quarantine that holds nothing of this machine's, whose reads are not
     /// recorded.
     host_reads: Option<HostReads>,
@@ -149,7 +153,6 @@ impl Default for TurnContext {
             call: None,
             lane: None,
             spare_lanes: None,
-            seated_lane: None,
             host_reads: Some(HostReads::default()),
             callers_host_reads: Vec::new(),
             quarantine: None,
@@ -168,7 +171,7 @@ impl TurnContext {
         }
     }
 
-    /// Run on `lane`, giving it up when the user's interaction asks.
+    /// Run on `lane`, asking for it before each model step and giving it up when it is wanted.
     pub fn on_lane(mut self, lane: Arc<dyn YieldableLane>) -> Self {
         self.lane = Some(lane);
         self
@@ -177,13 +180,6 @@ impl TurnContext {
     /// Run sub-agents beside the turn's own lane on the lanes `spare_lanes` grants.
     pub fn with_spare_lanes(mut self, spare_lanes: Arc<dyn SpareLanes>) -> Self {
         self.spare_lanes = Some(spare_lanes);
-        self
-    }
-
-    /// The same turn for a sub-agent that holds spare lane `lane` for its whole run, which
-    /// the sub-agents it starts decode on while it waits for them.
-    pub fn seated_on(mut self, lane: u32) -> Self {
-        self.seated_lane = Some(lane);
         self
     }
 
@@ -345,15 +341,10 @@ impl TurnContext {
         self.spare_lanes.as_ref()
     }
 
-    /// The lane the turn gives up on request; `None` when it never has to.
+    /// The lane the turn's agent asks for before each model step; `None` on the main
+    /// lane, held for the whole turn.
     pub fn lane(&self) -> Option<&Arc<dyn YieldableLane>> {
         self.lane.as_ref()
-    }
-
-    /// The spare lane the turn's agent holds as a sub-agent; `None` for an agent on the
-    /// turn's own lane.
-    pub fn seated_lane(&self) -> Option<u32> {
-        self.seated_lane
     }
 
     /// The saved task the turn is a run of, with no user present; `None` for any other turn.

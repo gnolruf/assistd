@@ -8,6 +8,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use assistd_tools::{HeldLane, SpareLanes, YieldableLane};
 
+use crate::admission::lanes::KeptLane;
+
 /// A lane nobody wants until [`ScriptedLane::ask_for`], and that is held again only after
 /// [`ScriptedLane::hand_back`]. It is lane 0 until [`ScriptedLane::renumber`].
 #[derive(Debug, Default)]
@@ -85,7 +87,7 @@ struct HeldSpareLane {
 }
 
 impl HeldLane for HeldSpareLane {
-    fn number(&self) -> u32 {
-        1
+    fn decoded_on(&self) -> Arc<dyn YieldableLane> {
+        Arc::new(KeptLane(1))
     }
 }

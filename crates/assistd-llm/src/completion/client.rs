@@ -44,8 +44,6 @@ const TOOL_CALL_MARKUP: &str = "<tool_call>";
 /// Sampling temperature of a summarization call: low, so a summary keeps to
 /// what was said.
 const SUMMARY_TEMPERATURE: f32 = 0.3;
-/// The slot the main backend and those sharing it with a [`SlotStash`] use.
-const SHARED_SLOT: u32 = 0;
 
 /// HTTP streaming client backed by a locally-managed llama-server. The history lock
 /// is held only while state is mutated, never across the HTTP stream, a compaction summary or
@@ -98,23 +96,23 @@ impl LlamaClient {
         })
     }
 
-    /// Keep this, the main backend, on the shared slot in `stash`,
+    /// Keep this, the main backend, on the main slot in `stash`,
     /// switching the slot to it before each request.
     pub fn with_slot_stash(mut self, stash: Arc<SlotStash>) -> Self {
         self.slot = Arc::new(parking_lot::Mutex::new(SlotBinding {
             stash: Some(stash),
-            assignment: SlotAssignment::Shared(SlotHolder::Main),
+            assignment: SlotAssignment::MAIN,
         }));
         self
     }
 
     async fn claim_slot(&self) {
-        if let Some((stash, holder)) = self.shared_slot() {
-            stash.switch_to(holder).await;
+        if let Some((stash, slot, holder)) = self.shared_slot() {
+            stash.switch_to(slot, holder).await;
         }
     }
 
-    fn shared_slot(&self) -> Option<(Arc<SlotStash>, SlotHolder)> {
+    fn shared_slot(&self) -> Option<(Arc<SlotStash>, u32, SlotHolder)> {
         self.slot.lock().shared()
     }
 
@@ -757,7 +755,7 @@ impl LlmBackend for LlamaClient {
         };
         let request = self.stream_text(body_bytes, "complete_oneshot");
         match self.shared_slot() {
-            Some((stash, _)) if stash.is_only_slot() => stash.preserve_across(request).await,
+            Some((stash, ..)) if stash.is_only_slot() => stash.preserve_across(request).await,
             _ => request.await,
         }
     }
@@ -825,8 +823,8 @@ impl LlmBackend for LlamaClient {
     }
 }
 
-/// The slot a client's requests use, and the stash of the shared slot on its server; a
-/// shared slot without a stash counts as unassigned.
+/// The slot a client's requests use, and the stash of its server's slots; without a
+/// stash nothing is kept for a shared slot's holder.
 #[derive(Debug, Default)]
 struct SlotBinding {
     stash: Option<Arc<SlotStash>>,
@@ -842,9 +840,11 @@ impl SlotBinding {
         }
     }
 
-    fn shared(&self) -> Option<(Arc<SlotStash>, SlotHolder)> {
+    fn shared(&self) -> Option<(Arc<SlotStash>, u32, SlotHolder)> {
         match (&self.stash, self.assignment) {
-            (Some(stash), SlotAssignment::Shared(holder)) => Some((Arc::clone(stash), holder)),
+            (Some(stash), SlotAssignment::Shared { slot, holder }) => {
+                Some((Arc::clone(stash), slot, holder))
+            }
             _ => None,
         }
     }
@@ -852,8 +852,7 @@ impl SlotBinding {
     fn index(&self) -> Option<u32> {
         match self.assignment {
             SlotAssignment::Unassigned => None,
-            SlotAssignment::Shared(_) => self.stash.as_ref().map(|_| SHARED_SLOT),
-            SlotAssignment::Pinned(index) => Some(index),
+            SlotAssignment::Shared { slot, .. } => Some(slot),
         }
     }
 }

@@ -16,7 +16,7 @@ use assistd_ipc::{
     Attachment, HostName, ModeRecommendation, PermissionMode, Plan, TaskPrompt, TaskSpecError,
 };
 use assistd_llm::{
-    LlmBackend, LlmError, LlmEvent, LlmResult, SlotAssignment, SlotHolder, StepOutcome, ToolCall,
+    LlmBackend, LlmError, LlmEvent, LlmResult, SlotHolder, StepOutcome, ToolCall,
     ToolResultPayload, TurnBackend,
 };
 use assistd_tools::policy::on_blocking_pool;
@@ -25,6 +25,7 @@ use assistd_tools::{
     TurnContext,
 };
 
+use crate::admission::lanes::{MAIN_LANE, slot_on};
 use crate::agent::{Agent, AgentDefinition, AgentEnd, AgentHost};
 use crate::raise::RaiseTool;
 
@@ -220,7 +221,7 @@ impl Planner {
         self.host.child(AgentDefinition::new(
             system_prompt,
             Arc::clone(&self.tools.registry),
-            SlotAssignment::Shared(SlotHolder::TaskRefine),
+            slot_on(MAIN_LANE, SlotHolder::TaskRefine),
         ))
     }
 

@@ -1,7 +1,7 @@
 //! The private directory llama-server saves and restores slot state in, and
-//! the stash that keeps each holder's slot state while others use the slot.
+//! the stash that keeps each holder's slot state while others use its slot.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, DirBuilder};
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -28,8 +28,10 @@ use crate::LlmHealthProbe;
 
 const OWNER_ONLY: u32 = 0o700;
 /// The main holder's slot, the only one with `-np 1`.
-const SLOT_PATH: &str = "/slots/0";
-/// Task runs whose slot files are kept beside the main holder's.
+const MAIN_SLOT: u32 = 0;
+const SLOTS_PATH: &str = "/slots";
+/// Task runs whose slot files are kept beside the main holder's, with one more for each
+/// slot beside the main one.
 const MAX_SUSPENDED_RUNS: usize = 2;
 /// Sub-agents at rest whose slot files are kept, each of up to a few gigabytes.
 const MAX_RESTING_SUB_AGENTS: usize = 4;
@@ -68,7 +70,7 @@ impl SlotDir {
     }
 }
 
-/// A backend whose slot state the [`SlotStash`] keeps while another uses the slot.
+/// A backend whose slot state the [`SlotStash`] keeps while another uses its slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlotHolder {
     Main,
@@ -127,19 +129,24 @@ pub enum SlotAssignment {
     /// Whichever slot the server picks; nothing is kept for the backend.
     #[default]
     Unassigned,
-    /// The main holder's slot, its state stashed for this holder while another uses it.
-    Shared(SlotHolder),
-    /// The slot with this index, for a backend on a lane other than the main holder's.
-    /// Nothing is kept for the backend.
-    Pinned(u32),
+    /// The slot with index `slot`, its state stashed for `holder` while another holder
+    /// uses it.
+    Shared { slot: u32, holder: SlotHolder },
 }
 
-/// Keeps each holder's state of the main holder's slot in a file of
-/// its own while other holders use the slot, so switching back skips
-/// re-processing its context. Every failure is logged and costs only that.
+impl SlotAssignment {
+    /// The main holder on its slot.
+    pub const MAIN: Self = Self::Shared {
+        slot: MAIN_SLOT,
+        holder: SlotHolder::Main,
+    };
+}
+
+/// Keeps each holder's slot state in a file of its own while another holder uses the
+/// slot it was on, so its next request on any slot skips re-processing its context.
+/// Every failure is logged and costs only that.
 #[derive(Debug)]
 pub struct SlotStash {
-    /// The server's slot count; one until told otherwise.
     slots: watch::Receiver<NonZeroU32>,
     transitions: mpsc::UnboundedSender<QueuedTransition>,
     sub_agents_numbered: AtomicU64,
@@ -147,15 +154,16 @@ pub struct SlotStash {
 }
 
 impl SlotStash {
-    /// A stash for `model`'s slot on the router at `addr`, whose files land in
-    /// `slot_dir`. With `health`, a restore is skipped once the serving child
-    /// has changed since the save. Call inside a Tokio runtime.
+    /// A stash for `model`'s slots on the router at `addr`, as many as `slots` reports,
+    /// whose files land in `slot_dir`. With `health`, a restore is skipped once the
+    /// serving child has changed since the save. Call inside a Tokio runtime.
     pub fn new(
         addr: SocketAddr,
         api_key: Option<&ApiKey>,
         model: String,
         slot_dir: SlotDir,
         health: Option<Arc<dyn LlmHealthProbe>>,
+        slots: watch::Receiver<NonZeroU32>,
     ) -> Result<Self, LlamaServerError> {
         let client = local_client_builder()
             .default_headers(api_key.map_or_default(ApiKey::authorization_headers))
@@ -163,28 +171,23 @@ impl SlotStash {
             .build()?;
         let worker = SlotWorker {
             client,
-            url: format!("http://{addr}{SLOT_PATH}"),
+            slots_url: format!("http://{addr}{SLOTS_PATH}"),
             model,
             slot_dir,
             health,
+            slots: slots.clone(),
             state: StashState::default(),
         };
         let (transitions, queued) = mpsc::unbounded_channel();
         Ok(Self {
-            slots: watch::channel(NonZeroU32::MIN).1,
+            slots,
             transitions,
             sub_agents_numbered: AtomicU64::new(0),
             _worker: AbortOnDropHandle::new(tokio::spawn(worker.run(queued))),
         })
     }
 
-    /// Follow `slots`, the server's slot count, instead of assuming one slot.
-    pub fn with_slot_count(mut self, slots: watch::Receiver<NonZeroU32>) -> Self {
-        self.slots = slots;
-        self
-    }
-
-    /// A new sub-agent to hold the slot in its turn.
+    /// A new sub-agent to hold a slot in its turn.
     pub fn sub_agent(&self) -> SubAgentHolder {
         let number = self.sub_agents_numbered.fetch_add(1, Ordering::Relaxed) + 1;
         SubAgentHolder {
@@ -193,19 +196,19 @@ impl SlotStash {
         }
     }
 
-    /// Hand the slot to `holder`: save it for whoever holds it, then
-    /// restore `holder`'s saved state, if any. Call before every request `holder` makes.
-    /// A switch that has begun finishes even if this future is dropped.
-    pub async fn switch_to(&self, holder: SlotHolder) {
-        self.apply(Transition::SwitchTo(holder)).await;
+    /// Hand slot `slot` to `holder`: save it for whoever holds it, then restore `holder`'s
+    /// state, saved first from another slot it still holds. Call before every request
+    /// `holder` makes. A switch that has begun finishes even if this future is dropped.
+    pub async fn switch_to(&self, slot: u32, holder: SlotHolder) {
+        self.apply(Transition::SwitchTo { slot, holder }).await;
     }
 
-    /// Whether the slot is the server's only one, which a request naming no slot then uses.
+    /// Whether the server has one slot, which a request naming no slot then uses.
     pub fn is_only_slot(&self) -> bool {
         self.slots.borrow().get() == 1
     }
 
-    /// Run `group` of requests made on the slot for no holder, between a save for
+    /// Run `group` of requests made on the main slot for no holder, between a save for
     /// whoever holds it and a restore of that holder. If this future is dropped, that
     /// holder's next [`Self::switch_to`] restores it. Hold the agent turn lock across the
     /// call so no other holder lands in between.
@@ -213,7 +216,7 @@ impl SlotStash {
         let owner = self.apply(Transition::SetAside).await;
         let output = group.await;
         if let Some(owner) = owner {
-            self.switch_to(owner).await;
+            self.switch_to(MAIN_SLOT, owner).await;
         }
         output
     }
@@ -225,7 +228,7 @@ impl SlotStash {
     }
 
     /// Queue `transition` behind those already begun and wait for it, returning
-    /// whoever held the slot before it.
+    /// whoever held the main slot before it.
     async fn apply(&self, transition: Transition) -> Option<SlotHolder> {
         queue(&self.transitions, transition).await.ok().flatten()
     }
@@ -233,8 +236,11 @@ impl SlotStash {
 
 #[derive(Debug)]
 enum Transition {
-    SwitchTo(SlotHolder),
-    /// Save the slot for its occupant and leave it to requests made for no holder.
+    SwitchTo {
+        slot: u32,
+        holder: SlotHolder,
+    },
+    /// Save the main slot for its occupant and leave it to requests made for no holder.
     SetAside,
     /// Count a sub-agent as at rest until its next switch.
     Rest(SlotHolder),
@@ -244,7 +250,7 @@ enum Transition {
 #[derive(Debug)]
 struct QueuedTransition {
     transition: Transition,
-    /// Sent whoever held the slot before the transition.
+    /// Sent whoever held the main slot before the transition.
     done: oneshot::Sender<Option<SlotHolder>>,
 }
 
@@ -252,20 +258,21 @@ struct QueuedTransition {
 /// runs to its end whether or not its caller still waits for it.
 struct SlotWorker {
     client: reqwest::Client,
-    url: String,
+    slots_url: String,
     model: String,
     slot_dir: SlotDir,
     health: Option<Arc<dyn LlmHealthProbe>>,
+    slots: watch::Receiver<NonZeroU32>,
     state: StashState,
 }
 
 impl SlotWorker {
     async fn run(mut self, mut queued: mpsc::UnboundedReceiver<QueuedTransition>) {
         while let Some(QueuedTransition { transition, done }) = queued.recv().await {
-            let previous_occupant = self.state.occupant;
+            let previous_occupant = self.state.occupants.get(&MAIN_SLOT).copied();
             match transition {
-                Transition::SwitchTo(holder) => self.switch_to(holder).await,
-                Transition::SetAside => self.set_aside().await,
+                Transition::SwitchTo { slot, holder } => self.switch_to(slot, holder).await,
+                Transition::SetAside => self.set_aside(MAIN_SLOT).await,
                 Transition::Rest(holder) => self.rest(holder).await,
                 Transition::End(holder) => self.end(holder).await,
             }
@@ -275,17 +282,20 @@ impl SlotWorker {
 
     /// `holder`'s saved state is taken first, so the save made for the occupant never
     /// evicts it.
-    async fn switch_to(&mut self, holder: SlotHolder) {
+    async fn switch_to(&mut self, slot: u32, holder: SlotHolder) {
         self.state.resting.remove(&holder);
-        if self.state.occupant == Some(holder) {
+        if self.state.occupants.get(&slot) == Some(&holder) {
             return;
         }
-        let saved = self.state.take_saved(holder);
-        self.set_aside().await;
-        if let Some(saved) = saved {
-            self.restore(holder, saved).await;
+        if let Some(left) = self.state.slot_of(holder) {
+            self.set_aside(left).await;
         }
-        self.state.occupant = Some(holder);
+        let saved = self.state.take_saved(holder);
+        self.set_aside(slot).await;
+        if let Some(saved) = saved {
+            self.restore(slot, holder, saved).await;
+        }
+        self.state.occupants.insert(slot, holder);
         self.remove_file(holder).await;
     }
 
@@ -295,42 +305,46 @@ impl SlotWorker {
     }
 
     async fn end(&mut self, holder: SlotHolder) {
-        if self.state.occupant == Some(holder) {
-            self.state.occupant = None;
-        }
+        self.state
+            .occupants
+            .retain(|_, occupant| *occupant != holder);
         self.state.take_saved(holder);
         self.state.resting.remove(&holder);
         self.remove_file(holder).await;
     }
 
-    /// Save the slot for its occupant, which holds it until the save returns.
-    async fn set_aside(&mut self) {
-        let Some(owner) = self.state.occupant else {
+    /// Save slot `slot` for its occupant, which holds it until the save returns.
+    async fn set_aside(&mut self, slot: u32) {
+        let Some(&owner) = self.state.occupants.get(&slot) else {
             return;
         };
-        let saved = self.save(owner).await;
-        self.state.occupant = None;
+        let saved = self.save(slot, owner).await;
+        self.state.occupants.remove(&slot);
         self.state.saved.extend(saved.map(|saved| (owner, saved)));
         self.drop_evicted().await;
     }
 
     async fn drop_evicted(&mut self) {
-        if let Some(evicted) = self.state.evict_past_limit() {
+        let slots_beside_main = self.slots.borrow().get() - 1;
+        let kept_runs = MAX_SUSPENDED_RUNS
+            .saturating_add(usize::try_from(slots_beside_main).unwrap_or(usize::MAX));
+        if let Some(evicted) = self.state.evict_past_limit(kept_runs) {
             debug!(target: "assistd::slots", ?evicted, "dropped the oldest saved slot past its limit");
             self.remove_file(evicted).await;
         }
     }
 
-    async fn save(&self, holder: SlotHolder) -> Option<SavedSlot> {
+    async fn save(&self, slot: u32, holder: SlotHolder) -> Option<SavedSlot> {
         let Ok(pid) = self.serving_pid().await else {
             warn!(target: "assistd::slots", ?holder, "llama-server is not serving; slot not saved");
             return None;
         };
         let started = Instant::now();
-        match self.post_action("save", holder).await {
+        match self.post_action(slot, "save", holder).await {
             Ok(response) => {
                 debug!(
                     target: "assistd::slots",
+                    slot,
                     ?holder,
                     tokens = response.n_saved.unwrap_or_default(),
                     size = %human_size(response.n_written.unwrap_or_default()),
@@ -346,7 +360,7 @@ impl SlotWorker {
         }
     }
 
-    async fn restore(&self, holder: SlotHolder, saved: SavedSlot) {
+    async fn restore(&self, slot: u32, holder: SlotHolder, saved: SavedSlot) {
         if self.serving_pid().await.ok() != Some(saved.pid) {
             warn!(
                 target: "assistd::slots",
@@ -356,9 +370,10 @@ impl SlotWorker {
             return;
         }
         let started = Instant::now();
-        match self.post_action("restore", holder).await {
+        match self.post_action(slot, "restore", holder).await {
             Ok(response) => debug!(
                 target: "assistd::slots",
+                slot,
                 ?holder,
                 tokens = response.n_restored.unwrap_or_default(),
                 size = %human_size(response.n_read.unwrap_or_default()),
@@ -396,6 +411,7 @@ impl SlotWorker {
 
     async fn post_action(
         &self,
+        slot: u32,
         action: &str,
         holder: SlotHolder,
     ) -> Result<SlotActionResponse, LlamaServerError> {
@@ -406,7 +422,7 @@ impl SlotWorker {
         };
         let resp = self
             .client
-            .post(&self.url)
+            .post(format!("{}/{slot}", self.slots_url))
             .query(&[("action", action)])
             .json(&body)
             .send()
@@ -415,7 +431,7 @@ impl SlotWorker {
         if !status.is_success() {
             return Err(LlamaServerError::ControlHttp {
                 method: "POST",
-                path: SLOT_PATH,
+                path: SLOTS_PATH,
                 status: status.as_u16(),
             });
         }
@@ -424,17 +440,23 @@ impl SlotWorker {
     }
 }
 
-/// Who holds the slot, `None` while requests made for no holder use it, and the saved state
-/// of those set aside, oldest first; a holder has the slot or a saved state, never both.
+/// Who holds each slot, none while requests made for no holder use it, and the saved state
+/// of those set aside, oldest first; a holder has one slot or a saved state, never both.
 #[derive(Debug, Default)]
 struct StashState {
-    occupant: Option<SlotHolder>,
+    occupants: BTreeMap<u32, SlotHolder>,
     saved: Vec<(SlotHolder, SavedSlot)>,
     /// The sub-agents whose run has reported and that have made no request since.
     resting: HashSet<SlotHolder>,
 }
 
 impl StashState {
+    fn slot_of(&self, holder: SlotHolder) -> Option<u32> {
+        self.occupants
+            .iter()
+            .find_map(|(slot, occupant)| (*occupant == holder).then_some(*slot))
+    }
+
     fn take_saved(&mut self, holder: SlotHolder) -> Option<SavedSlot> {
         let index = self
             .saved
@@ -443,12 +465,12 @@ impl StashState {
         Some(self.saved.remove(index).1)
     }
 
-    /// Drop the saved state set aside longest ago of the task work past
-    /// [`MAX_SUSPENDED_RUNS`], else of the sub-agents at rest past
-    /// [`MAX_RESTING_SUB_AGENTS`]. The main holder's and a waiting sub-agent's always stay.
-    fn evict_past_limit(&mut self) -> Option<SlotHolder> {
+    /// Drop the saved state set aside longest ago of the task work past `kept_runs`,
+    /// else of the sub-agents at rest past [`MAX_RESTING_SUB_AGENTS`]. The main holder's
+    /// and a waiting sub-agent's always stay.
+    fn evict_past_limit(&mut self, kept_runs: usize) -> Option<SlotHolder> {
         let evicted = self
-            .oldest_past(MAX_SUSPENDED_RUNS, SlotHolder::is_task_work)
+            .oldest_past(kept_runs, SlotHolder::is_task_work)
             .or_else(|| {
                 self.oldest_past(MAX_RESTING_SUB_AGENTS, |holder| {
                     self.resting.contains(&holder)
