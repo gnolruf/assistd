@@ -3,7 +3,6 @@
 
 use zbus::zvariant::OwnedObjectPath;
 
-/// How the session bus says where the accessibility bus is.
 #[zbus::proxy(
     interface = "org.a11y.Bus",
     default_service = "org.a11y.Bus",
@@ -13,7 +12,6 @@ pub(crate) trait Bus {
     fn get_address(&self) -> zbus::Result<String>;
 }
 
-/// The session's accessibility switches.
 #[zbus::proxy(
     interface = "org.a11y.Status",
     default_service = "org.a11y.Bus",
@@ -63,6 +61,5 @@ pub(crate) trait Text {
     #[zbus(property(emits_changed_signal = "false"))]
     fn character_count(&self) -> zbus::Result<i32>;
 
-    /// The characters from `start_offset` up to `end_offset`.
     fn get_text(&self, start_offset: i32, end_offset: i32) -> zbus::Result<String>;
 }

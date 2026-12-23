@@ -59,8 +59,6 @@ pub struct NodeText {
     pub characters: usize,
 }
 
-/// The session bus, which says where the accessibility bus is and whether
-/// accessibility is on, and the accessibility bus itself.
 #[derive(Debug, Clone)]
 struct Link {
     session: Connection,
@@ -205,8 +203,6 @@ impl AccessibilityClient {
         Ok(self.link()?.accessibility)
     }
 
-    /// Make one exchange with `interface` of `node`, after asking the node
-    /// whether it is still there and has the interface.
     async fn call<'a, P, T>(
         &self,
         node: &'a NodeRef,
@@ -288,8 +284,6 @@ async fn supervise(client: Arc<AccessibilityClient>, mut shutdown: watch::Receiv
     }
 }
 
-/// What replaces `link`: nothing once a live one closes, and the result of
-/// a connect after the backoff for `attempt` when there is none.
 async fn next_link(link: Option<Link>, attempt: u32) -> AccessibilityResult<Option<Link>> {
     match link {
         Some(link) => {
@@ -303,8 +297,6 @@ async fn next_link(link: Option<Link>, attempt: u32) -> AccessibilityResult<Opti
     }
 }
 
-/// Ask the session bus for the accessibility bus and connect to it, all
-/// under one [`CALL_TIMEOUT`].
 async fn connect() -> AccessibilityResult<Link> {
     const OP: &str = "connecting";
     let attempt = async {
@@ -331,7 +323,6 @@ async fn connect() -> AccessibilityResult<Link> {
     }
 }
 
-/// `None` when the app left the bus before its process id could be read.
 async fn read_app(bus: &Connection, daemon: &DBusProxy<'_>, root: NodeRef) -> Option<App> {
     let pid = daemon
         .get_connection_unix_process_id(root.bus_name())

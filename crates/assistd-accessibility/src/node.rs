@@ -18,10 +18,8 @@ pub(crate) const EDITABLE_TEXT: &str = "EditableText";
 pub(crate) const TEXT: &str = "Text";
 const VALUE: &str = "Value";
 
-/// The prefix `GetInterfaces` puts before an interface's short name.
 const INTERFACE_PREFIX: &str = "org.a11y.atspi.";
 
-/// The most actions read from one node.
 const MAX_ACTIONS: i32 = 32;
 
 /// The address of a node: its app's connection and its object path there.
@@ -79,7 +77,6 @@ pub struct Node {
     pub offers: Offers,
 }
 
-/// A node and the children it listed.
 pub(crate) struct NodeRead {
     pub node: Node,
     pub children: Vec<NodeRef>,
@@ -138,7 +135,6 @@ async fn read_action_names(
     try_join_all(names).await.map_err(read_failed)
 }
 
-/// The interfaces `reference` lists, once it is known not to be gone.
 pub(crate) async fn read_live_interfaces(
     bus: &Connection,
     reference: &NodeRef,
@@ -166,8 +162,6 @@ fn read_failed(error: zbus::Error) -> AccessibilityError {
     Failure::of(OP, error).on_offered(OP)
 }
 
-/// Whether `interfaces`, as `GetInterfaces` lists them, holds the AT-SPI
-/// interface with the short name `interface`.
 pub(crate) fn offers(interfaces: &[String], interface: &str) -> bool {
     interfaces
         .iter()

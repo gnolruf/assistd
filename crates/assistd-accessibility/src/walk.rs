@@ -43,10 +43,6 @@ pub struct Tree {
     pub unreadable: usize,
 }
 
-/// Read `root` and everything below it, depth first, within `limits`.
-///
-/// # Errors
-/// Any failure to read `root` itself, and a lost connection.
 pub(crate) async fn walk(
     bus: &Connection,
     root: &NodeRef,
