@@ -60,7 +60,7 @@ pub use theme::{ThemeColor, ThemeConfig, ThemeName};
 pub use timeouts::TimeoutsConfig;
 pub use tools::{
     BashSandboxMode, DefaultPermissionMode, ToolsBashConfig, ToolsConfig, ToolsOutputConfig,
-    ToolsScratchConfig, ToolsWriteConfig, WritablePath,
+    ToolsScratchConfig, ToolsUiConfig, ToolsWriteConfig, WritablePath,
 };
 pub use top::Config;
 pub use values::{

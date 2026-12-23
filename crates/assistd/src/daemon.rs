@@ -163,6 +163,7 @@ async fn start(
             embed: &embed,
             current_session: session_ctx.session_updates(),
             compositor: window.abilities.clone(),
+            accessibility: window.accessibility.clone(),
             web_search: web_search.clone(),
             relay,
         },

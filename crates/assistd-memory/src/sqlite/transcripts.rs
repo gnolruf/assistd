@@ -787,6 +787,7 @@ fn access_columns(access: &Access) -> (i64, &[u8], Option<&str>) {
         Access::Fetched { url, title } => (2, url.as_bytes(), title.as_deref()),
         Access::Recalled(session) => (3, session.as_bytes(), None),
         Access::Saved(key) => (4, key.as_bytes(), None),
+        Access::Viewed { app, title } => (5, app.as_bytes(), title.as_deref()),
     }
 }
 

@@ -21,6 +21,7 @@ tray = [
 
 [dependencies]
 dirs = { workspace = true }
+assistd-accessibility = { workspace = true }
 assistd-chat   = { workspace = true, optional = true }
 assistd-config = { workspace = true }
 assistd-core   = { workspace = true }

@@ -787,6 +787,10 @@ fn access_at(row: &Row<'_>, idx: usize) -> rusqlite::Result<Access> {
         },
         3 => Access::Recalled(text(target)?),
         4 => Access::Saved(text(target)?),
+        5 => Access::Viewed {
+            app: text(target)?,
+            title: row.get(idx + 2)?,
+        },
         code => return Err(out_of_range(idx, code)),
     })
 }

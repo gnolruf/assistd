@@ -10,9 +10,13 @@ mod node;
 mod proxies;
 mod role;
 mod state;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod walk;
 
-pub use client::{AccessibilityClient, AccessibilityHandle, App, NodeText, start};
+pub use client::{
+    AccessibilityClient, AccessibilityHandle, App, EMBEDDED_PLACEHOLDER, Embedded, NodeText, start,
+};
 pub use error::{AccessibilityError, AccessibilityResult};
 pub use node::{Node, NodeRef, Offers};
 pub use role::Role;

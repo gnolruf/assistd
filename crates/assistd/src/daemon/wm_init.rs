@@ -1,5 +1,9 @@
-//! Window-manager subsystem wiring for the daemon.
+//! Window subsystem wiring for the daemon: the compositor's abilities, and the
+//! accessibility bus `ui` reads windows over.
 
+use std::sync::Arc;
+
+use assistd_accessibility::{AccessibilityClient, AccessibilityHandle};
 use assistd_config::Config;
 use assistd_wm::{Abilities, WmHandle};
 use tokio::sync::watch;
@@ -7,6 +11,9 @@ use tokio::sync::watch;
 pub(super) struct WindowSubsystem {
     pub abilities: Abilities,
     pub handle: Option<WmHandle>,
+    /// `None` unless `tools.ui.enabled`.
+    pub accessibility: Option<Arc<AccessibilityClient>>,
+    accessibility_handle: Option<AccessibilityHandle>,
 }
 
 impl WindowSubsystem {
@@ -14,11 +21,15 @@ impl WindowSubsystem {
         if let Some(h) = self.handle {
             h.shutdown().await;
         }
+        if let Some(handle) = self.accessibility_handle {
+            handle.shutdown().await;
+        }
     }
 }
 
 /// Find out what the configured (or detected) compositor can do, starting
-/// its backend when it has one.
+/// its backend when it has one, and with `tools.ui.enabled` connect to the
+/// accessibility bus.
 pub(super) async fn init(config: &Config, shutdown_tx: &watch::Sender<bool>) -> WindowSubsystem {
     let compositor = config.compositor.resolve();
     if compositor.is_none() {
@@ -38,5 +49,16 @@ pub(super) async fn init(config: &Config, shutdown_tx: &watch::Sender<bool>) -> 
         "abilities of {}",
         abilities.name
     );
-    WindowSubsystem { abilities, handle }
+    let (accessibility, accessibility_handle) = if config.tools.ui.enabled {
+        let (client, handle) = assistd_accessibility::start(shutdown_tx.subscribe()).await;
+        (Some(client), Some(handle))
+    } else {
+        (None, None)
+    };
+    WindowSubsystem {
+        abilities,
+        handle,
+        accessibility,
+        accessibility_handle,
+    }
 }

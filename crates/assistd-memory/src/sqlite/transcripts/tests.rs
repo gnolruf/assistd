@@ -544,6 +544,7 @@ fn agent_runs() -> Vec<PersistedAgentRun> {
                 accesses: vec![
                     Access::Read("/q/input/notes.md".into()),
                     Access::fetched("https://example.com/keys", Some("Keys")),
+                    Access::viewed("firefox", Some("Keys - Mozilla Firefox")),
                 ],
                 ..ToolTrace::default()
             },
@@ -1026,6 +1027,10 @@ async fn what_a_tool_call_touched_is_stored_with_its_result_until_no_branch_hold
                 url: "https://example.com/tenancy".into(),
                 title: Some("Tenancy law".into()),
             },
+            Access::Viewed {
+                app: "firefox".into(),
+                title: Some("Tenancy law - Mozilla Firefox".into()),
+            },
         ],
         ..ToolTrace::default()
     };
@@ -1042,6 +1047,12 @@ async fn what_a_tool_call_touched_is_stored_with_its_result_until_no_branch_hold
             2,
             b"https://example.com/tenancy".to_vec(),
             Some("Tenancy law".to_string()),
+        ),
+        (
+            appended.id,
+            5,
+            b"firefox".to_vec(),
+            Some("Tenancy law - Mozilla Firefox".to_string()),
         ),
     ];
     assert_eq!(stored_accesses(&store).await, stored);

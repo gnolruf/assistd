@@ -185,6 +185,7 @@ fn collect_windows(node: &reply::Node, parent_workspace: Option<&str>, out: &mut
             app,
             title,
             workspace: workspace.map(str::to_string),
+            pid: None,
         });
     }
 

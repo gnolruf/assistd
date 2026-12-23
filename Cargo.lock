@@ -214,6 +214,7 @@ name = "assistd-cli"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "assistd-accessibility",
  "assistd-chat",
  "assistd-config",
  "assistd-core",
@@ -266,6 +267,7 @@ dependencies = [
 name = "assistd-core"
 version = "0.7.0"
 dependencies = [
+ "assistd-accessibility",
  "assistd-config",
  "assistd-documents",
  "assistd-embed",
@@ -449,6 +451,7 @@ dependencies = [
 name = "assistd-tools"
 version = "0.7.0"
 dependencies = [
+ "assistd-accessibility",
  "assistd-config",
  "assistd-embed",
  "assistd-ipc",

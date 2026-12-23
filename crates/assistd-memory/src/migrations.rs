@@ -105,15 +105,15 @@ CREATE TABLE branch_summaries (
 ) STRICT;
 
 -- What a tool result's call touched. `action` is 0 read, 1 wrote, 2 fetched, 3 recalled,
--- 4 saved; `target` is a file's absolute path, a URL, a session's uuid or a memory's key,
--- and `label` a fetched page's title.
+-- 4 saved, 5 viewed; `target` is a file's absolute path, a URL, a session's uuid, a
+-- memory's key or an app's name, and `label` a fetched page's or a viewed window's title.
 CREATE TABLE accesses (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    action     INTEGER NOT NULL CHECK (action BETWEEN 0 AND 4),
+    action     INTEGER NOT NULL CHECK (action BETWEEN 0 AND 5),
     target     BLOB NOT NULL CHECK (length(target) > 0),
     label      TEXT,
-    CHECK (label IS NULL OR action = 2)
+    CHECK (label IS NULL OR action IN (2, 5))
 ) STRICT;
 CREATE INDEX idx_accesses_message ON accesses(message_id);
 CREATE INDEX idx_accesses_target ON accesses(target);

@@ -327,18 +327,21 @@ async fn list_emits_tsv_sorted_by_workspace_then_app() {
                 app: Some("Firefox".into()),
                 title: Some("GitHub".into()),
                 workspace: Some("3".into()),
+                pid: None,
             },
             Window {
                 id: id(1002),
                 app: Some("code".into()),
                 title: Some("wm.rs".into()),
                 workspace: Some("1".into()),
+                pid: None,
             },
             Window {
                 id: id(1003),
                 app: Some("Alacritty".into()),
                 title: None,
                 workspace: Some("1".into()),
+                pid: None,
             },
         ],
         ..Default::default()

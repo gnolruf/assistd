@@ -10,6 +10,7 @@ use thiserror::Error;
 use tokio::sync::watch;
 use tracing::warn;
 
+use assistd_accessibility::AccessibilityClient;
 use assistd_config::{AgentSpec, BashSandboxMode, Config, NoDefaultDirError, WritablePath};
 use assistd_embed::EmbedderHandle;
 use assistd_memory::{SemanticStore, SessionId};
@@ -22,7 +23,7 @@ use assistd_tools::{
     StandingApprovals, ToolRegistry, ToolSandbox, VisionGate,
     commands::{
         BashCommand, BashPolicyCfg, DocsCommand, SavedSessions, ScreenshotCommand, SearchCommand,
-        Searched, SeeCommand, WebCommand, WmCommand, WriteCommand, WritePolicyCfg,
+        Searched, SeeCommand, UiCommand, WebCommand, WmCommand, WriteCommand, WritePolicyCfg,
         register_readers,
     },
     presentation::is_spill_file_name,
@@ -108,6 +109,8 @@ pub struct BuildToolsDeps<'a> {
     /// The active session, whose messages still in context `search` excludes.
     pub current_session: watch::Receiver<SessionId>,
     pub compositor: Abilities,
+    /// The accessibility bus `ui` reads windows over; `None` leaves `ui` out.
+    pub accessibility: Option<Arc<AccessibilityClient>>,
     /// Readiness of the SearXNG instance `web search` goes through.
     pub web_search: Arc<ReadinessCell<ChildServerStatus>>,
     pub relay: RelayDeps,
@@ -190,6 +193,7 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         semantic,
         current_session,
         compositor,
+        accessibility,
         web_search,
         relay,
         agents,
@@ -258,6 +262,8 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         sandbox,
         confirmation_gate,
         vision_gate,
+        ui: accessibility
+            .map(|client| UiCommand::new(client, compositor.windows.clone(), output_cap.spec())),
         compositor,
         search,
         docs: stored_text.docs_command(),
@@ -461,6 +467,7 @@ struct BuiltinCommandDeps {
     confirmation_gate: Arc<dyn ConfirmationGate>,
     vision_gate: Arc<VisionGate>,
     compositor: Abilities,
+    ui: Option<UiCommand>,
     search: Option<SearxngClient>,
     docs: Option<DocsCommand>,
     stored_search: Option<SearchCommand>,
@@ -476,6 +483,7 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         confirmation_gate,
         vision_gate,
         compositor,
+        ui,
         search,
         docs,
         stored_search,
@@ -508,6 +516,9 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
     ));
     if let Some(wm) = WmCommand::new(compositor, confirmation_gate, approved_apps) {
         commands.register(wm);
+    }
+    if let Some(ui) = ui {
+        commands.register(ui);
     }
     commands
 }
