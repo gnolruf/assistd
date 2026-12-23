@@ -1,6 +1,6 @@
 # Architecture
 
-`assistd` is a Rust workspace split into fourteen library crates plus a
+`assistd` is a Rust workspace split into fifteen library crates plus a
 binary. This page maps the crates, the external processes the daemon
 supervises, what decides who runs when, the path a user query takes
 from keypress to spoken reply, and the path a file takes into the
@@ -61,6 +61,7 @@ flowchart TB
 | Crate            | Purpose                                                                                              | Depends on                                                                       |
 |------------------|------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------|
 | `assistd`        | Binary. CLI, daemon entry, per-subsystem init wiring (including MCP).                                | every other `assistd-*` crate                                                    |
+| `assistd-accessibility` | Client of the AT-SPI accessibility bus over `zbus`: the apps on it with their process ids, a bounded read of a window's tree (roles, names, states, action names), the calls that act on a node, and the session's accessibility switch, on a connection a supervisor keeps. | `utils`                                                                          |
 | `assistd-chat`   | The `assistd chat` terminal window and the `assistd settings` panel, a client that only reads and writes the socket. | `config`, `ipc`, `utils`                                                         |
 | `assistd-config` | TOML schema, defaults, validation. The single source of truth for every tunable, including its settings-panel metadata. Also the sub-agent definitions: the built-ins and the loader of the agent files beside the config. | `utils`                                                                          |
 | `assistd-core`   | Daemon glue. `AppState`, agent loop, planner, admission (the queue that grants every model lane, and the permits for background work), presence machine with the policy task that drives it from idle time and GPU contention, listen dispatcher, socket server, document index passes and the watches between them, page transcription while drowsy, `build_tools()` factory. | `config`, `documents`, `ipc`, `llm`, `tools`, `memory`, `embed`, `search`, `voice`, `wm`, `utils` |
@@ -2294,6 +2295,44 @@ The i3 and Sway backends keep one command connection and one event
 stream under a supervisor that reconnects with backoff. While it is
 down, their calls fail with `WmError::Disconnected` and the tools say
 the compositor is not connected.
+
+### Accessibility (`assistd-accessibility`)
+
+GTK, Firefox and Chrome publish what a window shows as a tree of nodes
+on the AT-SPI accessibility bus, and take actions there.
+`assistd-accessibility` is the client of that bus. `apps` lists the
+registered apps, each with the process id of its bus connection, which
+is what joins an app to a compositor window. `windows` reads an app's
+top-level windows, and `tree` walks one app or one window. A node is
+its role, its name, its states, the names of its actions, and which of
+`Text`, `EditableText` and `Value` it offers. Positions are not read:
+on Wayland an app reports them relative to its own window, offset by a
+margin that differs per toolkit.
+
+The walk is depth first, bounded by a node cap and a deadline that the
+caller sets. The tree it returns says which of the two stopped it, and
+how many nodes it left out because reading them failed. The calls for
+one node are sent together, so a node costs one round trip, or three
+when it has actions. Action names are asked for one by one, because
+Firefox answers the call for all of them with placeholders.
+
+`do_action`, `grab_focus`, `set_text` and `text` take the reference a
+tree gave for a node. Before each, the node is asked whether it is
+still there and has the interface, so a node the app has discarded
+fails with `AccessibilityError::NodeGone` and the caller knows to read
+the window again. Toolkits report a node that has gone in three ways:
+the ATK bridge answers `UnknownObject`, GTK 4 answers `UnknownMethod`,
+and Firefox keeps answering for an element its page removed, with the
+`defunct` state set. All three read as gone.
+
+The session bus gives the address of the accessibility bus
+(`org.a11y.Bus GetAddress`) and holds the session's switch, which
+`session_enabled` reads (`org.a11y.Status IsEnabled`). A supervisor
+keeps both connections and reconnects with backoff; while it is down,
+every call fails with `AccessibilityError::NotConnected`. A call waits
+five seconds at most for an app that has stopped answering.
+
+Nothing in the daemon starts the client yet.
 
 ### MCP (`assistd-mcp`)
 

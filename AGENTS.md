@@ -141,16 +141,16 @@ wrong, fix the test and explain why in the commit message.
 ## Workspace layout
 
 The workspace is one binary (`assistd`, package `assistd-cli`) plus
-fourteen library crates. The crate map in
+fifteen library crates. The crate map in
 [docs/architecture.md](docs/architecture.md#crate-map) says what each
 one owns and depends on; read it before placing new code or moving a
 type between crates.
 
 **Dependency direction.** Dependencies point one way through these
 layers, each crate taking only crates from layers before its own:
-`utils`; then `config` and `ipc`; then `chat`, `llm`, `memory`,
-`search`, `voice` and `wm`; then `documents` and `embed`; then `tools`;
-then `mcp`; then `core`; then the binary. If you find yourself wanting
+`utils`; then `config` and `ipc`; then `accessibility`, `chat`, `llm`,
+`memory`, `search`, `voice` and `wm`; then `documents` and `embed`;
+then `tools`; then `mcp`; then `core`; then the binary. If you find yourself wanting
 `assistd-memory` to call into `assistd-core`, you're holding it wrong
 — invert the dependency or move the type. `assistd-utils` has no
 internal deps and is the only one `assistd-config` and `assistd-ipc`
