@@ -183,6 +183,7 @@ fn collect_windows(node: &Node, parent_workspace: Option<&str>, out: &mut Vec<Wi
             app,
             title,
             workspace: workspace.map(str::to_string),
+            pid: node.pid.and_then(|pid| u32::try_from(pid).ok()),
         });
     }
 

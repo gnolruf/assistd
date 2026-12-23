@@ -15,6 +15,7 @@ use crate::state::{State, StateSet};
 pub(crate) const ACTION: &str = "Action";
 pub(crate) const COMPONENT: &str = "Component";
 pub(crate) const EDITABLE_TEXT: &str = "EditableText";
+pub(crate) const HYPERTEXT: &str = "Hypertext";
 pub(crate) const TEXT: &str = "Text";
 const VALUE: &str = "Value";
 

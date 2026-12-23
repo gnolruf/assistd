@@ -24,6 +24,7 @@ flowchart TB
         tools["<b>assistd-tools</b><br/>run tool · commands · policy gates"]
         voice["<b>assistd-voice</b><br/>sherpa-onnx STT · TTS · VAD"]
         wm["<b>assistd-wm</b><br/>i3 / Sway IPC"]
+        accessibility["<b>assistd-accessibility</b><br/>AT-SPI bus client"]
         mcp["<b>assistd-mcp</b><br/>stdio + HTTP client (rmcp)"]
         memory[("<b>assistd-memory</b><br/>SQLite stores")]
         embed["<b>assistd-embed</b><br/>embedding worker"]
@@ -44,7 +45,7 @@ flowchart TB
     bin --> core
     bin --> mcp & search
     core --> llm & tools & voice & wm & memory & embed & search & documents
-    tools --> memory & wm & search
+    tools --> memory & wm & search & accessibility
     mcp --> tools
     embed --> memory
     tools --> embed
@@ -64,7 +65,7 @@ flowchart TB
 | `assistd-accessibility` | Client of the AT-SPI accessibility bus over `zbus`: the apps on it with their process ids, a bounded read of a window's tree (roles, names, states, action names), the calls that act on a node, and the session's accessibility switch, on a connection a supervisor keeps. | `utils`                                                                          |
 | `assistd-chat`   | The `assistd chat` terminal window and the `assistd settings` panel, a client that only reads and writes the socket. | `config`, `ipc`, `utils`                                                         |
 | `assistd-config` | TOML schema, defaults, validation. The single source of truth for every tunable, including its settings-panel metadata. Also the sub-agent definitions: the built-ins and the loader of the agent files beside the config. | `utils`                                                                          |
-| `assistd-core`   | Daemon glue. `AppState`, agent loop, planner, admission (the queue that grants every model lane, and the permits for background work), presence machine with the policy task that drives it from idle time and GPU contention, listen dispatcher, socket server, document index passes and the watches between them, page transcription while drowsy, `build_tools()` factory. | `config`, `documents`, `ipc`, `llm`, `tools`, `memory`, `embed`, `search`, `voice`, `wm`, `utils` |
+| `assistd-core`   | Daemon glue. `AppState`, agent loop, planner, admission (the queue that grants every model lane, and the permits for background work), presence machine with the policy task that drives it from idle time and GPU contention, listen dispatcher, socket server, document index passes and the watches between them, page transcription while drowsy, `build_tools()` factory. | `accessibility`, `config`, `documents`, `ipc`, `llm`, `tools`, `memory`, `embed`, `search`, `voice`, `wm`, `utils` |
 | `assistd-documents` | Document text extraction (text, HTML, PDF, office files, e-books) and PDF page rendering in a sandboxed `extract-worker` child: its protocol, the worker side, and the daemon-side `Extractor` and supervisor. | `utils`                                                                          |
 | `assistd-embed`  | Embedding HTTP client + the worker that drains the semantic store's rows without a vector, as four backlogs; launch spec for its llama-server. | `config`, `memory`, `utils`                                                      |
 | `assistd-ipc`    | Wire-protocol types (`Hello` with the daemon version, `Request`, `Event`, `PresenceState`, `VoiceCaptureState`, `ImageAttachment`, `SearchKind`, `SearchPlace`); the in-memory image `Attachment`, its format check and capped file loader; `Access`, what a tool call reports it touched; `LlmEvent`, what an agent's run streams inside the daemon, and the `AgentId`s that say which agent of a turn an event is from; the socket path with its owner-only directory and lock files; the socket client behind the `client` feature. | `utils`                                                                          |
@@ -72,7 +73,7 @@ flowchart TB
 | `assistd-mcp`    | Sandboxed stdio and Streamable HTTP MCP servers driven through `rmcp`, plus the adapter exposing their tools. | `config`, `ipc`, `tools`, `utils`                                                |
 | `assistd-memory` | SQLite-backed persistent stores: `MemoryStore`, `TranscriptStore`, `TaskStore` in `memory.db`, `SemanticStore` with its one search in the rebuildable `index.db` and `vectors.db`, and the `MessageChunker` backlog. | `ipc`, `utils`                                                                   |
 | `assistd-search` | Launch spec and generated settings for the supervised SearXNG instance behind web search, and the typed client for its JSON API. | `config`, `utils`                                                                |
-| `assistd-tools`  | `Tool` and `Command` traits, registries, `RunTool`, all built-in commands, policy gates.             | `config`, `embed`, `memory`, `ipc`, `search`, `wm`, `utils`                      |
+| `assistd-tools`  | `Tool` and `Command` traits, registries, `RunTool`, all built-in commands, policy gates.             | `accessibility`, `config`, `embed`, `memory`, `ipc`, `search`, `wm`, `utils`     |
 | `assistd-utils`  | Shared helpers: backoff + `RestartPolicy`, the `backlog` loop that drains stored rows lacking their result, the allowlist of environment variables a child may inherit, tilde expansion, `human_size`, Hugging Face file IDs, binary-content sniffing, non-blocking regular-file open, size-capped HTTP body reads, public-address classification and the `FilteredResolver` that drops non-public DNS answers, `find_program` (a `PATH` lookup that says why a program cannot be run), the chat-template token list and its neutraliser for text and JSON, terminal-safe escaping of daemon-supplied text, child-output line forwarding, `/proc` listener ownership, `ProcessGroup`, `ReadinessCell` for subsystems that start in the background, the `ChildServer` supervisor, and the `pipe_worker` supervisor and pending-reply map the extraction and voice workers run under. | none                                                                             |
 | `assistd-voice`  | `VoiceInput` (Parakeet STT, Silero VAD and wake-phrase keyword spotting through sherpa-onnx) + `VoiceOutput` (sherpa-onnx TTS, played through rodio) + per-sentence `SpeakDecision` + the Hugging Face downloader that caches their models, run in a supervised `voice-worker` child behind daemon-side proxies. | `config`, `ipc`, `utils`                                                         |
 | `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools. | `config`, `utils`                                                                |
@@ -648,10 +649,11 @@ A tool call also reports what it touched, as a list of `Access`es its
 programs (`grep`, `head`, `tail`, `sort`, `uniq`, `wc`, when they exit 0) the
 files they read, by absolute path; `write` the file it wrote; `web fetch` the
 URL that answered, after redirects, with the page's title; `search --session`
-the session it looked into; `remember` the key it saved. `run` joins those of
+the session it looked into; `remember` the key it saved; `ui tree` and the
+`ui` subcommands that act on an element the window, by its app and title. `run` joins those of
 a chain's commands, and a relay those of its sub-agents, a read of a mounted
 input named by the input's own path. A `bash` script, an MCP tool, `ls`, `wm`,
-`screenshot` and the searches report nothing: a script's reads are not known,
+`ui windows`, `screenshot` and the searches report nothing: a script's reads are not known,
 and a list of results is not a visit. The list is saved with the tool result
 in `accesses` (see [database.md](database.md)), and `search` finds the files
 and pages in it ([how](search.md#how-hits-are-ranked)). It is not the record of
@@ -1451,7 +1453,7 @@ agent loop over a given backend with the planning registry, which
 readers, `web`, `docs` with `documents.enabled`, `search` with that or
 `memory.enabled`, and a `bash` whose policy
 holds no "always allow" approvals. No
-`write`, `wm`, `see`, `screenshot`, `relay`, `remember` or MCP tools. A
+`write`, `wm`, `ui`, `see`, `screenshot`, `relay`, `remember` or MCP tools. A
 user's planning turn can also `raise` a question; a refine, which no client
 sees, cannot. The
 turn runs under
@@ -1553,9 +1555,9 @@ sub-agent), `raise` (ask the user a question) and `remember` (save a fact). They
 LLM-facing tools with their own JSON schemas.
 
 Built-in commands: `bash`, `cat`, `docs`, `echo`, `grep`, `head`, `ls`,
-`screenshot`, `search`, `see`, `sort`, `tail`, `uniq`, `wc`, `web`, `wm`,
-`write`. `docs` is registered only with `documents.enabled`, and `search`
-with that or `memory.enabled`. `cat`, `ls`
+`screenshot`, `search`, `see`, `sort`, `tail`, `ui`, `uniq`, `wc`, `web`, `wm`,
+`write`. `docs` is registered only with `documents.enabled`, `search`
+with that or `memory.enabled`, and `ui` with `tools.ui.enabled`. `cat`, `ls`
 and `echo` run in the daemon; `cat` and `see` put
 each file through the path guards first and ask before reading
 credentials or an owner-only file in `$HOME`. `grep`, `head`,
@@ -2316,8 +2318,10 @@ one node are sent together, so a node costs one round trip, or three
 when it has actions. Action names are asked for one by one, because
 Firefox answers the call for all of them with placeholders.
 
-`do_action`, `grab_focus`, `set_text` and `text` take the reference a
-tree gave for a node. Before each, the node is asked whether it is
+`do_action`, `grab_focus`, `set_text`, `text` and `embedded` take the
+reference a tree gave for a node. `embedded` reads the node's
+`Hypertext` interface: the nodes that stand inside its text, each with
+the position of the one placeholder character that stands for it. Before each, the node is asked whether it is
 still there and has the interface, so a node the app has discarded
 fails with `AccessibilityError::NodeGone` and the caller knows to read
 the window again. Toolkits report a node that has gone in three ways:
@@ -2332,7 +2336,78 @@ keeps both connections and reconnects with backoff; while it is down,
 every call fails with `AccessibilityError::NotConnected`. A call waits
 five seconds at most for an app that has stopped answering.
 
-Nothing in the daemon starts the client yet.
+The daemon starts the client only with `tools.ui.enabled`, for the `ui`
+command.
+
+### Reading and pressing a window (`ui`)
+
+`ui` is a command of `run`, registered for the main agent with
+`tools.ui.enabled` (off by default) and never for a planning turn or a
+sub-agent. It reads and acts through the accessibility bus alone: it
+moves no pointer and sends no key, so it works the same on every
+compositor. It asks nothing before a read or a press.
+
+`ui windows` lists the windows as an id, the app, whether a tree can
+be read, and the title. Where the compositor lists windows with their
+process ids (Sway), the list is the compositor's and the id is the one
+`wm` uses; a window is joined to the frame of the app in the same
+process: the only frame when the process has that one window, else the
+one frame whose name is the window's title. Where it does not (i3,
+whose tree names no process, and every session without window
+control), the list is the frames the apps publish, and an id is
+`<pid>:<index>`.
+
+`ui tree <window>` walks the window's frame, to 6,000 nodes or five
+seconds, and prints one line for each element that is showing and
+either has a name, has a pressing action of its own, or is editable:
+
+```
+window 6 (firefox): Order form — Mozilla Firefox
+29 entry "Name" [editable, focused]
+33 check box "Gift wrap" [checked]
+37 button "Send"
+38 button "Cancel order" [disabled]
+42 paragraph "Nothing sent yet"
+```
+
+An unnamed container whose only action passes the click to the element
+around it gets no line. Firefox names no paragraph: a page's prose is
+the text of unnamed elements, in which each link or other element
+inside stands as one placeholder character. So an element that is
+showing, has no name and holds text that is not a field's content is
+named by that text, read for all such elements within three seconds,
+each placeholder replaced by the text or the name of the element it
+stands for. Which element that is comes from the app, through
+`embedded`, and not from the order of the elements inside: Chrome lists
+its pieces of plain text as elements too, so the two orders differ. A
+placeholder the app names no element for is left out. The element
+stays unnamed when none of the text is its own (a container of
+paragraphs, a `|` between two links) and when the element around it or
+one inside it already has the text as its name. `ui text` prints an
+element's whole text the same way. The states named are the ones that change what
+can be done; `disabled` is an element to act on that is neither
+`enabled` (Firefox) nor `sensitive` (GTK). The listing is held to the
+room one result has under `tools.output` and ends by saying how many
+lines did not fit, and whether the walk stopped at a bound.
+
+The numbers are the turn's, one count per agent, kept on its
+`TurnContext`. An element keeps its number for as long as it is
+listed, and a number works only while its element is in the latest
+`ui tree` of its window: one from an older listing, or one whose
+element the app has discarded, exits with a hint to read the window
+again. So `press`, `focus`, `set` and `text` take a number and no
+window. `press` does the first of the element's actions that an app
+names for a press (`click`, `press`, `jump`, `check`, ...): a GTK label
+has eight actions and none of them is one. `set` reads the text back,
+because Firefox accepts the call and changes nothing, and says so when
+the element holds something else.
+
+What a window shows is the app's or the page's text, not the user's.
+A name, a title and an element's text are flattened to one line, cut,
+and passed through the chat-template token neutraliser; a quote inside
+a name is escaped so it cannot end the name. Every call records a host
+read on the turn, as any command does, and a call on a window reports
+`Access::Viewed` with its app and title.
 
 ### MCP (`assistd-mcp`)
 

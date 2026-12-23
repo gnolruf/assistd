@@ -23,6 +23,7 @@ pub struct ToolsConfig {
     pub output: ToolsOutputConfig,
     pub bash: ToolsBashConfig,
     pub write: ToolsWriteConfig,
+    pub ui: ToolsUiConfig,
     /// Whether the chat's permission-mode toggle offers Auto, where the safety judge answers
     /// for the user on commands the path guards and edit scope do not settle. `false` keeps
     /// every connection in manual or accept-edits mode.
@@ -48,6 +49,7 @@ impl DescribeSettings for ToolsConfig {
         output => nested,
         bash => nested,
         write => nested,
+        ui => nested,
         allow_auto_mode => (
             "offer auto mode",
             "Let the chat toggle into Auto, where a model judge approves commands"
@@ -280,6 +282,25 @@ impl Default for ToolsWriteConfig {
                 .try_into()
                 .expect("the default writable paths are not empty"),
         }
+    }
+}
+
+/// The `ui` command, which reads and presses what the user's windows show.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ToolsUiConfig {
+    /// Whether `ui` is offered. It reads a window through the session's
+    /// accessibility bus and presses what it shows as the user, outside the
+    /// sandbox and without asking.
+    pub enabled: bool,
+}
+
+impl DescribeSettings for ToolsUiConfig {
+    describe_fields! {
+        enabled => (
+            "read and press windows",
+            "Offer ui, which reads your windows and presses what they show, unasked"
+        ),
     }
 }
 

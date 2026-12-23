@@ -13,6 +13,7 @@ use tracing::warn;
 use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, Question, RelayCallId, TaskId};
 use assistd_memory::StoredRelayCall;
 
+use crate::commands::ui::ListedElements;
 use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest, FileScope};
 use crate::{Quarantine, ToolRegistry};
 
@@ -124,6 +125,7 @@ pub struct TurnContext {
     cut_off_note: CutOffNote,
     passed_up: PassedUp,
     agent_ids: AgentIds,
+    listed_elements: ListedElements,
     call: Option<CallStream>,
     lane: Option<Arc<dyn YieldableLane>>,
     spare_lanes: Option<Arc<dyn SpareLanes>>,
@@ -150,6 +152,7 @@ impl Default for TurnContext {
             cut_off_note: CutOffNote::default(),
             passed_up: PassedUp::default(),
             agent_ids: AgentIds::default(),
+            listed_elements: ListedElements::default(),
             call: None,
             lane: None,
             spare_lanes: None,
@@ -219,12 +222,13 @@ impl TurnContext {
 
     /// The same turn for one agent's loop, which alone is told what the user says when
     /// declining the prompts its tool calls raise, takes the questions they pass up,
-    /// numbers its own sub-agents, and has no call in flight.
+    /// numbers its own sub-agents and the elements `ui` lists it, and has no call in flight.
     pub fn for_agent(mut self) -> Self {
         self.decline_messages = DeclineMessages::default();
         self.cut_off_note = CutOffNote::default();
         self.passed_up = PassedUp::default();
         self.agent_ids = AgentIds::default();
+        self.listed_elements = ListedElements::default();
         self.call = None;
         self
     }
@@ -294,6 +298,11 @@ impl TurnContext {
     /// The questions the agent's tool calls passed up since the last call, in order.
     pub fn take_passed_up(&self) -> Vec<Question> {
         std::mem::take(&mut self.passed_up.0.lock())
+    }
+
+    /// The elements `ui tree` has numbered for the turn's agent.
+    pub(crate) fn listed_elements(&self) -> &ListedElements {
+        &self.listed_elements
     }
 
     /// Note that a tool call read this machine into the turn's history.

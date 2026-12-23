@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use assistd_utils::backoff::backoff_delay;
-use futures_util::future::join_all;
+use futures_util::future::{join_all, try_join_all};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use zbus::Connection;
@@ -15,16 +15,21 @@ use zbus::proxy::Defaults;
 use crate::CALL_TIMEOUT;
 use crate::error::{AccessibilityError, AccessibilityResult, Failure};
 use crate::node::{
-    ACTION, COMPONENT, EDITABLE_TEXT, Node, NodeRef, TEXT, offers, read_live_interfaces, read_node,
+    ACTION, COMPONENT, EDITABLE_TEXT, HYPERTEXT, Node, NodeRef, TEXT, offers, read_live_interfaces,
+    read_node,
 };
 use crate::proxies::{
-    AccessibleProxy, ActionProxy, BusProxy, ComponentProxy, EditableTextProxy, StatusProxy,
-    TextProxy,
+    AccessibleProxy, ActionProxy, BusProxy, ComponentProxy, EditableTextProxy, HyperlinkProxy,
+    HypertextProxy, StatusProxy, TextProxy,
 };
 use crate::walk::{Tree, WalkLimits, walk};
 
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT_PATH: &str = "/org/a11y/atspi/accessible/root";
+
+/// The character that stands in a node's text for each node embedded in it, as a
+/// link is in a paragraph.
+pub const EMBEDDED_PLACEHOLDER: char = '\u{FFFC}';
 
 /// The supervisor task of a client [`start`] made.
 #[derive(Debug)]
@@ -57,6 +62,14 @@ pub struct NodeText {
     pub text: String,
     /// How many characters the node holds, which `text` may fall short of.
     pub characters: usize,
+}
+
+/// A node embedded in another's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Embedded {
+    pub node: NodeRef,
+    /// Where among the text's characters its [`EMBEDDED_PLACEHOLDER`] is.
+    pub at: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -139,11 +152,8 @@ impl AccessibilityClient {
     pub async fn do_action(&self, node: &NodeRef, index: usize) -> AccessibilityResult<()> {
         const OP: &str = "DoAction";
         let index = i32::try_from(index).map_err(|_| AccessibilityError::Refused { op: OP })?;
-        let done = self
-            .call(node, ACTION, OP, async |action: ActionProxy<'_>| {
-                action.do_action(index).await
-            })
-            .await?;
+        let action: ActionProxy<'_> = self.offered(node, ACTION, OP).await?;
+        let done = action.do_action(index).await.map_err(call_failed(OP))?;
         accepted(done, OP)
     }
 
@@ -151,14 +161,8 @@ impl AccessibilityClient {
     /// refuses.
     pub async fn grab_focus(&self, node: &NodeRef) -> AccessibilityResult<()> {
         const OP: &str = "GrabFocus";
-        let done = self
-            .call(
-                node,
-                COMPONENT,
-                OP,
-                async |component: ComponentProxy<'_>| component.grab_focus().await,
-            )
-            .await?;
+        let component: ComponentProxy<'_> = self.offered(node, COMPONENT, OP).await?;
+        let done = component.grab_focus().await.map_err(call_failed(OP))?;
         accepted(done, OP)
     }
 
@@ -166,14 +170,11 @@ impl AccessibilityClient {
     /// changes nothing.
     pub async fn set_text(&self, node: &NodeRef, text: &str) -> AccessibilityResult<()> {
         const OP: &str = "SetTextContents";
-        let done = self
-            .call(
-                node,
-                EDITABLE_TEXT,
-                OP,
-                async |editable: EditableTextProxy<'_>| editable.set_text_contents(text).await,
-            )
-            .await?;
+        let editable: EditableTextProxy<'_> = self.offered(node, EDITABLE_TEXT, OP).await?;
+        let done = editable
+            .set_text_contents(text)
+            .await
+            .map_err(call_failed(OP))?;
         accepted(done, OP)
     }
 
@@ -183,13 +184,29 @@ impl AccessibilityClient {
         node: &NodeRef,
         max_characters: usize,
     ) -> AccessibilityResult<NodeText> {
-        self.call(node, TEXT, "GetText", async |text: TextProxy<'_>| {
-            let characters = usize::try_from(text.character_count().await?).unwrap_or(0);
-            let end = i32::try_from(characters.min(max_characters)).unwrap_or(i32::MAX);
-            let text = text.get_text(0, end).await?;
-            Ok(NodeText { text, characters })
-        })
-        .await
+        const OP: &str = "GetText";
+        let held: TextProxy<'_> = self.offered(node, TEXT, OP).await?;
+        let count = held.character_count().await.map_err(call_failed(OP))?;
+        let characters = usize::try_from(count).unwrap_or(0);
+        let end = i32::try_from(characters.min(max_characters)).unwrap_or(i32::MAX);
+        let text = held.get_text(0, end).await.map_err(call_failed(OP))?;
+        Ok(NodeText { text, characters })
+    }
+
+    /// The first `max` of the nodes embedded in the node's text, in the order of
+    /// their placeholders, as the node's `Hypertext` interface names them.
+    pub async fn embedded(&self, node: &NodeRef, max: usize) -> AccessibilityResult<Vec<Embedded>> {
+        const OP: &str = "GetLink";
+        let hypertext: HypertextProxy<'_> = self.offered(node, HYPERTEXT, OP).await?;
+        let bus = self.bus()?;
+        let count = hypertext.link_count().await.map_err(call_failed(OP))?;
+        let wanted = count.clamp(0, i32::try_from(max).unwrap_or(i32::MAX));
+        let links = try_join_all((0..wanted).map(|index| hypertext.get_link(index)))
+            .await
+            .map_err(call_failed(OP))?;
+        let links: Vec<NodeRef> = links.into_iter().filter_map(NodeRef::from_wire).collect();
+        let embedded = try_join_all(links.iter().map(|link| read_embedded(&bus, link))).await?;
+        Ok(embedded.into_iter().flatten().collect())
     }
 
     fn link(&self) -> AccessibilityResult<Link> {
@@ -203,13 +220,14 @@ impl AccessibilityClient {
         Ok(self.link()?.accessibility)
     }
 
-    async fn call<'a, P, T>(
+    /// A proxy for `interface` of `node`, once the node is known to be
+    /// alive and to offer it.
+    async fn offered<'a, P>(
         &self,
         node: &'a NodeRef,
         interface: &'static str,
         op: &'static str,
-        exchange: impl AsyncFnOnce(P) -> zbus::Result<T>,
-    ) -> AccessibilityResult<T>
+    ) -> AccessibilityResult<P>
     where
         P: From<zbus::Proxy<'a>> + Defaults,
     {
@@ -218,11 +236,7 @@ impl AccessibilityClient {
         if !offers(&interfaces, interface) {
             return Err(AccessibilityError::NotOffered(interface));
         }
-        let answer = match node.proxy(&bus).await {
-            Ok(proxy) => exchange(proxy).await,
-            Err(error) => Err(error),
-        };
-        answer.map_err(|error| Failure::of(op, error).on_offered(op))
+        node.proxy(&bus).await.map_err(call_failed(op))
     }
 }
 
@@ -335,12 +349,30 @@ async fn read_app(bus: &Connection, daemon: &DBusProxy<'_>, root: NodeRef) -> Op
     Some(App { root, name, pid })
 }
 
+/// The node `link` stands for and where its placeholder is; `None` when the app
+/// names no node or no place for it.
+async fn read_embedded(bus: &Connection, link: &NodeRef) -> AccessibilityResult<Option<Embedded>> {
+    const OP: &str = "GetObject";
+    let hyperlink: HyperlinkProxy<'_> = link.proxy(bus).await.map_err(call_failed(OP))?;
+    let (node, at) = tokio::try_join!(hyperlink.get_object(0), hyperlink.start_index())
+        .map_err(call_failed(OP))?;
+    let embedded = NodeRef::from_wire(node)
+        .zip(usize::try_from(at).ok())
+        .map(|(node, at)| Embedded { node, at });
+    Ok(embedded)
+}
+
 fn accepted(done: bool, op: &'static str) -> AccessibilityResult<()> {
     if done {
         Ok(())
     } else {
         Err(AccessibilityError::Refused { op })
     }
+}
+
+/// The error of a call on an interface its node offers.
+fn call_failed(op: &'static str) -> impl Fn(zbus::Error) -> AccessibilityError {
+    move |error| Failure::of(op, error).on_offered(op)
 }
 
 /// The error of a call that is not addressed to a node.

@@ -56,6 +56,22 @@ pub(crate) trait EditableText {
     fn set_text_contents(&self, new_contents: &str) -> zbus::Result<bool>;
 }
 
+#[zbus::proxy(interface = "org.a11y.atspi.Hypertext")]
+pub(crate) trait Hypertext {
+    #[zbus(name = "GetNLinks")]
+    fn link_count(&self) -> zbus::Result<i32>;
+
+    fn get_link(&self, link_index: i32) -> zbus::Result<(String, OwnedObjectPath)>;
+}
+
+#[zbus::proxy(interface = "org.a11y.atspi.Hyperlink")]
+pub(crate) trait Hyperlink {
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn start_index(&self) -> zbus::Result<i32>;
+
+    fn get_object(&self, anchor: i32) -> zbus::Result<(String, OwnedObjectPath)>;
+}
+
 #[zbus::proxy(interface = "org.a11y.atspi.Text")]
 pub(crate) trait Text {
     #[zbus(property(emits_changed_signal = "false"))]

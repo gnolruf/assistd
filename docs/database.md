@@ -151,9 +151,9 @@ erDiagram
     accesses {
         int id PK
         int message_id FK
-        int action "0 read, 1 wrote, 2 fetched, 3 recalled, 4 saved"
-        blob target "a path, a URL, a session's uuid or a memory's key"
-        text label "a fetched page's title"
+        int action "0 read, 1 wrote, 2 fetched, 3 recalled, 4 saved, 5 viewed"
+        blob target "a path, a URL, a session's uuid, a memory's key or an app's name"
+        text label "a fetched page's or a viewed window's title"
     }
     relay_calls {
         int id PK "what `resume` names"
@@ -285,15 +285,18 @@ it, in `index.db`, follow ([What ties the files together](#what-ties-the-files-t
   the rows from `kept_from_seq` on, while clients still see every row.
   Undoing a turn the summary covers drops the summary.
 - **`accesses`**: what a tool call touched, one row per file read or
-  written, page fetched, past session looked into or memory saved,
+  written, page fetched, past session looked into, memory saved or
+  window read or acted in through `ui`,
   hung off the call's tool-result row and written with it in one
   transaction, so forks share it and undo deletes it with the message.
   `target` is a name, not a row id: a file's absolute path, the URL a
   fetch was answered from after redirects, a session's uuid, a memory's
-  key. It can name a file that was never indexed and outlives a rebuilt
-  index. `label` is a fetched page's title, flattened to one line of at
-  most 200 characters. A URL and a title are the page's own choice, so
-  both are untrusted text. The list may miss things. A file read or
+  key, the name of a viewed window's app. It can name a file that was
+  never indexed and outlives a rebuilt index. `label` is a fetched
+  page's or a viewed window's title, flattened to one line of at
+  most 200 characters. A URL, a title and an app's name are the page's
+  or the app's own choice, so all are untrusted text. The list may miss
+  things. A file read or
   written and a page fetched each have one chunk in `index.db`, whose
   text is the label on a line of its own, when there is one, then the
   target, so `search` finds a page by the words of its title and
@@ -667,7 +670,7 @@ by a name or by a hash of content, and a rule keeps the name true.
 | A chunk in `index.db`        | Its message, memory or access in `memory.db` | `chunks.kind` and `chunks.source`, good only for the `memory.db` that `chunked_source` records |
 | A chunk in `index.db`        | Its vector in `vectors.db`           | `chunks.hash`, the hash of its text       |
 | A document in `index.db`     | Its scanned pages' text in `vectors.db` | `documents.file_hash`, the hash of the file's bytes, and the page's position |
-| An access in `memory.db`     | A file, a page, a session or a memory | `accesses.target`: a path, a URL, a uuid or a key, which may name what is gone |
+| An access in `memory.db`     | A file, a page, a session, a memory or an app | `accesses.target`: a path, a URL, a uuid, a key or an app's name, which may name what is gone |
 
 `vectors.db` names nothing, which is why it outlasts both other files.
 

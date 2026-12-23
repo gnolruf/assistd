@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
+use assistd_accessibility::AccessibilityClient;
 use assistd_config::{AgentCatalog, AgentSpec, Config};
 use assistd_core::planner::PlanningTools;
 use assistd_core::{BuildToolsDeps, McpServerStatus, OfferedAgents, RelayDeps};
@@ -52,6 +53,8 @@ pub(super) struct ToolDeps<'a> {
     pub embed: &'a EmbeddingHandles,
     pub current_session: watch::Receiver<SessionId>,
     pub compositor: Abilities,
+    /// The accessibility bus `ui` reads windows over; `None` leaves `ui` out.
+    pub accessibility: Option<Arc<AccessibilityClient>>,
     pub web_search: Arc<ReadinessCell<ChildServerStatus>>,
     pub relay: RelayDeps,
 }
@@ -105,6 +108,7 @@ pub(super) fn init(
         semantic: deps.embed.semantic_store.clone(),
         current_session: deps.current_session,
         compositor: deps.compositor,
+        accessibility: deps.accessibility,
         web_search: deps.web_search,
         relay: deps.relay,
         agents: load_agents(config, config_path),

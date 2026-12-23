@@ -219,6 +219,8 @@ pub struct Window {
     pub title: Option<String>,
     /// `None` for scratchpad or otherwise un-anchored windows.
     pub workspace: Option<String>,
+    /// The process that owns the window; `None` on i3, which reports none.
+    pub pid: Option<u32>,
 }
 
 /// One row of [`WindowControl::list_workspaces`].

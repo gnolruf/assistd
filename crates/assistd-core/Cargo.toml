@@ -10,6 +10,7 @@ i3 = ["assistd-wm/i3"]
 sway = ["assistd-wm/sway"]
 
 [dependencies]
+assistd-accessibility = { workspace = true }
 assistd-config = { workspace = true }
 assistd-documents = { workspace = true }
 assistd-embed = { workspace = true }

@@ -53,6 +53,11 @@ them.
 `screenshot` of the whole screen or of one monitor needs none of
 these: it runs `maim` on X11 and `grim` on Wayland.
 
+`ui` (with `tools.ui.enabled`) needs none of them either: it reads and
+presses what a window shows through the accessibility bus. On Sway its
+window ids are the ones `wm list` prints; on every other session it
+lists the windows the apps publish themselves, as `<pid>:<index>`.
+
 ## What the commands do
 
 - **`assistd daemon`** must be running; `assistd chat` and
