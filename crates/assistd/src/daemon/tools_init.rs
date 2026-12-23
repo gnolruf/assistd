@@ -53,7 +53,6 @@ pub(super) struct ToolDeps<'a> {
     pub embed: &'a EmbeddingHandles,
     pub current_session: watch::Receiver<SessionId>,
     pub compositor: Abilities,
-    /// The accessibility bus `ui` reads windows over; `None` leaves `ui` out.
     pub accessibility: Option<Arc<AccessibilityClient>>,
     pub web_search: Arc<ReadinessCell<ChildServerStatus>>,
     pub relay: RelayDeps,

@@ -6,7 +6,6 @@ use std::sync::Arc;
 use assistd_accessibility::NodeRef;
 use parking_lot::Mutex;
 
-/// A window `ui tree` read.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ViewedWindow {
     /// The id it was asked for by.
@@ -16,7 +15,6 @@ pub(crate) struct ViewedWindow {
     pub(crate) title: String,
 }
 
-/// An element as a listing shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shown {
     pub(crate) reference: NodeRef,
@@ -29,7 +27,6 @@ pub(crate) struct Shown {
     pub(crate) press: Option<usize>,
 }
 
-/// An element with a number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Element {
     pub(crate) shown: Shown,

@@ -54,7 +54,6 @@ impl Access {
     }
 }
 
-/// `text` on one line of at most `max_chars` characters; `None` when that is blank.
 fn one_line(text: &str, max_chars: usize) -> Option<String> {
     let flat = flatten_line_breaks(text);
     let cut: String = flat.trim().chars().take(max_chars).collect();

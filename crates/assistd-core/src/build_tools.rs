@@ -178,8 +178,7 @@ fn output_cap(config: &Config, overflow_dir: PathBuf) -> Arc<OutputCap> {
 }
 
 /// Assemble the tool registry: the built-in commands behind `run`, `docs` among them only
-/// with `documents.enabled`, `search` with that or `memory.enabled` and `ui` with an
-/// accessibility client, `relay`, `raise`
+/// with `documents.enabled` and `search` with that or `memory.enabled`, `relay`, `raise`
 /// and, with `memory.enabled`, `remember`; and beside it the planning registry. Removes earlier spill files from [`BuildToolsDeps::overflow_dir`].
 pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsError> {
     let BuildToolsDeps {

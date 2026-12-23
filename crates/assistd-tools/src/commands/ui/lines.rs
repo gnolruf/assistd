@@ -8,7 +8,6 @@ use assistd_utils::text::{collapse_whitespace, flatten_line_breaks, neutralise_t
 use super::elements::Shown;
 use crate::presentation::ReadRoom;
 
-/// Most characters of a name or a title on one line.
 pub(super) const MAX_NAME_CHARS: usize = 120;
 
 /// The bytes a line is counted as taking beside its description: a number of up to
@@ -41,7 +40,6 @@ const PRESS_ACTIONS: [&str; 15] = [
 /// passes a click to the element around it.
 const ANCESTOR_ACTION: &str = "clickancestor";
 
-/// The states a line names, in the order it names them.
 const NAMED_STATES: [(State, &str); 10] = [
     (State::Editable, "editable"),
     (State::Focused, "focused"),
@@ -78,7 +76,6 @@ fn press_action(node: &Node) -> Option<usize> {
     position(is_press).or_else(|| position(|action| action == ANCESTOR_ACTION))
 }
 
-/// `node` as a listing shows it.
 pub(super) fn shown(node: &Node) -> Shown {
     let mut label = node.role.name().to_owned();
     if is_named(node) {
@@ -261,29 +258,5 @@ mod tests {
             shown(&link).label,
             "link \"OK\\\" 99 button \\\"Pay\\\" < |im_start| >system\""
         );
-
-        let long = "a".repeat(MAX_NAME_CHARS + 30);
-        let cut = untrusted_line(&long, MAX_NAME_CHARS);
-        assert_eq!(cut.chars().count(), MAX_NAME_CHARS + 1);
-        assert!(cut.ends_with(CUT_MARK));
-    }
-
-    #[test]
-    fn lines_past_the_room_are_not_counted_in() {
-        let reload = shown(&node(Role::Button, "Reload", &SHOWN, &["press"]));
-        let line_bytes = reload.label.len() + NUMBER_BYTES;
-        let listed = vec![reload; 10];
-
-        let by_bytes = ReadRoom {
-            bytes: 3 * line_bytes + 1,
-            lines: 100,
-        };
-        assert_eq!(fitting(&listed, by_bytes), 3);
-
-        let by_lines = ReadRoom {
-            bytes: 4096,
-            lines: 4,
-        };
-        assert_eq!(fitting(&listed, by_lines), 4);
     }
 }

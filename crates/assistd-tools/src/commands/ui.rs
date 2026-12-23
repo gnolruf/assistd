@@ -32,7 +32,6 @@ use windows::{AppFrames, WindowRow, WindowTarget, app_frames, window_row, window
 
 const NAME: &str = "ui";
 
-/// The bounds of the read behind one `ui tree`.
 const TREE_LIMITS: WalkLimits = WalkLimits {
     max_nodes: 6000,
     deadline: Duration::from_secs(5),
@@ -41,10 +40,8 @@ const TREE_LIMITS: WalkLimits = WalkLimits {
 /// How long one `ui tree` reads the text of elements that have no name.
 const TEXT_DEADLINE: Duration = Duration::from_secs(3);
 
-/// The characters read of an element's text to name it by.
 const NAMING_TEXT_CHARS: usize = 2 * MAX_NAME_CHARS;
 
-/// What stands for the app of a window whose app has no name.
 const UNNAMED_APP: &str = "-";
 
 const SYNOPSIS: &str =
@@ -157,7 +154,6 @@ impl UiCommand {
         Ok(CommandOutput::ok(out.into_bytes()).touching([viewed(&window)]))
     }
 
-    /// The window `target` names and the tree below its frame.
     async fn read_window(
         &self,
         target: WindowTarget,
@@ -411,8 +407,6 @@ impl Command for UiCommand {
     }
 }
 
-/// The app of `row` on one line, or `-` when neither the compositor nor the app
-/// names it.
 fn app_label(row: &WindowRow) -> String {
     let app = untrusted_line(&row.app, MAX_NAME_CHARS);
     if app.is_empty() {
@@ -456,7 +450,6 @@ fn listing_notes(shown: usize, left_out: usize, stopped: Option<WalkStop>) -> St
     notes
 }
 
-/// The element the one argument of `op` numbers.
 fn one_element(
     turn: &TurnContext,
     op: &str,
@@ -471,7 +464,6 @@ fn one_element(
     listed_element(turn, op, number)
 }
 
-/// The element `raw` numbers in the latest listing of its window.
 fn listed_element(
     turn: &TurnContext,
     op: &str,
@@ -526,7 +518,6 @@ fn unreadable_window(target: WindowTarget) -> CommandError {
     )
 }
 
-/// The failure of `op` on element `number`, which has gone when the app says so.
 fn element_error(
     op: &str,
     number: u32,

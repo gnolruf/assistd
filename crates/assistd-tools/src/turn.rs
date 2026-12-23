@@ -300,7 +300,6 @@ impl TurnContext {
         std::mem::take(&mut self.passed_up.0.lock())
     }
 
-    /// The elements `ui tree` has numbered for the turn's agent.
     pub(crate) fn listed_elements(&self) -> &ListedElements {
         &self.listed_elements
     }

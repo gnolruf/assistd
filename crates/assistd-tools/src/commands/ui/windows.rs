@@ -27,7 +27,6 @@ impl fmt::Display for WindowTarget {
     }
 }
 
-/// A string that is neither a compositor's window id nor `<pid>:<index>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct NotAWindowId;
 
@@ -50,7 +49,6 @@ impl FromStr for WindowTarget {
     }
 }
 
-/// One row of `ui windows`.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct WindowRow {
     pub(super) target: WindowTarget,

@@ -17,7 +17,6 @@ pub(super) struct HeldText {
 }
 
 impl HeldText {
-    /// How many placeholders `text` has.
     pub(super) fn placeholders(text: &str) -> usize {
         text.chars()
             .filter(|character| *character == EMBEDDED_PLACEHOLDER)
@@ -31,7 +30,6 @@ pub(super) fn is_read_for_text(node: &Node) -> bool {
     !is_named(node) && node.offers.text && !node.states.contains(State::Editable)
 }
 
-/// Whether `node` is one a listing names by its text.
 pub(super) fn is_named_by_text(node: &Node) -> bool {
     node.states.contains(State::Showing) && is_read_for_text(node)
 }
