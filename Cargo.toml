@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/assistd",
+    "crates/assistd-accessibility",
     "crates/assistd-chat",
     "crates/assistd-config",
     "crates/assistd-core",
