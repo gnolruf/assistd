@@ -237,6 +237,7 @@ fn action_label(action: &PlannedAction) -> String {
         PlannedAction::WebHost { host } => format!("reach {host}"),
         PlannedAction::McpTool { name, .. } => format!("call {name}"),
         PlannedAction::App { desktop_entry } => format!("launch {desktop_entry}"),
+        PlannedAction::AppWindows { app } => format!("work in {app}'s windows"),
         PlannedAction::Write { under } => format!("write under {}", under.display()),
     }
 }

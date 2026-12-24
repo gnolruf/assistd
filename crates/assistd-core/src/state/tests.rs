@@ -899,7 +899,13 @@ async fn act_runs(plan: PlanMode, answer: Approval, steps: &[(&str, serde_json::
         },
     );
     let (tx, mut rx) = mpsc::channel::<Event>(16);
-    let router = ConfirmRouter::new(request.id.clone(), tx.clone(), CONFIRM_TIMEOUT, None);
+    let router = ConfirmRouter::new(
+        request.id.clone(),
+        tx.clone(),
+        CONFIRM_TIMEOUT,
+        None,
+        state.open_prompts(),
+    );
     let client = async {
         while let Some(event) = rx.recv().await {
             match event.body {

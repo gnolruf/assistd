@@ -756,6 +756,7 @@ async fn turn_under(
         tx.clone(),
         CONFIRM_TIMEOUT,
         state.safety_judge(),
+        state.open_prompts(),
     );
     router.set_mode(mode);
     let client = async {

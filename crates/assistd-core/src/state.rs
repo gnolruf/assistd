@@ -19,7 +19,7 @@ use assistd_ipc::{
 };
 use assistd_llm::{LlmError, LlmHealthProbe};
 use assistd_memory::{MemoryError, PersistedRole};
-use assistd_tools::{SafetyJudge, TurnContext};
+use assistd_tools::{OpenPrompts, SafetyJudge, TurnContext};
 use assistd_utils::readiness::NotReady;
 use assistd_voice::{CaptureUnavailable, ListenError, VoiceInputError};
 
@@ -253,6 +253,7 @@ impl AppState {
             tools: Arc::clone(&subsystems.tools),
             sub_agents: subsystems.sub_agents.clone(),
             watched_paths: Arc::clone(&subsystems.watched_paths),
+            open_prompts: subsystems.open_prompts.clone(),
             agents: agents.clone(),
             planner: Arc::clone(&planner),
             slot_stash: subsystems.slot_stash.clone(),
@@ -261,17 +262,14 @@ impl AppState {
         offer_relegate(&config, &subsystems, &session_ctx, &tasks);
         let voice_gate = voice_gate(&subsystems);
         let voice = voice_service(&config, &subsystems, &admission, &voice_gate);
-        let branches = Arc::new(BranchService {
-            session_ctx: Arc::clone(&session_ctx),
-            transcripts: Arc::clone(&memory.transcripts),
-            transcript: Arc::clone(&transcript),
-            admission: Arc::clone(&admission),
-            llm: Arc::clone(&subsystems.llm),
-            presence: Arc::clone(&subsystems.presence),
-            slot_stash: subsystems.slot_stash.clone(),
-            bus: bus.clone(),
-            task_store: Arc::clone(&memory.tasks),
-        });
+        let branches = Arc::new(branch_service(
+            &subsystems,
+            &memory,
+            &session_ctx,
+            &transcript,
+            &admission,
+            &bus,
+        ));
         let turns = TurnService::new(TurnDeps {
             config: Arc::clone(&config),
             llm: Arc::clone(&subsystems.llm),
@@ -283,6 +281,7 @@ impl AppState {
             vision_revalidator: subsystems.vision_revalidator.clone(),
             voice: Arc::clone(&subsystems.voice),
             voice_gate,
+            open_prompts: subsystems.open_prompts.clone(),
             compositor: subsystems.compositor.clone(),
             embedder: Arc::clone(&memory.embedder),
             recall: Arc::clone(&memory.recall),
@@ -341,6 +340,11 @@ impl AppState {
     pub fn safety_judge(&self) -> Option<SafetyJudge> {
         let model = BackendJudgeModel::new(Arc::clone(&self.subsystems.llm));
         safety_judge(&self.config, model)
+    }
+
+    /// The daemon's count of prompts the user has yet to answer.
+    pub fn open_prompts(&self) -> OpenPrompts {
+        self.subsystems.open_prompts.clone()
     }
 
     /// Watch whether `work` may run now, kept current until every receiver is dropped.
@@ -624,6 +628,27 @@ fn voice_service(
         Arc::clone(admission),
         Arc::clone(voice_gate),
     )
+}
+
+fn branch_service(
+    subsystems: &Subsystems,
+    memory: &MemoryStack,
+    session_ctx: &Arc<SessionContext>,
+    transcript: &Arc<TranscriptLog>,
+    admission: &Arc<TurnAdmission>,
+    bus: &EventBus,
+) -> BranchService {
+    BranchService {
+        session_ctx: Arc::clone(session_ctx),
+        transcripts: Arc::clone(&memory.transcripts),
+        transcript: Arc::clone(transcript),
+        admission: Arc::clone(admission),
+        llm: Arc::clone(&subsystems.llm),
+        presence: Arc::clone(&subsystems.presence),
+        slot_stash: subsystems.slot_stash.clone(),
+        bus: bus.clone(),
+        task_store: Arc::clone(&memory.tasks),
+    }
 }
 
 /// The service that signs the configured MCP servers in and out and reports them.

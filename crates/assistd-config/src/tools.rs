@@ -291,7 +291,7 @@ impl Default for ToolsWriteConfig {
 pub struct ToolsUiConfig {
     /// Whether `ui` is offered. It reads a window through the session's
     /// accessibility bus and presses what it shows as the user, outside the
-    /// sandbox and without asking.
+    /// sandbox, once the user has granted the window's app.
     pub enabled: bool,
 }
 
@@ -299,7 +299,7 @@ impl DescribeSettings for ToolsUiConfig {
     describe_fields! {
         enabled => (
             "read and press windows",
-            "Offer ui, which reads your windows and presses what they show, unasked"
+            "Offer ui, which reads the windows of apps you grant and presses what they show"
         ),
     }
 }

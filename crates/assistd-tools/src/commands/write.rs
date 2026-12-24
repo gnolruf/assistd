@@ -653,7 +653,7 @@ mod tests {
     use crate::command::CommandRegistry;
     use crate::command::run_rendered;
     use crate::commands::test_support::{RecordingGate, RecordingParking, router_in, test_sandbox};
-    use crate::policy::{ConfirmRouter, GuardRoots, IpcConfirmationGate, SharedDirs};
+    use crate::policy::{ConfirmRouter, GuardRoots, IpcConfirmationGate, OpenPrompts, SharedDirs};
     use crate::presentation::{PresentSpec, ReadRoom};
     use crate::test_support::{AlwaysAllowGate, DenyAllGate, inert_sandbox};
 
@@ -1273,6 +1273,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Arc::clone(&parking) as _,
+                OpenPrompts::default(),
             );
             let run = CommandInput {
                 turn: TurnContext::answered_by(router),

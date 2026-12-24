@@ -10,7 +10,8 @@ use assistd_ipc::{
 use assistd_tools::test_support::{bash_policy, inert_sandbox};
 use assistd_tools::{
     ActionCheck, ApprovalGate, Approvals, ConfirmRouter, ConfirmationGate, IpcConfirmationGate,
-    OutputCap, PresentSpec, SearchPath, SharedDirs, ToolOutput, ToolRegistry, TurnContext,
+    OpenPrompts, OutputCap, PresentSpec, SearchPath, SharedDirs, ToolOutput, ToolRegistry,
+    TurnContext,
 };
 
 use super::REFUSED_NOTE;
@@ -52,7 +53,13 @@ async fn run(tools: &ToolRegistry, turn: &TurnContext, line: &str) -> ToolOutput
 /// Whether `line` puts a confirmation prompt on a client's wire; the prompt is denied.
 async fn gate_prompts(tools: &ToolRegistry, line: &str) -> bool {
     let (wire, mut prompts) = mpsc::channel(8);
-    let router = ConfirmRouter::new("r".into(), wire, Duration::from_millis(1), None);
+    let router = ConfirmRouter::new(
+        "r".into(),
+        wire,
+        Duration::from_millis(1),
+        None,
+        OpenPrompts::default(),
+    );
     run(tools, &TurnContext::answered_by(router), line).await;
     matches!(
         prompts.try_recv(),

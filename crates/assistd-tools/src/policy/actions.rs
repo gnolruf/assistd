@@ -10,6 +10,7 @@ use assistd_utils::program::find_program;
 
 use super::allowlist::{Allowlist, ApprovalScope, SearchPath, Verdict};
 use super::approvals::{ApprovalGate, Approvals, PinnedApprovalGate, Standing};
+use crate::commands::ui::never_target_app;
 use crate::commands::wm::unlaunchable_app;
 use crate::{MCP_TOOL_NAME_PREFIX, ToolRegistry};
 
@@ -19,6 +20,8 @@ pub struct StandingApprovals {
     pub programs: Arc<Allowlist>,
     pub hosts: ApprovalGate,
     pub apps: Arc<Approvals>,
+    /// The apps whose windows `ui` reads and acts in.
+    pub app_windows: Arc<Approvals>,
     pub mcp_tools: PinnedApprovalGate,
     /// Canonical directories below which `AcceptEdits` and `Auto` approve an edit.
     pub edit_scope: Vec<PathBuf>,
@@ -41,9 +44,9 @@ impl ActionCheck {
         }
     }
 
-    /// Why `action` would fail here: a program not on the search path, a host that is not
-    /// one, an MCP tool `tools` lacks, an app with no launchable desktop entry, or a write
-    /// directory that is relative or not a directory. Blocks on the filesystem.
+    /// Why `action` would fail here: a program not on the search path, a host that is not one,
+    /// an MCP tool `tools` lacks, an app that cannot be launched or whose windows are never
+    /// read, or a write directory that is relative or not one. Blocks on the filesystem.
     pub fn problem(&self, action: &PlannedAction, tools: &ToolRegistry) -> Option<String> {
         match action {
             PlannedAction::Program { program, .. } => self.missing_program(program),
@@ -54,6 +57,7 @@ impl ActionCheck {
                 || tools.get(name).is_none())
             .then(|| format!("no connected MCP server offers `{name}`")),
             PlannedAction::App { desktop_entry } => unlaunchable_app(desktop_entry),
+            PlannedAction::AppWindows { app } => never_target_app(app),
             PlannedAction::Write { under } => unwritable_dir(under),
         }
     }
@@ -119,6 +123,7 @@ impl StandingApprovals {
                 .as_ref()
                 .is_some_and(|hash| self.mcp_tools.standing(name, hash) == Standing::Approved),
             PlannedAction::App { desktop_entry } => self.apps.contains(desktop_entry),
+            PlannedAction::AppWindows { app } => self.app_windows.contains(app),
             PlannedAction::Write { under } => {
                 mode != PermissionMode::Manual
                     && canonical_existing(under).is_some_and(|dir| {

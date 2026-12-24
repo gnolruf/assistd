@@ -43,6 +43,9 @@ impl TurnGrant {
             Unattended::WebHost(host) => {
                 self.grants(&PlannedAction::WebHost { host: host.clone() })
             }
+            Unattended::AppWindows(app) => {
+                self.grants(&PlannedAction::AppWindows { app: app.clone() })
+            }
             Unattended::Judged(context) => {
                 !context.grantable.is_empty()
                     && context.grantable.iter().all(|needed| self.grants(needed))
@@ -99,6 +102,9 @@ fn allows(granted: &PlannedAction, needed: &PlannedAction) -> bool {
             },
             PlannedAction::App { desktop_entry },
         ) => entry_stem(granted) == entry_stem(desktop_entry),
+        (PlannedAction::AppWindows { app: granted }, PlannedAction::AppWindows { app }) => {
+            granted.eq_ignore_ascii_case(app)
+        }
         (PlannedAction::Write { under }, PlannedAction::Write { under: changed }) => {
             admits_edit(under, changed)
         }
@@ -141,6 +147,10 @@ pub(super) fn spoken_needs(actions: &[PlannedAction]) -> String {
         }),
         named("open", |action| match action {
             PlannedAction::App { desktop_entry } => Some(entry_stem(desktop_entry).to_string()),
+            _ => None,
+        }),
+        named("work in the windows of", |action| match action {
+            PlannedAction::AppWindows { app } => Some(app.clone()),
             _ => None,
         }),
     ]
@@ -254,6 +264,14 @@ mod tests {
         assert!(pinned.covers(&needing(vec![call(Some("aa"))])));
         assert!(!pinned.covers(&needing(vec![call(Some("bb"))])));
         assert!(!pinned.covers(&needing(vec![call(None)])));
+
+        let windows = TurnGrant {
+            actions: vec![PlannedAction::AppWindows {
+                app: "firefox".into(),
+            }],
+        };
+        assert!(windows.covers(&request(Unattended::AppWindows("Firefox".into()))));
+        assert!(!windows.covers(&request(Unattended::AppWindows("thunderbird".into()))));
 
         assert!(!grant.covers(&needing(Vec::new())));
         assert!(!grant.covers(&request(Unattended::Never)));

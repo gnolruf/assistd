@@ -26,8 +26,8 @@ use crate::TurnContext;
 use crate::command::CommandRegistry;
 use crate::policy::{
     Answer, Approval, ApprovalGate, Approvals, ConfirmRouter, ConfirmationGate,
-    ConfirmationRequest, JudgeModel, PromptParking, Protected, SafetyJudge, SandboxInfo,
-    SandboxRequest, SharedDirs, ToolSandbox, probe_sandbox,
+    ConfirmationRequest, JudgeModel, OpenPrompts, PromptParking, Protected, SafetyJudge,
+    SandboxInfo, SandboxRequest, SharedDirs, ToolSandbox, probe_sandbox,
 };
 use crate::test_support::{AlwaysAllowGate, bash_policy, inert_sandbox};
 use crate::vision::VisionGate;
@@ -332,7 +332,13 @@ impl JudgeModel for FixedJudge {
 pub(crate) fn router_in(mode: PermissionMode) -> (Arc<ConfirmRouter>, mpsc::Receiver<Event>) {
     let (tx, rx) = mpsc::channel(4);
     let judge = SafetyJudge::new(Arc::new(FixedJudge("allow")), Duration::from_secs(5));
-    let router = ConfirmRouter::new("r".into(), tx, Duration::from_millis(10), Some(judge));
+    let router = ConfirmRouter::new(
+        "r".into(),
+        tx,
+        Duration::from_millis(10),
+        Some(judge),
+        OpenPrompts::default(),
+    );
     router.set_mode(mode);
     (router, rx)
 }

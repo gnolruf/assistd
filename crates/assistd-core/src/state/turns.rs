@@ -15,7 +15,9 @@ use assistd_embed::EmbedderHandle;
 use assistd_ipc::{Attachment, EventBody, Handoff, ImageAttachment, PlanMode, TaskRunId};
 use assistd_llm::{LlmBackend, LlmError, LlmEvent, SlotAssignment};
 use assistd_memory::{PersistedMessage, RecallStore, SessionId};
-use assistd_tools::{ConfirmRouter, HostReads, SpareLanes, ToolCatalog, TurnContext, VoiceGate};
+use assistd_tools::{
+    ConfirmRouter, HostReads, OpenPrompts, SpareLanes, ToolCatalog, TurnContext, VoiceGate,
+};
 use assistd_voice::VoiceManager;
 use assistd_wm::Abilities;
 
@@ -142,7 +144,9 @@ impl TurnOrigin {
                 let judge_model = BackendJudgeModel::new(Arc::clone(&deps.llm));
                 let judge = safety_judge(&deps.config, judge_model);
                 let gate = Arc::clone(&deps.voice_gate) as Arc<dyn VoiceGate>;
-                let router = ConfirmRouter::for_voice_turn(id.to_string(), mode, judge, gate);
+                let open_prompts = deps.open_prompts.clone();
+                let router =
+                    ConfirmRouter::for_voice_turn(id.to_string(), mode, judge, gate, open_prompts);
                 TurnContext::answered_by(router)
             }
         }
@@ -186,6 +190,7 @@ pub(super) struct TurnDeps {
     pub(super) vision_revalidator: Option<Arc<VisionRevalidator>>,
     pub(super) voice: Arc<VoiceManager>,
     pub(super) voice_gate: Arc<VoiceConfirmationGate>,
+    pub(super) open_prompts: OpenPrompts,
     pub(super) compositor: Abilities,
     pub(super) embedder: Arc<EmbedderHandle>,
     pub(super) recall: Arc<dyn RecallStore>,

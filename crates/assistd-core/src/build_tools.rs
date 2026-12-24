@@ -16,11 +16,11 @@ use assistd_embed::EmbedderHandle;
 use assistd_memory::{SemanticStore, SessionId};
 use assistd_search::{SearchError, SearxngClient};
 use assistd_tools::{
-    APPROVALS_FILE, APPROVED_APPS_FILE, APPROVED_HOSTS_FILE, APPROVED_MCP_TOOLS_FILE, ActionCheck,
-    Allowlist, AllowlistError, ApprovalGate, Approvals, CommandRegistry, ConfirmationGate,
-    MemoryOps, OutputCap, PinnedApprovalGate, PinnedApprovals, PresentSpec, Protected,
-    RememberTool, RunTool, SandboxError, SandboxInfo, SandboxRequest, SharedDirs,
-    StandingApprovals, ToolRegistry, ToolSandbox, VisionGate,
+    APPROVALS_FILE, APPROVED_APP_WINDOWS_FILE, APPROVED_APPS_FILE, APPROVED_HOSTS_FILE,
+    APPROVED_MCP_TOOLS_FILE, ActionCheck, Allowlist, AllowlistError, ApprovalGate, Approvals,
+    CommandRegistry, ConfirmationGate, MemoryOps, OpenPrompts, OutputCap, PinnedApprovalGate,
+    PinnedApprovals, PresentSpec, Protected, RememberTool, RunTool, SandboxError, SandboxInfo,
+    SandboxRequest, SharedDirs, StandingApprovals, ToolRegistry, ToolSandbox, VisionGate,
     commands::{
         BashCommand, BashPolicyCfg, DocsCommand, SavedSessions, ScreenshotCommand, SearchCommand,
         Searched, SeeCommand, UiCommand, WebCommand, WmCommand, WriteCommand, WritePolicyCfg,
@@ -111,6 +111,8 @@ pub struct BuildToolsDeps<'a> {
     pub compositor: Abilities,
     /// The accessibility bus `ui` reads windows over; `None` leaves `ui` out.
     pub accessibility: Option<Arc<AccessibilityClient>>,
+    /// Counts the prompts the user has yet to answer; `ui` acts only while there are none.
+    pub open_prompts: OpenPrompts,
     /// Readiness of the SearXNG instance `web search` goes through.
     pub web_search: Arc<ReadinessCell<ChildServerStatus>>,
     pub relay: RelayDeps,
@@ -194,6 +196,7 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         current_session,
         compositor,
         accessibility,
+        open_prompts,
         web_search,
         relay,
         agents,
@@ -206,7 +209,7 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
     let (bash_cfg, write_cfg) = file_policies(config, &config_dir, &sandbox)?;
 
     let (search, approved_hosts) = web_access(config, &config_dir, &confirmation_gate, web_search)?;
-    let (approved_apps, checks) = action_checks(
+    let (approved, checks) = action_checks(
         &config_dir,
         &sandbox,
         &bash_cfg,
@@ -258,12 +261,16 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         bash_cfg,
         write_cfg,
         approved_hosts,
-        approved_apps,
+        approved_apps: approved.apps,
         sandbox,
+        ui: accessibility.map(|client| UiParts {
+            client,
+            output: output_cap.spec().clone(),
+            approved_apps: approved.app_windows,
+            open_prompts,
+        }),
         confirmation_gate,
         vision_gate,
-        ui: accessibility
-            .map(|client| UiCommand::new(client, compositor.windows.clone(), output_cap.spec())),
         compositor,
         search,
         docs: stored_text.docs_command(),
@@ -271,18 +278,36 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
     });
 
     let run = run_tool(commands, &output_cap, scratch_dir.as_deref());
+    let remember = config.memory.enabled.then(|| RememberTool::new(memory_ops));
+    Ok(BuiltTools {
+        registry: Arc::new(main_registry(run, relay, remember, output_cap)),
+        planning,
+        sub_agents,
+    })
+}
+
+fn main_registry(
+    run: RunTool,
+    relay: RelayTool,
+    remember: Option<RememberTool>,
+    output_cap: Arc<OutputCap>,
+) -> ToolRegistry {
     let mut tools = ToolRegistry::with_output_cap(output_cap);
     tools.register(run);
     tools.register(relay);
     tools.register(RaiseTool);
-    if config.memory.enabled {
-        tools.register(RememberTool::new(memory_ops));
+    if let Some(remember) = remember {
+        tools.register(remember);
     }
-    Ok(BuiltTools {
-        registry: Arc::new(tools),
-        planning,
-        sub_agents,
-    })
+    tools
+}
+
+/// What `ui` is built from, beside the compositor's window list and the gate.
+struct UiParts {
+    client: Arc<AccessibilityClient>,
+    output: PresentSpec,
+    approved_apps: Arc<Approvals>,
+    open_prompts: OpenPrompts,
 }
 
 /// What the commands over stored text are built from.
@@ -319,27 +344,27 @@ impl StoredText<'_> {
     }
 }
 
-/// The approved apps, and the checks a plan's actions face: the sandbox's programs, and the
-/// standing approvals and edit scope that let an action run unasked.
+/// The standing approvals, those of apps loaded from `config_dir`, and the checks a plan's
+/// actions face: the sandbox's programs, and the approvals and edit scope that let an action
+/// run unasked.
 fn action_checks(
     config_dir: &Path,
     sandbox: &SandboxInfo,
     bash_cfg: &BashPolicyCfg,
     hosts: &ApprovalGate,
     mcp_tools: PinnedApprovalGate,
-) -> Result<(Arc<Approvals>, ActionCheck), BuildToolsError> {
-    let apps = Arc::new(Approvals::load(config_dir.join(APPROVED_APPS_FILE))?);
+) -> Result<(StandingApprovals, ActionCheck), BuildToolsError> {
+    let load = |file: &str| Approvals::load(config_dir.join(file)).map(Arc::new);
     let standing = StandingApprovals {
         programs: Arc::clone(&bash_cfg.allowlist),
         hosts: hosts.clone(),
-        apps: Arc::clone(&apps),
+        apps: load(APPROVED_APPS_FILE)?,
+        app_windows: load(APPROVED_APP_WINDOWS_FILE)?,
         mcp_tools,
         edit_scope: bash_cfg.edit_scope.clone(),
     };
-    Ok((
-        apps,
-        ActionCheck::new(sandbox.search_path(), Some(standing)),
-    ))
+    let checks = ActionCheck::new(sandbox.search_path(), Some(standing.clone()));
+    Ok((standing, checks))
 }
 
 /// The `bash` and `write` policies: `config_dir` protected, `write` refusing every
@@ -467,7 +492,7 @@ struct BuiltinCommandDeps {
     confirmation_gate: Arc<dyn ConfirmationGate>,
     vision_gate: Arc<VisionGate>,
     compositor: Abilities,
-    ui: Option<UiCommand>,
+    ui: Option<UiParts>,
     search: Option<SearxngClient>,
     docs: Option<DocsCommand>,
     stored_search: Option<SearchCommand>,
@@ -514,11 +539,19 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         sandbox.clone(),
         confirmation_gate.clone(),
     ));
-    if let Some(wm) = WmCommand::new(compositor, confirmation_gate, approved_apps) {
+    let windows = compositor.windows.clone();
+    if let Some(wm) = WmCommand::new(compositor, confirmation_gate.clone(), approved_apps) {
         commands.register(wm);
     }
     if let Some(ui) = ui {
-        commands.register(ui);
+        commands.register(UiCommand::new(
+            ui.client,
+            windows,
+            &ui.output,
+            confirmation_gate,
+            ui.approved_apps,
+            ui.open_prompts,
+        ));
     }
     commands
 }

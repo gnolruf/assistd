@@ -8,7 +8,7 @@ use parking_lot::RwLock;
 use assistd_documents::Extractor;
 use assistd_ipc::{ComponentReadiness, McpServerState, McpTransportKind};
 use assistd_llm::{LlmBackend, SlotStash};
-use assistd_tools::{ToolCatalog, ToolRegistry, ToolsDisabled, WatchedPaths};
+use assistd_tools::{OpenPrompts, ToolCatalog, ToolRegistry, ToolsDisabled, WatchedPaths};
 use assistd_utils::child_server::ChildServerStatus;
 use assistd_utils::readiness::{Readiness, ReadinessCell};
 use assistd_voice::VoiceManager;
@@ -89,6 +89,8 @@ pub struct Subsystems {
     pub tools_disabled: Option<ToolsDisabled>,
     /// The paths saved tasks watch, as the tool sandbox reads them.
     pub watched_paths: Arc<WatchedPaths>,
+    /// Counts the prompts the user has yet to answer, as the tools read it.
+    pub open_prompts: OpenPrompts,
     /// Keeps each holder's slot state while another uses the slot.
     pub slot_stash: Option<Arc<SlotStash>>,
 }
@@ -121,6 +123,7 @@ impl Subsystems {
             document_index: Arc::default(),
             tools_disabled: None,
             watched_paths: Arc::default(),
+            open_prompts: OpenPrompts::default(),
             slot_stash: None,
         }
     }
@@ -128,6 +131,12 @@ impl Subsystems {
     /// Report the paths saved tasks watch to `watched_paths`, which the tool sandbox reads.
     pub fn with_watched_paths(mut self, watched_paths: Arc<WatchedPaths>) -> Self {
         self.watched_paths = watched_paths;
+        self
+    }
+
+    /// Count the prompts the user has yet to answer in `open_prompts`, which the tools read.
+    pub fn with_open_prompts(mut self, open_prompts: OpenPrompts) -> Self {
+        self.open_prompts = open_prompts;
         self
     }
 

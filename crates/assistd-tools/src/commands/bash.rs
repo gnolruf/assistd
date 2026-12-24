@@ -244,7 +244,7 @@ mod tests {
     use crate::commands::test_support::RecordingParking;
     use crate::commands::{RecordingGate, test_sandbox};
     use crate::exec::POLICY_DENIED_EXIT;
-    use crate::policy::{Approval, ConfirmRouter, IpcConfirmationGate, WatchedPath};
+    use crate::policy::{Approval, ConfirmRouter, IpcConfirmationGate, OpenPrompts, WatchedPath};
     use crate::presentation::{PresentSpec, ReadRoom};
     use crate::test_support::{DenyAllGate, bash_policy};
 
@@ -337,6 +337,7 @@ mod tests {
                 None,
                 Vec::new(),
                 parking as _,
+                OpenPrompts::default(),
             );
             let input = CommandInput {
                 args: vec![Word::quoted(script.as_str())],

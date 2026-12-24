@@ -36,17 +36,18 @@ pub use command::{
 pub use memory::MemoryOps;
 pub use memory_tools::RememberTool;
 pub use policy::{
-    APPROVALS_FILE, APPROVED_APPS_FILE, APPROVED_HOSTS_FILE, APPROVED_MCP_TOOLS_FILE, ActionCheck,
-    Allowlist, AllowlistError, Answer, Approval, ApprovalGate, Approvals, CONFIRM_TIMEOUT,
-    ConfirmRouter, ConfirmationGate, ConfirmationRequest, FileScope, HomeAccess,
-    IpcConfirmationGate, JUDGE_TIMEOUT, JudgeContext, JudgeModel, JudgedClass, JudgedCommand,
-    LockedPaths, NoPendingConfirm, NoPendingQuestion, NoPendingReview, OpenedInput,
-    PinnedApprovalGate, PinnedApprovals, PromptParking, Protected, ReaderProgram, ReaderSandbox,
-    ReaderSandboxError, Risk, SCRATCH_MARKER, SafetyJudge, SandboxError, SandboxInfo,
-    SandboxPrograms, SandboxRequest, SandboxedCommand, SandboxedServer, ScopeError, ScratchCap,
-    SearchPath, ServerLocks, ServerProcess, ServerSandbox, ServerSandboxError, SharedDirs,
-    SpokenAnswer, Standing, StandingApprovals, Summary, ToolSandbox, ToolsDisabled, Unattended,
-    Verdict, VoiceGate, WatchedPath, WatchedPaths, probe_sandbox,
+    APPROVALS_FILE, APPROVED_APP_WINDOWS_FILE, APPROVED_APPS_FILE, APPROVED_HOSTS_FILE,
+    APPROVED_MCP_TOOLS_FILE, ActionCheck, Allowlist, AllowlistError, Answer, Approval,
+    ApprovalGate, Approvals, CONFIRM_TIMEOUT, ConfirmRouter, ConfirmationGate, ConfirmationRequest,
+    FileScope, HomeAccess, IpcConfirmationGate, JUDGE_TIMEOUT, JudgeContext, JudgeModel,
+    JudgedClass, JudgedCommand, LockedPaths, NoPendingConfirm, NoPendingQuestion, NoPendingReview,
+    OpenPrompts, OpenedInput, PinnedApprovalGate, PinnedApprovals, PromptParking, Protected,
+    ReaderProgram, ReaderSandbox, ReaderSandboxError, Risk, SCRATCH_MARKER, SafetyJudge,
+    SandboxError, SandboxInfo, SandboxPrograms, SandboxRequest, SandboxedCommand, SandboxedServer,
+    ScopeError, ScratchCap, SearchPath, ServerLocks, ServerProcess, ServerSandbox,
+    ServerSandboxError, SharedDirs, SpokenAnswer, Standing, StandingApprovals, Summary,
+    ToolSandbox, ToolsDisabled, Unattended, Verdict, VoiceGate, WatchedPath, WatchedPaths,
+    probe_sandbox,
 };
 pub use presentation::{OutputCap, PresentSpec};
 pub use quarantine::{Egress, MountedInput, Quarantine, QuarantineError};

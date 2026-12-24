@@ -420,6 +420,7 @@ async fn handle_connection(
         prompt_tx,
         CONFIRM_TIMEOUT,
         state.safety_judge(),
+        state.open_prompts(),
     );
     let prompts = forward_prompts(prompt_rx, state.events_of(&req, tx.clone()));
     let is_subscribe = matches!(req.body, RequestBody::Subscribe { .. });
