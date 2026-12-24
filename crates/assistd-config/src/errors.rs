@@ -229,6 +229,9 @@ pub enum AgentFileIssue {
     #[error("`tools` lists `{0}`, which is not a tool a sub-agent can hold")]
     UnknownTool(String),
 
+    #[error("`tools` lists `ui`, which is off: set `tools.ui.enabled` in the config to offer it")]
+    UiOff,
+
     #[error("`mcp_servers` lists `{0}`, which is not the name of an `[[mcp.servers]]` entry")]
     UnknownMcpServer(String),
 

@@ -469,7 +469,7 @@ mod tests {
     }
 
     fn file_agents(panel: &AgentsPanel) -> Vec<&AgentSpec> {
-        panel.catalog().agents[AgentSpec::built_ins().len()..]
+        panel.catalog().agents[AgentSpec::built_ins(&Config::default()).len()..]
             .iter()
             .collect()
     }
@@ -553,7 +553,7 @@ mod tests {
         press(&mut panel, KeyCode::Char('d'));
         press(&mut panel, KeyCode::Char('y'));
         let loaded = AgentCatalog::load(panel.dir(), &Config::default());
-        assert_eq!(loaded.agents, AgentSpec::built_ins());
+        assert_eq!(loaded.agents, AgentSpec::built_ins(&Config::default()));
         assert!(loaded.refused.is_empty());
     }
 

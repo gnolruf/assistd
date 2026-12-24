@@ -48,23 +48,27 @@ pub struct Permissions {
     pub web_access: bool,
     /// Query the document index, saved memories and past sessions, read-only.
     pub index_search: bool,
+    /// Read and act in the windows of the apps the user grants, with `ui`.
+    pub app_windows: bool,
     pub mcp: McpAccess,
 }
 
 impl Permissions {
-    /// Everything, as the main agent holds.
+    /// What the main agent holds: everything but the windows of apps, which it leaves to
+    /// sub-agents.
     pub fn all() -> Self {
         Self {
             read: true,
             web_access: true,
             index_search: true,
+            app_windows: false,
             mcp: McpAccess::All,
         }
     }
 
     /// Whether what the agent reaches can hold data from this machine.
     pub fn reaches_host_data(&self) -> bool {
-        self.read || self.index_search || self.mcp != McpAccess::default()
+        self.read || self.index_search || self.app_windows || self.mcp != McpAccess::default()
     }
 }
 
@@ -74,6 +78,7 @@ impl From<&AgentSpec> for Permissions {
             read: spec.tools.reads_files(),
             web_access: spec.tools.holds(AgentTool::Web),
             index_search: spec.tools.searches_index(),
+            app_windows: spec.tools.holds(AgentTool::Ui),
             mcp: McpAccess::Servers(spec.mcp_servers.clone()),
         }
     }

@@ -28,6 +28,9 @@ pub const MAX_AGENT_NAME_BYTES: usize = 48;
 /// The `agent` a relay passes to fork the calling agent, which no definition may take.
 pub const FORK_AGENT_NAME: &str = "fork";
 
+/// The built-in agent that works in the user's desktop apps.
+pub const DESKTOP_AGENT_NAME: &str = "desktop";
+
 /// Largest agent file read, in bytes.
 pub const MAX_AGENT_FILE_BYTES: u64 = 64 * 1024;
 
@@ -35,6 +38,25 @@ const AGENTS_DIR: &str = "agents";
 /// Put before an identifier that would otherwise start with a digit.
 const LEADING_DIGIT_PREFIX: &str = "agent_";
 const AGENT_FILE_EXTENSION: &str = "toml";
+
+const DESKTOP_DESCRIPTION: &str = "For work in a desktop app: reading what a window shows, \
+     pressing its buttons and filling in its fields. Its task must name the app and say what \
+     is to be done there.";
+
+const DESKTOP_PROMPT: &str = "You work in the user's desktop apps with `ui`. It acts as the \
+     user, outside your sandbox: what you press is really pressed.\n\
+     Read a window with `ui tree` before you act in it. Act by element, with `press`, `set` \
+     or `type` on a number that reading listed, and strike a key only where no element does \
+     the same. Read the window again after each action and go on from what it shows, not \
+     from what you expected.\n\
+     Two things are never yours to decide. Stop and ask with `raise` instead:\n\
+     - Which app, window, element or value is meant, when the task does not say. Never make \
+     up a value the task did not give, and never go on past a field it gave none for.\n\
+     - A step that cannot be undone, such as sending, submitting, paying or deleting, unless \
+     the task names that step. A task that only says to finish, handle or deal with \
+     something has not named it.\n\
+     Where you have no `raise`, stop there and say in your answer what is left to do.\n\
+     Do only what the task asks. Report what you did and what the window showed at the end.";
 
 /// How much work one `relay` call may plan.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -157,8 +179,17 @@ impl AgentSpec {
             .collect()
     }
 
-    /// The definitions assistd ships, whose names no file may take.
-    pub fn built_ins() -> Vec<Self> {
+    /// The built-in definitions a daemon under `config` offers: `desktop` only with
+    /// `tools.ui.enabled`.
+    pub fn built_ins(config: &Config) -> Vec<Self> {
+        Self::shipped()
+            .into_iter()
+            .filter(|agent| config.tools.ui.enabled || !agent.tools.holds(AgentTool::Ui))
+            .collect()
+    }
+
+    /// Every definition assistd ships, whose names no file may take.
+    fn shipped() -> Vec<Self> {
         vec![
             Self::built_in(
                 "file_review",
@@ -177,6 +208,13 @@ impl AgentSpec {
                  name the URLs your report relies on. When you are handed local files, read \
                  what the task needs from them too and name the paths you relied on.",
                 AgentTools::local().with(AgentTool::Web),
+            ),
+            Self::built_in(
+                DESKTOP_AGENT_NAME,
+                "Desktop",
+                DESKTOP_DESCRIPTION,
+                DESKTOP_PROMPT,
+                AgentTools::desktop(),
             ),
         ]
     }
@@ -232,6 +270,9 @@ impl AgentSpec {
             Some(names) => parse_tools(names)?,
             None => AgentTools::local(),
         };
+        if tools.holds(AgentTool::Ui) && !config.tools.ui.enabled {
+            return Err(AgentFileIssue::UiOff);
+        }
         let sites = parse_sites(&file.sites)?;
         if !sites.is_empty() && !tools.holds(AgentTool::Web) {
             return Err(AgentFileIssue::SitesWithoutWeb);
@@ -268,8 +309,8 @@ pub enum AgentOrigin {
 }
 
 /// The tools a sub-agent holds, which decide what it reaches: `web` the network, `docs`
-/// and `search` the index, a command that reads files the inputs it is handed, and
-/// `relay` sub-agents of its own.
+/// and `search` the index, `ui` the windows of the apps the user grants, a command that
+/// reads files the inputs it is handed, and `relay` sub-agents of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentTools(BTreeSet<AgentTool>);
 
@@ -280,6 +321,14 @@ impl AgentTools {
         AgentTool::ALL
             .into_iter()
             .filter(|tool| tool.is_local())
+            .collect()
+    }
+
+    fn desktop() -> Self {
+        Self::local()
+            .iter()
+            .filter(|tool| *tool != AgentTool::Bash)
+            .chain([AgentTool::Ui])
             .collect()
     }
 
@@ -340,6 +389,7 @@ pub enum AgentTool {
     Search,
     Sort,
     Tail,
+    Ui,
     Uniq,
     Wc,
     Web,
@@ -347,7 +397,7 @@ pub enum AgentTool {
 }
 
 impl AgentTool {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Bash,
         Self::Cat,
         Self::Docs,
@@ -359,6 +409,7 @@ impl AgentTool {
         Self::Search,
         Self::Sort,
         Self::Tail,
+        Self::Ui,
         Self::Uniq,
         Self::Wc,
         Self::Web,
@@ -379,6 +430,7 @@ impl AgentTool {
             Self::Search => "search",
             Self::Sort => "sort",
             Self::Tail => "tail",
+            Self::Ui => "ui",
             Self::Uniq => "uniq",
             Self::Wc => "wc",
             Self::Web => "web",
@@ -387,7 +439,10 @@ impl AgentTool {
     }
 
     fn is_local(self) -> bool {
-        !matches!(self, Self::Docs | Self::Relay | Self::Search | Self::Web)
+        !matches!(
+            self,
+            Self::Docs | Self::Relay | Self::Search | Self::Ui | Self::Web
+        )
     }
 
     fn reads_files(self) -> bool {
@@ -427,7 +482,7 @@ impl AgentCatalog {
     /// missing directory holds no files; one that cannot be listed is itself refused.
     pub fn load(dir: &Path, config: &Config) -> Self {
         let mut catalog = Self {
-            agents: AgentSpec::built_ins(),
+            agents: AgentSpec::built_ins(config),
             refused: Vec::new(),
         };
         let files = match agent_files(dir) {
@@ -570,7 +625,7 @@ fn file_agent_name(name: &str) -> Result<AgentName, AgentFileIssue> {
     let parsed = AgentName::parse(name).ok_or_else(|| AgentFileIssue::InvalidName {
         name: name.to_owned(),
     })?;
-    let built_in = AgentSpec::built_ins()
+    let built_in = AgentSpec::shipped()
         .iter()
         .any(|built_in| built_in.name == parsed);
     if built_in || name == FORK_AGENT_NAME {
@@ -716,7 +771,7 @@ mod tests {
         let mut catalog = AgentCatalog::load(dir.path(), &Config::default());
         assert_eq!(
             catalog.agents.len() + catalog.refused.len(),
-            AgentSpec::built_ins().len() + 1
+            AgentSpec::built_ins(&Config::default()).len() + 1
         );
         match catalog.refused.pop() {
             Some(refused) => Err(refused.issue),
@@ -758,6 +813,7 @@ mod tests {
             AgentTool::Docs,
             AgentTool::Search,
             AgentTool::Relay,
+            AgentTool::Ui,
         ]
         .into_iter()
         .any(|tool| agent.tools.holds(tool));
@@ -790,7 +846,7 @@ mod tests {
 
         let catalog = AgentCatalog::load(&dir, &config);
         assert!(catalog.refused.is_empty(), "{:?}", catalog.refused);
-        let [stored] = &catalog.agents[AgentSpec::built_ins().len()..] else {
+        let [stored] = &catalog.agents[AgentSpec::built_ins(&config).len()..] else {
             panic!("one file must be left: {:?}", catalog.agents);
         };
         assert_eq!(stored.name.as_str(), "reviewer");
@@ -830,11 +886,48 @@ mod tests {
     #[test]
     fn a_missing_directory_holds_only_the_built_ins() {
         let dir = tempfile::tempdir().unwrap();
+        let config = Config::default();
 
-        let catalog = AgentCatalog::load(&dir.path().join("agents"), &Config::default());
+        let catalog = AgentCatalog::load(&dir.path().join("agents"), &config);
 
-        assert_eq!(catalog.agents, AgentSpec::built_ins());
+        assert_eq!(catalog.agents, AgentSpec::built_ins(&config));
         assert!(catalog.refused.is_empty());
+    }
+
+    #[test]
+    fn ui_is_held_only_while_it_is_on() {
+        let mut config = Config::default();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("clicker.toml"),
+            with_keys("tools = [\"ui\"]"),
+        )
+        .unwrap();
+        let holders = |config: &Config| -> Vec<String> {
+            AgentCatalog::load(dir.path(), config)
+                .agents
+                .iter()
+                .filter(|agent| agent.tools.holds(AgentTool::Ui))
+                .map(|agent| agent.name.as_str().to_owned())
+                .collect()
+        };
+
+        assert!(holders(&config).is_empty());
+        let off = AgentCatalog::load(dir.path(), &config);
+        assert!(matches!(
+            off.refused.as_slice(),
+            [AgentFileError {
+                issue: AgentFileIssue::UiOff,
+                ..
+            }]
+        ));
+        assert!(matches!(
+            loaded("desktop", &with_keys("")),
+            Err(AgentFileIssue::BuiltInName(name)) if name == DESKTOP_AGENT_NAME
+        ));
+
+        config.tools.ui.enabled = true;
+        assert_eq!(holders(&config), [DESKTOP_AGENT_NAME, "clicker"]);
     }
 
     #[test]
@@ -921,7 +1014,7 @@ mod tests {
 
         let catalog = AgentCatalog::load(dir.path(), &config);
 
-        let [helper, splitter] = &catalog.agents[AgentSpec::built_ins().len()..] else {
+        let [helper, splitter] = &catalog.agents[AgentSpec::built_ins(&config).len()..] else {
             panic!("two files must load: {:?}", catalog.agents);
         };
         assert_eq!(helper.name.as_str(), "helper");

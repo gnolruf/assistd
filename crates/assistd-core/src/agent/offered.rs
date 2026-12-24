@@ -156,6 +156,8 @@ fn holds_directory(inputs: &[String], limit: u64) -> Result<bool, HandoffRefused
 
 #[cfg(test)]
 mod tests {
+    use assistd_config::Config;
+
     use super::*;
 
     #[tokio::test]
@@ -166,8 +168,10 @@ mod tests {
         fs::write(dir.path().join("log.txt"), "x".repeat(4000)).unwrap();
         fs::create_dir(dir.path().join("src")).unwrap();
         fs::write(dir.path().join("src/big.rs"), "x".repeat(40_000)).unwrap();
-        let agents: Vec<Arc<AgentSpec>> =
-            AgentSpec::built_ins().into_iter().map(Arc::new).collect();
+        let agents: Vec<Arc<AgentSpec>> = AgentSpec::built_ins(&Config::default())
+            .into_iter()
+            .map(Arc::new)
+            .collect();
         let offered = OfferedAgents::new(&agents, 1000);
         let handed = |inputs: &[String]| Handoff {
             agent: "file_review".into(),

@@ -3,12 +3,13 @@
 The model hands work to a sub-agent with its `relay` tool: a second run of
 the same model on a history of its own, in a disposable sandbox, that
 reports back. Which kinds of sub-agent it can pick is a list of
-definitions. Two are built in:
+definitions. Three are built in, `desktop` only with `tools.ui.enabled`:
 
-| Name           | Reaches                         | For                                                      |
-|----------------|---------------------------------|----------------------------------------------------------|
-| `file_review`  | the files it is handed          | documents, logs and code too large to read whole         |
-| `web_research` | the web, the files it is handed | research and reading web pages, alone or beside files    |
+| Name           | Reaches                                            | For                                                      |
+|----------------|----------------------------------------------------|----------------------------------------------------------|
+| `file_review`  | the files it is handed                             | documents, logs and code too large to read whole         |
+| `web_research` | the web, the files it is handed                    | research and reading web pages, alone or beside files    |
+| `desktop`      | the windows of apps you grant, the files it is handed | work in a desktop app: reading a window, pressing its buttons, filling in its fields |
 
 ## What the main agent does itself
 
@@ -26,6 +27,32 @@ accident. `chat.instructions` in the config is your part: how it should talk
 to you and what you always want. It follows the daemon's part, so an
 instruction there that says otherwise, such as to do some kind of work
 itself, is one the model reads last.
+
+## Work in desktop apps
+
+With `tools.ui.enabled` the `desktop` agent holds `ui`, the command that reads
+a window as numbered lines and presses, fills in and types into what it lists
+([what each compositor offers](wm/README.md#what-each-compositor-offers)).
+Beside it the agent has the commands that read the files it is handed, and
+`echo` and `write` for what it brings back; it has no `bash` and no network.
+
+- **Only a sub-agent holds `ui`.** The main agent has none. What a window
+  shows is long text you did not write, and it stays out of the conversation
+  that holds your memories: the main agent writes the brief, naming the app
+  and the goal, and gets the report.
+- **Prompts.** `ui` acts as you, outside the sandbox. You are asked before the
+  agent first reads an app's windows, and the prompt shows the agent's task.
+  A yes covers every window of that app until the agent has answered; "always"
+  saves the app.
+- **How it works.** Its prompt has it read a window before it acts, act only
+  on what the reading listed, and read again after each action. It stops and
+  asks ([below](#questions-from-a-sub-agent)) when the task does not say which
+  app, window or value is meant, and before a step that cannot be undone,
+  such as sending, paying or deleting, unless the task names that step:
+  "finish the order" does not, "press Send" does.
+- **This machine's data.** What a window shows counts as read from this
+  machine, so the agent's answer is saved under `relays/` and its report is a
+  read for the agent that gets it.
 
 ## Your own
 
@@ -59,7 +86,7 @@ You review Rust changes. For each file you are handed, check:
 |----------------|-----------------------------------------------------------------------------------------------------------|
 | `name`         | What the agent lists show it as. Unset shows the identifier.                                              |
 | `description`  | Required. When to pick this agent; the main model reads it to choose.                                     |
-| `tools`        | The commands its `run` tool offers, out of `bash`, `cat`, `docs`, `echo`, `grep`, `head`, `ls`, `search`, `sort`, `tail`, `uniq`, `wc`, `web` and `write`, and `relay`, a tool of its own. Unset gives all the commands except `docs`, `search` and `web`, and not `relay`. |
+| `tools`        | The commands its `run` tool offers, out of `bash`, `cat`, `docs`, `echo`, `grep`, `head`, `ls`, `search`, `sort`, `tail`, `ui`, `uniq`, `wc`, `web` and `write`, and `relay`, a tool of its own. Unset gives all the commands except `docs`, `search`, `ui` and `web`, and not `relay`. |
 | `agents`       | Identifiers of the agents it may start with `relay`. Needs `relay` in `tools`, and `relay` needs at least one. |
 | `mcp_servers`  | Names of `[[mcp.servers]]` entries whose tools it may call. A server reachable from the sandbox is a way out of it, so each is named. |
 | `sites`        | Host names, such as `docs.rs`, it is told to read on every run. Needs `web` in `tools`.                   |
@@ -80,6 +107,10 @@ ones it holds:
   network.
 - **Your index.** `search` ranks your indexed documents, saved memories and
   past sessions, and `docs` reads an indexed document.
+- **Your desktop apps.** `ui` reads the windows of the apps you grant and acts
+  in them, as the built-in `desktop` agent does
+  ([above](#work-in-desktop-apps)). A file may list it only with
+  `tools.ui.enabled`; while that is off the file is refused.
 - **Sub-agents of its own.** `relay` lets it hand parts of its task to the
   agents its `agents` key names ([below](#sub-agents-that-relay)).
 
@@ -99,7 +130,7 @@ The files are read when the daemon starts, so restart it
 logs why; the others still load. A file cannot take a built-in agent's name.
 A file whose `agents` names an agent that did not load is left out too, so
 deleting or renaming an agent leaves out the files that name it until they
-are changed.
+are changed, and so does naming `desktop` while `tools.ui.enabled` is off.
 
 ```sh
 assistd agents
@@ -350,8 +381,9 @@ never a fork.
 - **This machine's data.** A sub-agent started by one that has read anything
   from this machine counts as having read it: you are asked before its task
   goes to the web and before each page it fetches. A report from a sub-agent
-  that reaches your files, your index or an MCP server counts as a read for
-  the agent that gets it. A tree that reaches none of those fetches unasked.
+  that reaches your files, your index, your windows or an MCP server counts
+  as a read for the agent that gets it. A tree that reaches none of those
+  fetches unasked.
 - **MCP servers.** A sub-agent has the servers its own file names, whatever
   the agent that started it has.
 

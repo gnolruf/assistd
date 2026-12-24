@@ -1,7 +1,7 @@
 //! The main agent's system prompt: what the daemon always tells it, a line on `search`
 //! when anything is indexed, and the user's own instructions last.
 
-use assistd_config::Config;
+use assistd_config::{Config, DESKTOP_AGENT_NAME};
 
 use crate::orchestration::{BYTES_PER_LINE, BYTES_PER_TOKEN};
 use crate::relay::RELAY;
@@ -84,12 +84,26 @@ fn orchestration_rules(config: &Config, background: &str) -> String {
          {OWN_TOOL_CALLS} calls, stop and hand off the rest with what you have found.\n\
          A sub-agent knows nothing of the user or of this conversation, so put what you know \
          into its task: what the user wants and why, what they prefer, and what is already \
-         known or ruled out.\n\
+         known or ruled out.{}\n\
          Let the daemon do the repeating and the checking: one map step for the same work on \
          many things, and a review where the answer has to be right.{background}\n\
          {REPORTS_NOTE}",
         own_bytes / 1024,
         own_bytes / BYTES_PER_LINE,
+        desktop_note(config),
+    )
+}
+
+/// Where work in a desktop app goes, with `tools.ui.enabled`.
+fn desktop_note(config: &Config) -> String {
+    if !config.tools.ui.enabled {
+        return String::new();
+    }
+    format!(
+        "\nWork inside a desktop app, such as reading what a window shows as text, pressing \
+         its buttons or filling in a form, goes to a `{DESKTOP_AGENT_NAME}` sub-agent: you \
+         have no tool that does it. Its task must name the app and the goal, with every value \
+         it is to enter."
     )
 }
 

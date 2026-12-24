@@ -23,7 +23,7 @@ use assistd_tools::{
     SandboxRequest, SharedDirs, StandingApprovals, ToolRegistry, ToolSandbox, VisionGate,
     commands::{
         BashCommand, BashPolicyCfg, DocsCommand, SavedSessions, ScreenshotCommand, SearchCommand,
-        Searched, SeeCommand, UiCommand, WebCommand, WmCommand, WriteCommand, WritePolicyCfg,
+        Searched, SeeCommand, WebCommand, WmCommand, WriteCommand, WritePolicyCfg,
         register_readers,
     },
     presentation::is_spill_file_name,
@@ -35,7 +35,7 @@ use assistd_utils::readiness::ReadinessCell;
 use assistd_wm::Abilities;
 
 use crate::agent::OfferedAgents;
-use crate::orchestration::{AnswerDirs, RelayDeps, RelayPolicy};
+use crate::orchestration::{AnswerDirs, RelayDeps, RelayPolicy, UiParts};
 use crate::planner::{PlanModeTool, PlanningTools};
 use crate::raise::RaiseTool;
 use crate::relay::RelayTool;
@@ -109,7 +109,7 @@ pub struct BuildToolsDeps<'a> {
     /// The active session, whose messages still in context `search` excludes.
     pub current_session: watch::Receiver<SessionId>,
     pub compositor: Abilities,
-    /// The accessibility bus `ui` reads windows over; `None` leaves `ui` out.
+    /// The accessibility bus `ui` reads windows over; `None` leaves sub-agents without `ui`.
     pub accessibility: Option<Arc<AccessibilityClient>>,
     /// Counts the prompts the user has yet to answer; `ui` acts only while there are none.
     pub open_prompts: OpenPrompts,
@@ -180,8 +180,9 @@ fn output_cap(config: &Config, overflow_dir: PathBuf) -> Arc<OutputCap> {
 }
 
 /// Assemble the tool registry: the built-in commands behind `run`, `docs` among them only
-/// with `documents.enabled` and `search` with that or `memory.enabled`, `relay`, `raise`
-/// and, with `memory.enabled`, `remember`; and beside it the planning registry. Removes earlier spill files from [`BuildToolsDeps::overflow_dir`].
+/// with `documents.enabled` and `search` with that or `memory.enabled`, `relay`, whose
+/// sub-agents alone get `ui`, `raise` and, with `memory.enabled`, `remember`; and beside it
+/// the planning registry. Removes earlier spill files from [`BuildToolsDeps::overflow_dir`].
 pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsError> {
     let BuildToolsDeps {
         config,
@@ -253,6 +254,13 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
             stored_search: stored_text.search_command(),
             output: config.tools.output.clone(),
             vision: Arc::clone(&vision_gate),
+            ui: accessibility.map(|client| UiParts {
+                client,
+                compositor: compositor.clone(),
+                approved_apps: approved.app_windows,
+                approved_launches: Arc::clone(&approved.apps),
+                open_prompts,
+            }),
         },
         agents,
     );
@@ -263,12 +271,6 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         approved_hosts,
         approved_apps: approved.apps,
         sandbox,
-        ui: accessibility.map(|client| UiParts {
-            client,
-            output: output_cap.spec().clone(),
-            approved_apps: approved.app_windows,
-            open_prompts,
-        }),
         confirmation_gate,
         vision_gate,
         compositor,
@@ -300,14 +302,6 @@ fn main_registry(
         tools.register(remember);
     }
     tools
-}
-
-/// What `ui` is built from, beside the compositor's window list and the gate.
-struct UiParts {
-    client: Arc<AccessibilityClient>,
-    output: PresentSpec,
-    approved_apps: Arc<Approvals>,
-    open_prompts: OpenPrompts,
 }
 
 /// What the commands over stored text are built from.
@@ -492,7 +486,6 @@ struct BuiltinCommandDeps {
     confirmation_gate: Arc<dyn ConfirmationGate>,
     vision_gate: Arc<VisionGate>,
     compositor: Abilities,
-    ui: Option<UiParts>,
     search: Option<SearxngClient>,
     docs: Option<DocsCommand>,
     stored_search: Option<SearchCommand>,
@@ -508,7 +501,6 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         confirmation_gate,
         vision_gate,
         compositor,
-        ui,
         search,
         docs,
         stored_search,
@@ -539,20 +531,8 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         sandbox.clone(),
         confirmation_gate.clone(),
     ));
-    let approved_launches = Arc::clone(&approved_apps);
-    if let Some(wm) = WmCommand::new(compositor.clone(), confirmation_gate.clone(), approved_apps) {
+    if let Some(wm) = WmCommand::new(compositor, confirmation_gate, approved_apps) {
         commands.register(wm);
-    }
-    if let Some(ui) = ui {
-        commands.register(UiCommand::new(
-            ui.client,
-            &compositor,
-            &ui.output,
-            confirmation_gate,
-            ui.approved_apps,
-            approved_launches,
-            ui.open_prompts,
-        ));
     }
     commands
 }

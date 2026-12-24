@@ -839,22 +839,27 @@ and its `AgentTools`, the commands its `run` offers and whether it holds
 `relay`. The sub-agent's `AgentDefinition` holds what those reach as
 `Permissions`, each of which adds
 a sentence to its prompt: a command that reads files has it handed `inputs`,
-`web` gives its quarantine an `Egress`, and `docs` and `search` are the main
-agent's commands over the index (which also rank past sessions). `write` and
+`web` gives its quarantine an `Egress`, `docs` and `search` are the main
+agent's commands over the index (which also rank past sessions), and `ui` is
+built for the sub-agent from the policy's `UiParts`, asking through its own
+gate. `write` and
 `bash` make files in the quarantine's home and nowhere else: the inputs stay
 read-only, a sub-agent asked to change one hands back a changed copy, and one
 with neither command is told its answer is all it hands over. Each MCP server
 named adds that server's tools out of those the main agent is offered, with
 the prompts and output cap they have there. An MCP server reachable from
-a quarantine is a way out of it, so a role names servers one by one. Two
+a quarantine is a way out of it, so a role names servers one by one. Three
 specs are built in: `file_review` holds the tools that reach nothing outside
 a quarantine, which is also what a file that sets no `tools` gets;
-`web_research` holds those and `web`. No built-in role holds `docs`,
+`web_research` holds those and `web`; and `desktop`, which
+`AgentSpec::built_ins` leaves out unless `tools.ui.enabled`, holds `ui` and
+those tools without `bash`. No built-in role holds `docs`,
 `search`, `relay` or an MCP server. The rest come from the `<name>.toml` files
 of the `agents` directory beside the config ([sub-agents](agents.md)), which
 `AgentCatalog::load` reads at daemon start. A file is refused, with a typed
 `AgentFileIssue` the daemon logs, when its name is not an identifier or is a
-built-in's, it names a tool, MCP server or agent that does not exist, or it
+built-in's, it names a tool, MCP server or agent that does not exist, it
+lists `ui` while `tools.ui.enabled` is off, or it
 lists `relay` without `agents` or the reverse; the other files still load. A
 spec may also name sites every run is handed; every sub-agent runs under the
 daemon's own limits. The config directory is
@@ -1557,7 +1562,8 @@ LLM-facing tools with their own JSON schemas.
 Built-in commands: `bash`, `cat`, `docs`, `echo`, `grep`, `head`, `ls`,
 `screenshot`, `search`, `see`, `sort`, `tail`, `ui`, `uniq`, `wc`, `web`, `wm`,
 `write`. `docs` is registered only with `documents.enabled`, `search`
-with that or `memory.enabled`, and `ui` with `tools.ui.enabled`. `cat`, `ls`
+with that or `memory.enabled`, and `ui` with `tools.ui.enabled`, for a
+sub-agent only. `cat`, `ls`
 and `echo` run in the daemon; `cat` and `see` put
 each file through the path guards first and ask before reading
 credentials or an owner-only file in `$HOME`. `grep`, `head`,
@@ -2373,9 +2379,16 @@ command.
 
 ### Reading and pressing a window (`ui`)
 
-`ui` is a command of `run`, registered for the main agent with
-`tools.ui.enabled` (off by default) and never for a planning turn or a
-sub-agent. It reads and acts through the accessibility bus, which
+`ui` is a command of a sub-agent's `run`. With `tools.ui.enabled` (off by
+default) the `RelayPolicy` holds what the command is built from (`UiParts`),
+and each sub-agent whose spec lists `ui` gets a `UiCommand` of its own over
+its `StepGate`, so every prompt it raises is a `ConfirmSource::Relay` that
+shows the sub-agent's task. The built-in `desktop` spec lists it, and so may
+an agent file. The main agent, its fork and a planning turn have no `ui`:
+what a window shows is long text the user did not write, and the history
+that holds the user's memories gets a report of it, not the text. The main
+agent's prompt says so and sends work in a desktop app to `desktop`, with a
+brief that names the app and the goal. It reads and acts through the accessibility bus, which
 works the same on every compositor. Where the compositor has the
 `Input` ability it also types, and its help lists `type` and `key`
 only there; it moves no pointer.
@@ -2548,7 +2561,10 @@ A name, a title and an element's text are flattened to one line, cut,
 and passed through the chat-template token neutraliser; a quote inside
 a name is escaped so it cannot end the name. Every call records a host
 read on the turn, as any command does, and a call on a window reports
-`Access::Viewed` with its app and title.
+`Access::Viewed` with its app and title. A sub-agent that holds `ui` always
+has a `HostReads` (`Permissions::app_windows`), so a run that called it saves
+its answer among the relays that read this machine, and a `relay` call that
+names such an agent counts as a read for its caller.
 
 ### MCP (`assistd-mcp`)
 

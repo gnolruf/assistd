@@ -329,6 +329,10 @@ fn tool_help(tool: AgentTool) -> &'static str {
         AgentTool::Search => "searches your indexed documents, saved memories and past sessions",
         AgentTool::Sort => "sorts lines",
         AgentTool::Tail => "reads the last lines of a file",
+        AgentTool::Ui => {
+            "reads the windows of the apps you grant it, presses what they show and types into \
+             them, as you and outside its sandbox; needs tools.ui.enabled"
+        }
         AgentTool::Uniq => "drops repeated lines",
         AgentTool::Wc => "counts lines, words and bytes",
         AgentTool::Web => "searches the web and fetches pages",

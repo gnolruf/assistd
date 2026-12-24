@@ -570,6 +570,13 @@ fn reach_described(spec: &AgentSpec, relays: bool) -> String {
     if permissions.index_search {
         clauses.push("searches the indexed documents, saved memories and past sessions".into());
     }
+    if permissions.app_windows {
+        clauses.push(
+            "reads and acts in the windows of the apps the user grants it, as the user and \
+             outside its sandbox"
+                .into(),
+        );
+    }
     if let Some(servers) = named_servers(&permissions.mcp) {
         clauses.push(format!("calls the tools of {servers}"));
     }
@@ -640,7 +647,9 @@ pub(crate) mod tests {
     use tokio::sync::{mpsc, watch};
     use tokio_util::sync::CancellationToken;
 
-    use assistd_config::{AgentCatalog, AgentsConfig, Config, ToolsOutputConfig};
+    use assistd_config::{
+        AgentCatalog, AgentsConfig, Config, DESKTOP_AGENT_NAME, ToolsOutputConfig,
+    };
     use assistd_ipc::{Access, Event, EventBody, Handoff, RAISE_TOOL, RelayCallId, RelayStepEnd};
     use assistd_llm::{
         Gate, LlmBackend, LlmError, ScriptedBackend, SlotAssignment, SlotDir, SlotHolder,
@@ -676,7 +685,7 @@ pub(crate) mod tests {
         dir: &Path,
         hosts: Arc<Approvals>,
     ) -> RelayTool {
-        relay_tool_offering(parent, dir, hosts, AgentSpec::built_ins())
+        relay_tool_offering(parent, dir, hosts, AgentSpec::built_ins(&Config::default()))
     }
 
     /// A relay tool like [`relay_tool_approving`]'s that offers `agents`.
@@ -724,6 +733,7 @@ pub(crate) mod tests {
                 stored_search: None,
                 output: ToolsOutputConfig::default(),
                 vision: VisionGate::new(true),
+                ui: None,
             },
             agents,
         )
@@ -1713,6 +1723,28 @@ pub(crate) mod tests {
         assert_eq!(parent.seen().isolated_requests, 0);
         assert!(!relay.reads_host(&web_step));
         assert!(relay.reads_host(&file_step));
+    }
+
+    #[tokio::test]
+    async fn a_relay_to_an_agent_that_holds_ui_brings_back_this_machines_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = Arc::new(ScriptedBackend::default());
+        let mut config = Config::default();
+        config.tools.ui.enabled = true;
+        let relay = relay_tool_offering(
+            &parent,
+            dir.path(),
+            Arc::new(Approvals::unsaved()),
+            AgentSpec::built_ins(&config),
+        );
+        let step = json!({
+            "description": "test",
+            "task": "read the total the open invoice in Firefox shows",
+            "inputs": [],
+            "agent": DESKTOP_AGENT_NAME,
+        });
+
+        assert!(relay.reads_host(&step));
     }
 
     /// The host the sub-agents of these tests fetch from, which resolves nowhere.
