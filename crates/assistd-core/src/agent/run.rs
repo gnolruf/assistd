@@ -74,7 +74,7 @@ impl Agent {
         let end = keeping_sub_agents(&self.held_over, self.run_to_end(opening, &mut turn))
             .await
             .unwrap_or_else(AgentEnd::Failed);
-        turn.context.give_seat_back().await;
+        turn.context.leave_desktop().await;
         turn.record.into_inner().ended(end)
     }
 

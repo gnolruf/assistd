@@ -29,7 +29,7 @@ impl WindowSubsystem {
 
 /// Find out what the configured (or detected) compositor can do, starting
 /// its backend when it has one, and with `tools.ui.enabled` connect to the
-/// accessibility bus.
+/// accessibility bus and make the agent's own seat where the compositor gives it one.
 pub(super) async fn init(config: &Config, shutdown_tx: &watch::Sender<bool>) -> WindowSubsystem {
     let compositor = config.compositor.resolve();
     if compositor.is_none() {
@@ -47,11 +47,18 @@ pub(super) async fn init(config: &Config, shutdown_tx: &watch::Sender<bool>) -> 
         launching = abilities.launcher.is_some(),
         focus_report = abilities.focus.is_some(),
         keyboard_input = abilities.input.is_some(),
+        own_seat = abilities.own_seat.is_some(),
+        own_output = abilities.own_output.is_some(),
         "abilities of {}",
         abilities.name
     );
     let (accessibility, accessibility_handle) = if config.tools.ui.enabled {
         let (client, handle) = assistd_accessibility::start(shutdown_tx.subscribe()).await;
+        if let Some(seat) = &abilities.own_seat
+            && let Err(error) = seat.make().await
+        {
+            tracing::warn!(target: "assistd::wm", "the agent's seat was not made: {error}");
+        }
         (Some(client), Some(handle))
     } else {
         (None, None)

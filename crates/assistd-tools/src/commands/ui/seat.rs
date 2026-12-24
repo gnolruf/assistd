@@ -25,10 +25,10 @@ use crate::policy::{
 
 const TOOL: &str = "ui";
 
-const CUT_OFF_WHILE_SENDING: &str = "ui was cut off while it sent keys, and some of them may \
+pub(super) const CUT_OFF_WHILE_SENDING: &str = "ui was cut off while it sent keys, and some of them may \
     have arrived. Read the window again before sending more.";
 
-const SHORTCUT_REACH: &str = "if your compositor or desktop has bound it, the binding runs, \
+pub(super) const SHORTCUT_REACH: &str = "if your compositor or desktop has bound it, the binding runs, \
     outside the sandbox, and the window never gets the key";
 
 const FOCUS_POLL: Duration = Duration::from_millis(50);
@@ -96,7 +96,7 @@ pub(super) struct Sent<'a> {
 
 impl Sent<'_> {
     /// The chord of the send, when the compositor may have bound it to a command.
-    fn shortcut(&self) -> Option<Chord> {
+    pub(super) fn shortcut(&self) -> Option<Chord> {
         match self.keys {
             Keys::Chord(chord) if chord.is_shortcut() => Some(chord),
             Keys::Chord(_) | Keys::Text(_) => None,
@@ -375,7 +375,7 @@ fn shortcut_request(sent: Sent<'_>, shortcut: Chord) -> ConfirmationRequest {
 
 /// A request to do `what` with `sent`, asked because of `why`. No permission mode
 /// answers it, and no yes to it outlasts the turn.
-fn on_the_seat(sent: Sent<'_>, why: String, what: String) -> ConfirmationRequest {
+pub(super) fn on_the_seat(sent: Sent<'_>, why: String, what: String) -> ConfirmationRequest {
     ConfirmationRequest {
         tool: TOOL.to_owned(),
         script: sent.script.to_owned(),

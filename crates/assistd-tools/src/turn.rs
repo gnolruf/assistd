@@ -13,7 +13,7 @@ use tracing::warn;
 use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, Question, RelayCallId, TaskId};
 use assistd_memory::StoredRelayCall;
 
-use crate::commands::ui::{GrantedApps, ListedElements, SharedSeat};
+use crate::commands::ui::{GrantedApps, ListedElements, OwnOutput, OwnSeatUse, SharedSeat};
 use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest, FileScope};
 use crate::{Quarantine, ToolRegistry};
 
@@ -128,6 +128,8 @@ pub struct TurnContext {
     listed_elements: ListedElements,
     granted_apps: GrantedApps,
     shared_seat: SharedSeat,
+    own_seat: OwnSeatUse,
+    own_output: OwnOutput,
     call: Option<CallStream>,
     lane: Option<Arc<dyn YieldableLane>>,
     spare_lanes: Option<Arc<dyn SpareLanes>>,
@@ -157,6 +159,8 @@ impl Default for TurnContext {
             listed_elements: ListedElements::default(),
             granted_apps: GrantedApps::default(),
             shared_seat: SharedSeat::default(),
+            own_seat: OwnSeatUse::default(),
+            own_output: OwnOutput::default(),
             call: None,
             lane: None,
             spare_lanes: None,
@@ -226,7 +230,7 @@ impl TurnContext {
 
     /// The same turn for one agent's loop, which alone is told what the user says when declining
     /// the prompts its tool calls raise and takes the questions they pass up. It has its own
-    /// sub-agent numbers, `ui` elements, grants and keyboard, and no call in flight.
+    /// sub-agent numbers, `ui` elements, grants, keyboards and output, and no call in flight.
     pub fn for_agent(mut self) -> Self {
         self.decline_messages = DeclineMessages::default();
         self.cut_off_note = CutOffNote::default();
@@ -235,6 +239,8 @@ impl TurnContext {
         self.listed_elements = ListedElements::default();
         self.granted_apps = GrantedApps::default();
         self.shared_seat = SharedSeat::default();
+        self.own_seat = OwnSeatUse::default();
+        self.own_output = OwnOutput::default();
         self.call = None;
         self
     }
@@ -319,10 +325,21 @@ impl TurnContext {
         &self.shared_seat
     }
 
-    /// End the agent's use of the user's seat: take the keyboard `ui` typed with off it,
-    /// and give the focus back to the window it was moved from.
-    pub async fn give_seat_back(&self) {
+    pub(crate) fn own_seat(&self) -> &OwnSeatUse {
+        &self.own_seat
+    }
+
+    pub(crate) fn own_output(&self) -> &OwnOutput {
+        &self.own_output
+    }
+
+    /// End the agent's use of the desktop: take the devices `ui` typed with off their
+    /// seats, give the user's focus back to the window it was moved from, and unplug
+    /// the agent's own output.
+    pub async fn leave_desktop(&self) {
         self.shared_seat.give_back().await;
+        self.own_seat.leave().await;
+        self.own_output.unplug().await;
     }
 
     /// Note that a tool call read this machine into the turn's history.

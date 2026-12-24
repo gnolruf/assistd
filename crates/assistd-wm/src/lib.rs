@@ -21,6 +21,7 @@ mod i3;
 mod input;
 #[cfg(any(feature = "i3", feature = "sway"))]
 mod ipc_backend;
+mod own;
 mod query;
 #[cfg(any(feature = "i3", feature = "sway"))]
 pub(crate) mod snapshot;
@@ -33,6 +34,7 @@ mod x11;
 pub use display::DisplayServer;
 pub use error::{TransportError, WmError, WmResult};
 pub use input::{Chord, Input, InputError, Key, Keyboard, NamedKey, ParseChordError, SendCheck};
+pub use own::{HeadlessOutput, HeadlessOutputs, OwnSeat, SeatDevices, SeatError};
 #[cfg(feature = "wayland")]
 pub use wayland::WaylandFailure;
 
@@ -402,6 +404,8 @@ pub enum Ability {
     Launching,
     FocusReport,
     Input,
+    OwnSeat,
+    OwnOutput,
 }
 
 impl fmt::Display for Ability {
@@ -411,6 +415,8 @@ impl fmt::Display for Ability {
             Ability::Launching => "application launching",
             Ability::FocusReport => "focus report",
             Ability::Input => "keyboard input",
+            Ability::OwnSeat => "seat for the agent alone",
+            Ability::OwnOutput => "output for the agent alone",
         })
     }
 }
@@ -485,6 +491,9 @@ pub struct Abilities {
     pub launcher: Option<Arc<dyn Launcher>>,
     pub focus: Option<Arc<dyn FocusReport>>,
     pub input: Option<Arc<dyn Input>>,
+    /// Present only with `input`, whose devices the seat is given.
+    pub own_seat: Option<Arc<dyn OwnSeat>>,
+    pub own_output: Option<Arc<dyn HeadlessOutputs>>,
 }
 
 impl Abilities {
@@ -499,6 +508,8 @@ impl Abilities {
             Ability::Launching => self.launcher.is_some(),
             Ability::FocusReport => self.focus.is_some(),
             Ability::Input => self.input.is_some(),
+            Ability::OwnSeat => self.own_seat.is_some(),
+            Ability::OwnOutput => self.own_output.is_some(),
         }
     }
 
@@ -510,6 +521,8 @@ impl Abilities {
             launcher: None,
             focus: None,
             input: None,
+            own_seat: None,
+            own_output: None,
         }
     }
 }
@@ -540,6 +553,9 @@ async fn with_input(mut abilities: Abilities) -> Abilities {
     if abilities.display == Some(DisplayServer::Wayland) {
         abilities.input = wayland::input().await;
     }
+    if abilities.input.is_none() {
+        abilities.own_seat = None;
+    }
     abilities
 }
 
@@ -555,9 +571,13 @@ async fn connect(
 ) -> (Abilities, Option<WmHandle>) {
     match compositor {
         #[cfg(feature = "i3")]
-        Compositor::I3 => ipc_backend::start_or_disconnected(i3::I3Ipc, shutdown).await,
+        Compositor::I3 => {
+            let (_, abilities, handle) =
+                ipc_backend::start_or_disconnected(i3::I3Ipc, shutdown).await;
+            (abilities, Some(handle))
+        }
         #[cfg(feature = "sway")]
-        Compositor::Sway => ipc_backend::start_or_disconnected(sway::SwayIpc, shutdown).await,
+        Compositor::Sway => sway::start(shutdown).await,
         other => (without_ipc_backend(other), None),
     }
 }

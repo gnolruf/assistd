@@ -2,10 +2,8 @@
 //! allow, from the LLM's `run` tool.
 
 use std::fmt::{Display, Write};
-use std::path::Path;
 use std::sync::Arc;
 
-use assistd_ipc::{ConfirmSource, PlannedAction};
 use assistd_wm::{
     Abilities, Ability, FocusReport, Launcher, Layout, OutputInfo, ResizeDir, WindowControl,
     WindowId, WmError, WorkspaceId,
@@ -15,18 +13,17 @@ use async_trait::async_trait;
 use crate::TurnContext;
 use crate::chain::Word;
 use crate::command::{Command, CommandError, CommandInput, CommandOutput, Hint, Usage};
-use crate::exec::POLICY_DENIED_EXIT;
-use crate::policy::{
-    Approval, ApprovalGate, Approvals, ConfirmationGate, ConfirmationRequest, JudgeContext,
-    JudgedClass, Risk, Summary, Unattended, on_blocking_pool,
-};
+use crate::policy::{Approvals, ConfirmationGate};
 
 mod default_app;
 mod desktop_entry;
+mod launch;
 mod open;
 
-use desktop_entry::{DesktopEntry, Executable};
-use open::{OpenArgs, OpenError, PreparedLaunch, Subject};
+pub(crate) use launch::{LaunchSite, Launches};
+pub(crate) use open::OpenArgs;
+
+use desktop_entry::DesktopEntry;
 
 const NAME: &str = "wm";
 
@@ -183,9 +180,7 @@ impl Subcommand {
 pub struct WmCommand {
     /// Never without an ability: at least one subcommand works.
     abilities: Abilities,
-    gate: Arc<dyn ConfirmationGate>,
-    /// Desktop entries, each with the program it runs, that `wm open` launches without asking.
-    apps: ApprovalGate,
+    launches: Launches,
 }
 
 impl WmCommand {
@@ -197,11 +192,9 @@ impl WmCommand {
         gate: Arc<dyn ConfirmationGate>,
         approved_apps: Arc<Approvals>,
     ) -> Option<Self> {
-        let apps = ApprovalGate::new(Arc::clone(&gate), approved_apps);
         let command = Self {
             abilities,
-            gate,
-            apps,
+            launches: Launches::new(gate, approved_apps),
         };
         let offers_a_subcommand = command.offered().next().is_some();
         offers_a_subcommand.then_some(command)
@@ -266,20 +259,17 @@ impl WmCommand {
         if !launcher.is_connected() {
             return Err(wm_error("open", &WmError::Disconnected));
         }
-        let (args, prepared) = on_blocking_pool(move || {
-            let prepared = PreparedLaunch::find(&args);
-            (args, prepared)
-        })
-        .await;
-        let launch = prepared.map_err(|e| open_failed(&e))?;
-        if !self.confirmed(turn, &args, &launch).await {
-            return Err(open_cancelled());
-        }
+        let workspace = args.workspace.clone();
+        let site = LaunchSite {
+            tool: NAME,
+            place: &workspace_phrase(workspace.as_ref()),
+        };
+        let launch = self.launches.confirmed_launch(turn, site, args).await?;
         launcher
-            .exec(args.workspace.as_ref(), &launch.command)
+            .exec(workspace.as_ref(), &launch.command)
             .await
-            .map_err(|e| wm_error(format_args!("open {}", launch.entry.name), &e))?;
-        Ok(self.opened(&launch, args.workspace.as_ref()))
+            .map_err(|e| wm_error(format_args!("open {}", launch.app), &e))?;
+        Ok(self.opened(&launch.app, workspace.as_ref()))
     }
 
     fn open_help(&self) -> String {
@@ -291,59 +281,17 @@ impl WmCommand {
         format!("{OPEN_HELP}{window_check}")
     }
 
-    fn opened(&self, launch: &PreparedLaunch, workspace: Option<&WorkspaceId>) -> CommandOutput {
+    fn opened(&self, app: &str, workspace: Option<&WorkspaceId>) -> CommandOutput {
         let window_check = if self.abilities.has(Ability::WindowControl) {
             ", so run `wm list` to see its window once it appears"
         } else {
             ""
         };
         let line = format!(
-            "opened {} {}; it starts in the background{window_check}\n",
-            launch.entry.name,
+            "opened {app} {}; it starts in the background{window_check}\n",
             workspace_phrase(workspace)
         );
         CommandOutput::ok(line.into_bytes())
-    }
-
-    /// Whether the user, or in auto mode the safety judge, lets `launch` run. Approvals cover a
-    /// launch with no files, URLs, or `--cwd` of an entry while it runs the program it was
-    /// approved with; any other launch is never approved for good, and one that opens a URL
-    /// or runs what sandboxed commands can write always asks.
-    async fn confirmed(
-        &self,
-        turn: &TurnContext,
-        args: &OpenArgs,
-        launch: &PreparedLaunch,
-    ) -> bool {
-        let entry = &launch.entry;
-        let approval = approval_key(launch, args);
-        let caution = launch.executable.caution();
-        let request = || ConfirmationRequest {
-            tool: NAME.to_string(),
-            script: launch.command.as_str().to_string(),
-            matched_pattern: format!(
-                "opens {} ({}) {} as you, outside the sandbox{}",
-                entry.name,
-                entry.path.display(),
-                workspace_phrase(args.workspace.as_ref()),
-                caution
-                    .as_deref()
-                    .map_or_default(|caution| format!(". {caution}"))
-            ),
-            summary: launch_summary(launch, args),
-            always_allow: approval.iter().cloned().collect(),
-            risk: if approval.is_some() {
-                Risk::Routine
-            } else {
-                Risk::Elevated
-            },
-            unattended: unattended_launch(launch, args),
-            source: ConfirmSource::Main,
-        };
-        match &approval {
-            Some(key) => self.apps.confirm(turn, key, request).await,
-            None => self.gate.confirm(turn, request()).await != Approval::Deny,
-        }
     }
 }
 
@@ -608,78 +556,11 @@ async fn layout(wm: &dyn WindowControl, args: &[Word]) -> Result<CommandOutput, 
     Ok(CommandOutput::ok(Vec::new()))
 }
 
-/// The name `launch` is approved for good under: its entry and the program the entry runs.
-/// None for a launch handed files, URLs or `--cwd`, or whose program cannot be pinned.
-fn approval_key(launch: &PreparedLaunch, args: &OpenArgs) -> Option<String> {
-    let program = launch.executable.pinned()?;
-    (!args.has_targets_or_cwd())
-        .then(|| format!("{} -> {}", launch.entry.path.display(), program.display()))
-}
-
-/// Opening a URL is egress, and a program sandboxed commands can write may have been replaced,
-/// so no mode approves either; the safety judge may settle any other launch.
-fn unattended_launch(launch: &PreparedLaunch, args: &OpenArgs) -> Unattended {
-    if launch.opens_url || matches!(launch.executable, Executable::Writable(_)) {
-        return Unattended::Never;
-    }
-    let grantable = match &args.subject {
-        Subject::App(id) if approval_key(launch, args).is_some() => vec![PlannedAction::App {
-            desktop_entry: id.clone(),
-        }],
-        _ => Vec::new(),
-    };
-    Unattended::Judged(JudgeContext {
-        class: JudgedClass::Launch,
-        cwd: None,
-        why: format!(
-            "it launches {} ({}) as the user, outside the sandbox, and the launch is not yet \
-             approved",
-            launch.entry.name,
-            launch.entry.path.display()
-        ),
-        grantable,
-    })
-}
-
-/// `launch` as `args` asks, in a sentence that names the file it is to show, with why its
-/// program cannot be pinned, or else that it is handed files, URLs or a working directory.
-fn launch_summary(launch: &PreparedLaunch, args: &OpenArgs) -> Summary {
-    let name = &launch.entry.name;
-    let shown = match &args.subject {
-        Subject::File(file) => Path::new(file).file_name(),
-        Subject::App(_) => None,
-    };
-    let what = match shown {
-        Some(file) => format!("opening {} in {name}", file.to_string_lossy()),
-        None => format!("opening {name}"),
-    };
-    let handed_targets = (shown.is_none() && args.has_targets_or_cwd())
-        .then(|| "It is handed files, addresses or a folder to open.".to_string());
-    Summary {
-        what,
-        why: launch.executable.caution().or(handed_targets),
-    }
-}
-
 fn workspace_phrase(workspace: Option<&WorkspaceId>) -> String {
     match workspace {
         Some(workspace) => format!("on workspace {workspace}"),
         None => "on the focused workspace".to_string(),
     }
-}
-
-fn open_failed(err: &OpenError) -> CommandError {
-    let (hint, recovery) = err.recovery();
-    CommandError::failed(format_args!("open: {err}"), hint, recovery)
-}
-
-fn open_cancelled() -> CommandError {
-    CommandError::new(
-        POLICY_DENIED_EXIT,
-        "open cancelled by user",
-        Hint::Try,
-        "a different approach",
-    )
 }
 
 /// `<op> failed: …` for a backend error, with the recovery hint chosen by the error variant.

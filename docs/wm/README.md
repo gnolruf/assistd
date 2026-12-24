@@ -33,13 +33,13 @@ windows depends on the compositor, and it is only offered what yours
 can do: `wm` lists the subcommands that work, and is absent where none
 does.
 
-| Session | Window control | Launching | Focus report | Keyboard input |
-|---|---|---|---|---|
-| i3 | yes | yes | yes | no |
-| Sway | yes | yes | yes | yes |
-| Hyprland | no | no | yes, through `hyprctl` | yes |
-| Another X11 window manager | no | no | yes, with `xdotool` installed | no |
-| Another Wayland compositor | no | no | no | where it offers the protocols |
+| Session | Window control | Launching | Focus report | Keyboard input | Own seat and output |
+|---|---|---|---|---|---|
+| i3 | yes | yes | yes | no | no |
+| Sway | yes | yes | yes | yes | yes |
+| Hyprland | no | no | yes, through `hyprctl` | yes | no |
+| Another X11 window manager | no | no | yes, with `xdotool` installed | no | no |
+| Another Wayland compositor | no | no | no | where it offers the protocols | no |
 
 The first three are the values of `compositor.type`, which `auto`
 detects. The last two are what a session gets when it finds none of
@@ -54,11 +54,15 @@ and GNOME and KDE do not.
 
 - **Window control** is `wm list`, `focus`, `move`, `resize`,
   `workspaces`, `outputs` and `layout`.
-- **Launching** is `wm open`, and with it a spoken reply puts its
-  detail on screen instead of offering to.
+- **Launching** is `wm open` and `ui open`, and with it a spoken reply
+  puts its detail on screen instead of offering to.
 - **Focus report** is the focused window in each turn's context,
   `wm active`, and `screenshot --focused`.
 - **Keyboard input** is `ui type` and `ui key`.
+- **Own seat and output** is the model typing from a seat whose focus
+  is not yours, and `ui open` putting a window on an output no monitor
+  shows. The [Sway guide](sway.md#a-seat-and-an-output-for-the-model)
+  says what both are.
 
 `screenshot` of the whole screen or of one monitor needs none of
 these: it runs `maim` on X11 and `grim` on Wayland.
@@ -69,23 +73,32 @@ its window ids are the ones `wm list` prints; on every other session it
 lists the windows the apps publish themselves, as `<pid>:<index>`.
 
 With keyboard input, `ui type` and `ui key` send keys from a virtual
-keyboard on your own seat, the one your keyboard is on, so they go to
-whichever window has the focus. You are asked once in a turn before
-the first of them, beside the yes for the app, and no permission mode
-answers that for you. On Sway the window is given the focus for each
-send, and the window that had it gets it back when the turn ends.
-Elsewhere you give the window the focus yourself: a send waits fifteen
-seconds for it, then fails.
+keyboard. On Sway it is on a seat of the model's own, so the keys go to
+the window that seat has focused, your focus stays where it is, and
+the yes for the app is all it needs. The model can ask for your seat
+instead (`--seat shared`), and does when an app takes no key from its
+own.
+
+Everywhere else, and for `--seat shared`, the keyboard is on your own
+seat, the one your keyboard is on, so the keys go to whichever window
+has the focus. You are asked once in a turn before the first of them,
+beside the yes for the app, and no permission mode answers that for
+you. On Sway the window is given the focus for each send, and the
+window that had it gets it back when the turn ends. Elsewhere you give
+the window the focus yourself: a send waits fifteen seconds for it,
+then fails.
 
 Your compositor runs its own key bindings on these keys as it does on
-yours, whichever window has the focus. So you are also asked before
+yours, whichever window has the focus and whichever seat the keyboard
+is on. So you are also asked before
 each chord that holds ctrl or alt or strikes a function key, once in a
 turn for each, and shown the chord: say no to one you have bound.
 Typing, Enter, Tab and the arrow keys are not asked about.
 
-Nothing is sent to a window that does not have the focus. Two things
-must say it has: the window itself, on the accessibility bus, and the
-compositor, where it reports the focus. A launcher or a menu that takes
+Nothing is sent to a window that does not have the focus. On your seat
+two things must say it has: the window itself, on the accessibility
+bus, and the compositor, where it reports the focus. On the model's
+seat Sway says which window that seat has focused, before every key. A launcher or a menu that takes
 the keyboard stops the typing, as another window does.
 
 While the model types, what you type goes to the same window. To stop
@@ -114,8 +127,8 @@ it, press the key you bound to `assistd interrupt`, or Esc in the chat.
   both need `[voice.synthesis] enabled = true` to have any effect.
 - **`interrupt`** stops every turn the daemon runs or has queued, a
   task run included, and what it is saying. A turn that was typing
-  sends no further key, its keyboard is removed, and on Sway the
-  focus goes back.
+  sends no further key, its keyboard is removed, and on Sway your
+  focus goes back if it was moved.
 - **`assistd tray`** shows a StatusNotifierItem icon (active, sleeping,
   listening, generating, or disconnected) and reconnects if the daemon
   restarts.
