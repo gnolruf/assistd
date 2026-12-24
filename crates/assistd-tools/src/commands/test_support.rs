@@ -132,6 +132,9 @@ impl FocusReport for StubWm {
     async fn focused_context(&self) -> WmResult<Option<FocusedWindowContext>> {
         Ok(None)
     }
+    async fn keyboard_focus(&self) -> WmResult<Option<FocusedWindowContext>> {
+        Ok(None)
+    }
     async fn focused_rect(&self) -> WmResult<Option<Rect>> {
         Ok(None)
     }

@@ -2472,17 +2472,34 @@ asked or sent: a number that names a button by mistake would
 otherwise put the text wherever the focus was.
 
 The seat is the user's own, and a key goes to whichever window has the
-focus, so three things hold beside the app's grant. The user is asked
+focus, so four things hold beside the app's grant. The user is asked
 before an agent's first send of a turn, in a request that is
 `Unattended::Never` with nothing to save: no permission mode and no
 plan's grant answers it, and a task run parks on it. The yes makes the
-agent's keyboard, kept on its `TurnContext` until its run ends. Before
-every key, the target must have the focus: the compositor's focus
-report says so where it names the window (Sway); where it names only
-the process (Hyprland) or there is none, the window's own `active`
-state on the accessibility bus does, which Firefox and GTK set only on
-the focused window. A text stops at the first key that would go
-elsewhere, and the result says how many were sent. And the focus is
+agent's keyboard, kept on its `TurnContext` until its run ends.
+
+A compositor matches its key bindings on a virtual keyboard's keys
+before any window gets them, so a chord can run what the user bound to
+it. The user is asked, in a request of the same kind that shows the
+chord, before each shortcut the agent has not struck in the turn:
+`Chord::is_shortcut`, a chord that holds ctrl or alt or strikes a
+function key. A key that typing strikes is not asked about. The user is
+asked because the compositor cannot be: Sway has no call that lists
+its bindings, and `GET_CONFIG` returns the main file as written,
+without its includes or what `bindsym` added since.
+
+Before every key, the target must have the focus, and two reports must
+agree that it has. The window's own `active` state on the accessibility
+bus is one, which Firefox and GTK set only while the keyboard is
+theirs. The compositor's `FocusReport::keyboard_focus` is the other,
+where there is a focus report: it is asked of the compositor on every
+call (Sway reads the tree; the snapshot its events keep does not move
+when something that is no window takes the keyboard), and it must name
+the window (Sway) or its process (Hyprland). No focused window means
+no target has the focus. A launcher on a layer-shell surface fails
+both reports, and an X11 override-redirect window, which Sway's tree
+does not show, fails `active`. A text stops at the first key that would
+go elsewhere, and the result says how many were sent. And the focus is
 the user's to have back: where the compositor moves focus on request,
 the window is focused for each send and the window that had the focus
 before the first one is focused again when the agent's run ends, after

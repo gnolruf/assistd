@@ -1,6 +1,6 @@
-//! The keyboard `ui` types with on the user's own seat: the user's yes to it, the check
-//! that its target has the focus before every send, and what goes back when the
-//! agent's run ends.
+//! The keyboard `ui` types with on the user's own seat: the user's yes to it and to each
+//! chord the compositor may have bound, the check that its target has the focus before
+//! every key, and what goes back when the agent's run ends.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +28,9 @@ const TOOL: &str = "ui";
 const CUT_OFF_WHILE_SENDING: &str = "ui was cut off while it sent keys, and some of them may \
     have arrived. Read the window again before sending more.";
 
+const SHORTCUT_REACH: &str = "if your compositor or desktop has bound it, the binding runs, \
+    outside the sandbox, and the window never gets the key";
+
 const FOCUS_POLL: Duration = Duration::from_millis(50);
 
 /// How long a window has to take the focus the compositor was told to give it.
@@ -48,6 +51,8 @@ struct TakenFocus {
 struct SeatUse {
     keyboard: Box<dyn Keyboard>,
     taken: Option<TakenFocus>,
+    /// The shortcuts the user has let the agent strike.
+    shortcuts: Vec<Chord>,
 }
 
 /// One agent's use of the user's seat in one turn: none until the user allows it.
@@ -59,7 +64,10 @@ impl SharedSeat {
     /// Take the agent's keyboard off the seat, then give the focus back to the window
     /// it was taken from.
     pub(crate) async fn give_back(&self) {
-        let Some(SeatUse { keyboard, taken }) = self.0.lock().await.take() else {
+        let Some(SeatUse {
+            keyboard, taken, ..
+        }) = self.0.lock().await.take()
+        else {
             return;
         };
         drop(keyboard);
@@ -88,10 +96,20 @@ pub(super) struct Sent<'a> {
     pub(super) keys: Keys<'a>,
 }
 
+impl Sent<'_> {
+    /// The chord of the send, when the compositor may have bound it to a command.
+    fn shortcut(&self) -> Option<Chord> {
+        match self.keys {
+            Keys::Chord(chord) if chord.is_shortcut() => Some(chord),
+            Keys::Chord(_) | Keys::Text(_) => None,
+        }
+    }
+}
+
 /// Why keys were not sent, or not all of them.
 #[derive(Debug)]
 pub(super) enum SendError {
-    /// The user did not allow a keyboard on their seat.
+    /// The user did not allow a keyboard on their seat, or the shortcut.
     Declined,
     NoKeyboard(WmError),
     FocusRefused(WmError),
@@ -122,32 +140,15 @@ impl SendCheck for WhileFocused<'_> {
     }
 }
 
-/// What a compositor's focus report says of a window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reported {
-    Focused,
-    /// Another window has the focus, or none has.
-    Elsewhere,
-    /// The focus is in a window the report does not tell from this one: a window of the
-    /// same process, or one whose process it does not name.
-    InItsProcess,
-}
-
-impl Reported {
-    fn of(target: WindowTarget, focused: Option<&FocusedWindowContext>) -> Self {
-        match (target, focused) {
-            (_, None) => Self::Elsewhere,
-            (WindowTarget::Compositor(id), Some(focused)) if focused.id == Some(id) => {
-                Self::Focused
-            }
-            (WindowTarget::Compositor(_), Some(_)) => Self::Elsewhere,
-            (WindowTarget::OfApp { pid, .. }, Some(focused)) => {
-                if focused.pid.is_none_or(|owner| owner == pid) {
-                    Self::InItsProcess
-                } else {
-                    Self::Elsewhere
-                }
-            }
+/// Whether `focused`, the window a compositor reports the keyboard focus in, can be
+/// `target`: it is that window, or one the report does not tell from it, of the same
+/// process or of a process it does not name. No window is `target` when none is focused.
+fn can_be_focused(target: WindowTarget, focused: Option<&FocusedWindowContext>) -> bool {
+    match (target, focused) {
+        (_, None) => false,
+        (WindowTarget::Compositor(id), Some(focused)) => focused.id == Some(id),
+        (WindowTarget::OfApp { pid, .. }, Some(focused)) => {
+            focused.pid.is_none_or(|owner| owner == pid)
         }
     }
 }
@@ -188,14 +189,16 @@ impl SeatKeys {
     }
 
     /// Send the keys of `sent` to its window from the keyboard of `turn`'s agent, which
-    /// the user is asked for when the agent has none yet. Nothing is sent while a prompt
-    /// is open, or while another window has the focus.
+    /// the user is asked for when the agent has none yet, as they are for a shortcut it
+    /// has not struck in the turn. Nothing is sent while a prompt is open, or while
+    /// another window has the focus.
     pub(super) async fn send(&self, turn: &TurnContext, sent: Sent<'_>) -> Result<(), SendError> {
         let mut seat = turn.shared_seat().0.lock().await;
         let used = match &mut *seat {
             Some(used) => used,
             None => seat.insert(self.allowed(turn, sent).await?),
         };
+        self.shortcut_allowed(turn, used, sent).await?;
         once_no_prompt_is_open(&self.open_prompts, turn).await;
         turn.say_if_cut_off(Some(CUT_OFF_WHILE_SENDING.to_owned()));
         let outcome = self.send_focused(used, sent).await;
@@ -243,7 +246,30 @@ impl SeatKeys {
         Ok(SeatUse {
             keyboard: keyboard.map_err(SendError::NoKeyboard)?,
             taken: None,
+            shortcuts: sent.shortcut().into_iter().collect(),
         })
+    }
+
+    /// Ask the user before the agent strikes a shortcut they have not allowed it in
+    /// the turn.
+    async fn shortcut_allowed(
+        &self,
+        turn: &TurnContext,
+        used: &mut SeatUse,
+        sent: Sent<'_>,
+    ) -> Result<(), SendError> {
+        let Some(shortcut) = sent
+            .shortcut()
+            .filter(|chord| !used.shortcuts.contains(chord))
+        else {
+            return Ok(());
+        };
+        let request = shortcut_request(sent, shortcut);
+        if self.gate.confirm(turn, request).await == Approval::Deny {
+            return Err(SendError::Declined);
+        }
+        used.shortcuts.push(shortcut);
+        Ok(())
     }
 
     /// What tells the compositor to focus `window`, with the id it knows the window by.
@@ -266,7 +292,7 @@ impl SeatKeys {
         }
         let moved = self.moves_window(window);
         if let Some((windows, id)) = moved {
-            let from = self.focused_window().await;
+            let from = self.focused_window().await.filter(|from| *from != id);
             windows.focus(&id).await.map_err(SendError::FocusRefused)?;
             if used.taken.is_none() {
                 used.taken = from.map(|from| TakenFocus {
@@ -291,22 +317,24 @@ impl SeatKeys {
         Ok(())
     }
 
-    /// Whether `window` has the keyboard focus: by the compositor's report where there
-    /// is one, and by the window's own `active` state where there is none, or it cannot
-    /// tell the windows of a process apart.
+    /// Whether `window` has the keyboard focus: its own `active` state says so, and so
+    /// does the compositor where it reports the focus. A launcher that takes the
+    /// keyboard and is no window fails one or the other.
     async fn has_focus(&self, window: &ViewedWindow) -> bool {
+        self.compositor_agrees(window).await && self.is_active(window).await
+    }
+
+    /// Whether the compositor's report of the keyboard focus can mean `window`, as it
+    /// always can where the compositor reports none. A report that fails means no window.
+    async fn compositor_agrees(&self, window: &ViewedWindow) -> bool {
         let Some(report) = &self.focus else {
-            return self.is_active(window).await;
+            return true;
         };
-        let focused = report.focused_context().await.unwrap_or_else(|error| {
+        let focused = report.keyboard_focus().await.unwrap_or_else(|error| {
             tracing::debug!(target: "assistd::tools", "ui: no focus report: {error}");
             None
         });
-        match Reported::of(window.target, focused.as_ref()) {
-            Reported::Focused => true,
-            Reported::Elsewhere => false,
-            Reported::InItsProcess => self.is_active(window).await,
-        }
+        can_be_focused(window.target, focused.as_ref())
     }
 
     async fn is_active(&self, window: &ViewedWindow) -> bool {
@@ -316,7 +344,7 @@ impl SeatKeys {
 
     async fn focused_window(&self) -> Option<WindowId> {
         let report = self.focus.as_ref()?;
-        report.focused_context().await.ok().flatten()?.id
+        report.keyboard_focus().await.ok().flatten()?.id
     }
 }
 
@@ -328,15 +356,37 @@ fn seat_request(sent: Sent<'_>, compositor_moves_focus: bool) -> ConfirmationReq
     } else {
         "nothing is sent until you give the window the focus"
     };
+    let shortcut = sent.shortcut().map_or_else(String::new, |shortcut| {
+        format!("; this send strikes {shortcut}: {SHORTCUT_REACH}")
+    });
+    let why = format!(
+        "types into \"{title}\" with a keyboard on your own seat, where keys go to whichever \
+         window has the focus: {focus}, and nothing is sent while another window has it; a \
+         yes covers everything the agent types into the apps you granted until this turn \
+         ends, with no prompt for each send; only a chord that holds ctrl or alt or strikes \
+         a function key is asked about by itself{shortcut}"
+    );
+    let what = format!("typing into {app} with a keyboard on your seat");
+    on_the_seat(sent, why, what)
+}
+
+fn shortcut_request(sent: Sent<'_>, shortcut: Chord) -> ConfirmationRequest {
+    let why = format!(
+        "strikes {shortcut} with the keyboard on your own seat: {SHORTCUT_REACH}; a yes \
+         covers {shortcut} until this turn ends"
+    );
+    let what = format!("striking {shortcut} with a keyboard on your seat");
+    on_the_seat(sent, why, what)
+}
+
+/// A request to do `what` with `sent`, asked because of `why`. No permission mode
+/// answers it, and no yes to it outlasts the turn.
+fn on_the_seat(sent: Sent<'_>, why: String, what: String) -> ConfirmationRequest {
     ConfirmationRequest {
         tool: TOOL.to_owned(),
         script: sent.script.to_owned(),
-        matched_pattern: format!(
-            "types into \"{title}\" with a keyboard on your own seat, where keys go to \
-             whichever window has the focus: {focus}, and nothing is sent while another \
-             window has it; a yes covers this turn"
-        ),
-        summary: Summary::of(format!("typing into {app} with a keyboard on your seat")),
+        matched_pattern: why,
+        summary: Summary::of(what),
         always_allow: Vec::new(),
         risk: Risk::Elevated,
         unattended: Unattended::Never,
@@ -350,8 +400,26 @@ mod tests {
 
     use super::*;
 
+    fn inbox() -> ViewedWindow {
+        ViewedWindow {
+            target: WindowTarget::OfApp { pid: 200, index: 1 },
+            frame: node_ref(":1.7", "/inbox"),
+            app: "firefox".into(),
+            title: "Inbox".into(),
+        }
+    }
+
+    fn sent<'a>(script: &'a str, window: &'a ViewedWindow, keys: Keys<'a>) -> Sent<'a> {
+        Sent {
+            script,
+            window,
+            element: None,
+            keys,
+        }
+    }
+
     #[test]
-    fn only_the_window_the_compositor_reports_focused_has_the_focus() {
+    fn only_a_window_the_compositor_can_mean_by_its_report_has_the_focus() {
         let listed = WindowTarget::Compositor(WindowId::new(6).expect("an id"));
         let of_app = WindowTarget::OfApp { pid: 200, index: 1 };
         let focused = |id: u64, pid: Option<u32>| FocusedWindowContext {
@@ -360,39 +428,54 @@ mod tests {
             ..FocusedWindowContext::default()
         };
 
-        assert_eq!(Reported::of(listed, None), Reported::Elsewhere);
-        assert_eq!(Reported::of(of_app, None), Reported::Elsewhere);
+        assert!(!can_be_focused(listed, None), "no window has the focus");
+        assert!(!can_be_focused(of_app, None), "no window has the focus");
         for (target, report, expected) in [
-            (listed, focused(6, None), Reported::Focused),
-            (listed, focused(7, Some(200)), Reported::Elsewhere),
-            (of_app, focused(7, Some(200)), Reported::InItsProcess),
-            (of_app, focused(7, Some(201)), Reported::Elsewhere),
-            (of_app, focused(7, None), Reported::InItsProcess),
+            (listed, focused(6, None), true),
+            (listed, focused(7, Some(200)), false),
+            (of_app, focused(7, Some(200)), true),
+            (of_app, focused(7, Some(201)), false),
+            (of_app, focused(7, None), true),
         ] {
-            assert_eq!(Reported::of(target, Some(&report)), expected, "{report:?}");
+            assert_eq!(
+                can_be_focused(target, Some(&report)),
+                expected,
+                "{report:?}"
+            );
         }
     }
 
     #[test]
     fn the_seat_is_asked_for_every_turn_and_no_mode_answers_for_the_user() {
-        let window = ViewedWindow {
-            target: WindowTarget::OfApp { pid: 200, index: 1 },
-            frame: node_ref(":1.7", "/inbox"),
-            app: "firefox".into(),
-            title: "Inbox".into(),
-        };
-        let sent = Sent {
-            script: "ui type 3 hello",
-            window: &window,
-            element: None,
-            keys: Keys::Text("hello"),
-        };
+        let window = inbox();
 
-        let request = seat_request(sent, false);
+        let request = seat_request(sent("ui type 3 hello", &window, Keys::Text("hello")), false);
 
         assert!(request.always_allow.is_empty());
         assert_eq!(request.unattended, Unattended::Never);
         assert_eq!(request.script, "ui type 3 hello");
         assert!(request.matched_pattern.contains("\"Inbox\""));
+        assert!(!request.matched_pattern.contains(SHORTCUT_REACH));
+    }
+
+    #[test]
+    fn a_shortcut_is_asked_about_by_name_and_typing_is_not() {
+        let window = inbox();
+        let chord = |written: &str| Keys::Chord(written.parse().expect("a chord"));
+        let alt_d: Chord = "alt+d".parse().expect("a chord");
+        let strikes_alt_d = sent("ui key 200:1 alt+d", &window, Keys::Chord(alt_d));
+
+        assert_eq!(strikes_alt_d.shortcut(), Some(alt_d));
+        for typing in [chord("enter"), chord("shift+tab"), Keys::Text("hello")] {
+            assert_eq!(sent("ui key 200:1", &window, typing).shortcut(), None);
+        }
+
+        let asked = shortcut_request(strikes_alt_d, alt_d);
+        assert_eq!(asked.script, "ui key 200:1 alt+d");
+        assert!(asked.matched_pattern.contains("strikes alt+d"), "{asked:?}");
+        assert!(asked.always_allow.is_empty());
+        assert_eq!(asked.unattended, Unattended::Never);
+        let with_the_seat = seat_request(strikes_alt_d, true);
+        assert!(with_the_seat.matched_pattern.contains("strikes alt+d"));
     }
 }

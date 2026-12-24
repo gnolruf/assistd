@@ -460,9 +460,13 @@ pub trait Launcher: fmt::Debug + Send + Sync + 'static {
 /// Reporting which window has focus.
 #[async_trait]
 pub trait FocusReport: fmt::Debug + Send + Sync + 'static {
-    /// The focused window and active workspace. `Ok(None)` when nothing
-    /// is focused.
+    /// The focused window and active workspace, as the backend last heard of
+    /// them. `Ok(None)` when nothing is focused.
     async fn focused_context(&self) -> WmResult<Option<FocusedWindowContext>>;
+
+    /// The window that has the keyboard focus now, asked of the compositor on every
+    /// call. `Ok(None)` when no window has it, as while a launcher or a panel does.
+    async fn keyboard_focus(&self) -> WmResult<Option<FocusedWindowContext>>;
 
     /// Where the focused window is on screen. `Ok(None)` when nothing is
     /// focused.

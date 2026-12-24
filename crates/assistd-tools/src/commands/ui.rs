@@ -104,7 +104,9 @@ const NUMBERS: &str = "\n\
 const SEAT: &str = "\n\
     Keys from the user's seat go to whichever window has the focus, so the user is asked \
     once in a turn before the first `type` or `key`, and nothing is sent while another \
-    window has the focus.";
+    window has the focus. The user's compositor may have bound a chord that holds ctrl or \
+    alt or strikes a function key, so they are asked before each such chord too: strike \
+    one only where `press`, `set` and `type` do not do the same.";
 
 const FOCUS_IS_MOVED: &str = " The window is given the focus for each send, and the window \
     that had it gets it back when your turn ends.\n";

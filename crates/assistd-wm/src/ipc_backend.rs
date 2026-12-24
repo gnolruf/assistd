@@ -317,6 +317,22 @@ impl<P: IpcProtocol> FocusReport for IpcBackend<P> {
         Ok(snapshot::read_focused_context(&self.snapshot).await)
     }
 
+    async fn keyboard_focus(&self) -> WmResult<Option<FocusedWindowContext>> {
+        let tree = self
+            .with_conn(P::OPS.get_tree, async |conn| P::get_tree(conn).await)
+            .await?;
+        let focused = focused_identity::<P>(&tree);
+        Ok(
+            focused.map(|NodeIdentity { id, class, title }| FocusedWindowContext {
+                id,
+                class,
+                title,
+                workspace: None,
+                pid: None,
+            }),
+        )
+    }
+
     async fn focused_rect(&self) -> WmResult<Option<Rect>> {
         let tree = self
             .with_conn(P::OPS.get_tree, async |conn| P::get_tree(conn).await)
@@ -483,10 +499,7 @@ async fn seed_snapshot<P: IpcProtocol>(cmd: &mut P::Cmd) -> WmResult<Snapshot> {
     let tree = P::get_tree(cmd)
         .await
         .map_err(|e| WmError::ipc(P::OPS.get_tree, e))?;
-    let NodeIdentity { id, class, title } = find_map_node::<P, _>(&tree, &|node| {
-        P::is_focused(node).then(|| P::identity(node))
-    })
-    .unwrap_or_default();
+    let NodeIdentity { id, class, title } = focused_identity::<P>(&tree).unwrap_or_default();
 
     let active_workspace = match P::get_workspaces(cmd).await {
         Ok(workspaces) => workspaces
@@ -508,6 +521,10 @@ async fn seed_snapshot<P: IpcProtocol>(cmd: &mut P::Cmd) -> WmResult<Snapshot> {
         focused_title: title,
         active_workspace,
     })
+}
+
+fn focused_identity<P: IpcProtocol>(tree: &P::Node) -> Option<NodeIdentity> {
+    find_map_node::<P, _>(tree, &|node| P::is_focused(node).then(|| P::identity(node)))
 }
 
 /// Pre-order search of the tree for the first node `visit` maps to `Some`.

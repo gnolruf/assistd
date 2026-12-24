@@ -8,6 +8,9 @@ use async_trait::async_trait;
 
 use crate::{WmError, WmResult};
 
+const F1: u32 = 0xffbe;
+const F12: u32 = 0xffc9;
+
 /// The names a chord may give each key that has no character, with the key's keysym.
 const NAMED_KEYS: &[(&[&str], u32)] = &[
     (&["enter", "return"], 0xff0d),
@@ -25,7 +28,7 @@ const NAMED_KEYS: &[(&[&str], u32)] = &[
     (&["right"], 0xff53),
     (&["down"], 0xff54),
     (&["space"], 0x0020),
-    (&["f1"], 0xffbe),
+    (&["f1"], F1),
     (&["f2"], 0xffbf),
     (&["f3"], 0xffc0),
     (&["f4"], 0xffc1),
@@ -36,7 +39,7 @@ const NAMED_KEYS: &[(&[&str], u32)] = &[
     (&["f9"], 0xffc6),
     (&["f10"], 0xffc7),
     (&["f11"], 0xffc8),
-    (&["f12"], 0xffc9),
+    (&["f12"], F12),
 ];
 
 /// A key a chord names by what it does, such as `enter` or `f5`.
@@ -78,6 +81,16 @@ pub struct Chord {
     pub alt: bool,
     pub shift: bool,
     pub key: Key,
+}
+
+impl Chord {
+    /// Whether the chord is one a compositor or a desktop binds commands to: it holds
+    /// ctrl or alt, or strikes a function key. A key typing strikes, shift held or
+    /// not, is not one.
+    pub fn is_shortcut(self) -> bool {
+        let function_key = matches!(self.key, Key::Named(key) if (F1..=F12).contains(&key.keysym));
+        self.ctrl || self.alt || function_key
+    }
 }
 
 impl fmt::Display for Chord {
@@ -260,6 +273,24 @@ mod tests {
                 matches!(chord(not_a_key), Err(ParseChordError::UnknownKey(_))),
                 "{not_a_key:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_chord_is_a_shortcut_with_ctrl_or_alt_held_or_on_a_function_key() {
+        for (written, is_shortcut) in [
+            ("enter", false),
+            ("shift+tab", false),
+            ("A", false),
+            ("shift+left", false),
+            ("ctrl+a", true),
+            ("alt+d", true),
+            ("ctrl+shift+enter", true),
+            ("f1", true),
+            ("shift+F12", true),
+        ] {
+            let chord: Chord = written.parse().expect(written);
+            assert_eq!(chord.is_shortcut(), is_shortcut, "{written}");
         }
     }
 }

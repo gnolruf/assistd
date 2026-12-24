@@ -21,6 +21,10 @@ impl FocusReport for HyprctlFocus {
         Ok(active_window().await?.map(|window| window.context))
     }
 
+    async fn keyboard_focus(&self) -> WmResult<Option<FocusedWindowContext>> {
+        self.focused_context().await
+    }
+
     async fn focused_rect(&self) -> WmResult<Option<Rect>> {
         Ok(active_window().await?.and_then(|window| window.rect))
     }

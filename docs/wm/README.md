@@ -72,11 +72,21 @@ With keyboard input, `ui type` and `ui key` send keys from a virtual
 keyboard on your own seat, the one your keyboard is on, so they go to
 whichever window has the focus. You are asked once in a turn before
 the first of them, beside the yes for the app, and no permission mode
-answers that for you. Nothing is sent to a window that does not have
-the focus. On Sway the window is given the focus for each send, and
-the window that had it gets it back when the turn ends. Elsewhere you
-give the window the focus yourself: a send waits fifteen seconds for
-it, then fails.
+answers that for you. On Sway the window is given the focus for each
+send, and the window that had it gets it back when the turn ends.
+Elsewhere you give the window the focus yourself: a send waits fifteen
+seconds for it, then fails.
+
+Your compositor runs its own key bindings on these keys as it does on
+yours, whichever window has the focus. So you are also asked before
+each chord that holds ctrl or alt or strikes a function key, once in a
+turn for each, and shown the chord: say no to one you have bound.
+Typing, Enter, Tab and the arrow keys are not asked about.
+
+Nothing is sent to a window that does not have the focus. Two things
+must say it has: the window itself, on the accessibility bus, and the
+compositor, where it reports the focus. A launcher or a menu that takes
+the keyboard stops the typing, as another window does.
 
 While the model types, what you type goes to the same window. To stop
 it, press the key you bound to `assistd interrupt`, or Esc in the chat.
