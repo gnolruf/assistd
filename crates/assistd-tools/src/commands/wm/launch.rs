@@ -73,8 +73,7 @@ impl Launches {
 
     /// Whether the user, or in auto mode the safety judge, lets `launch` run. Approvals cover a
     /// launch with no files, URLs, or `--cwd` of an entry while it runs the program it was
-    /// approved with; any other launch is never approved for good, and one that opens a URL
-    /// or runs what sandboxed commands can write always asks.
+    /// approved with; one that opens a URL or runs what sandboxed commands can write always asks.
     pub(super) async fn confirmed(
         &self,
         turn: &TurnContext,

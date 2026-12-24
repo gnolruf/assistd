@@ -39,7 +39,6 @@ impl SwayOutputs {
         Ok(outputs.into_iter().map(|output| output.name).collect())
     }
 
-    /// The output listed now that `before` lacks, waited for.
     async fn added_since(&self, before: &[String]) -> WmResult<String> {
         let deadline = Instant::now() + LISTING_WAIT;
         loop {

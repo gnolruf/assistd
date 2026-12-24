@@ -9,7 +9,6 @@ use crate::{Chord, ExecCommand, InputError, WindowId, WmError, WmResult};
 /// Why the agent's seat did not send what it was given.
 #[derive(Debug, thiserror::Error)]
 pub enum SeatError {
-    /// Another agent holds the seat's devices.
     #[error("another agent is using the seat")]
     InUse,
     /// A seat holds other input devices than when the agent's were made, so the agent's
@@ -24,7 +23,6 @@ pub enum SeatError {
     Hidden,
     #[error("the window did not take the seat's focus")]
     Unfocused,
-    /// The window lost the seat's focus once `typed` characters had been sent.
     #[error("the window lost the seat's focus after {typed} characters")]
     LostFocus { typed: usize },
     /// The text holds a character no key types; nothing was sent.

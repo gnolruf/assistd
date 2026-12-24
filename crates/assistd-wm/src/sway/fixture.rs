@@ -2,7 +2,6 @@
 
 use serde_json::{Value, json};
 
-/// A node of `node_type` with the fields every node has, holding `nodes`.
 pub(super) fn node(id: i64, node_type: &str, name: &str, nodes: &[Value]) -> Value {
     let rect = json!({ "x": 0, "y": 0, "width": 0, "height": 0 });
     json!({

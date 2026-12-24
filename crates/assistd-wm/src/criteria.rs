@@ -3,7 +3,6 @@
 
 use crate::{ExecCommand, Layout, ResizeDir, WindowId, WorkspaceId};
 
-/// Focuses a window.
 pub const FOCUS: &str = "focus";
 
 /// Escape `\` and `"` inside a quoted criteria value. Backslashes go

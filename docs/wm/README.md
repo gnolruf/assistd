@@ -90,16 +90,17 @@ then fails.
 
 Your compositor runs its own key bindings on these keys as it does on
 yours, whichever window has the focus and whichever seat the keyboard
-is on. So you are also asked before
-each chord that holds ctrl or alt or strikes a function key, once in a
-turn for each, and shown the chord: say no to one you have bound.
-Typing, Enter, Tab and the arrow keys are not asked about.
+is on. So you are also asked before each chord that holds ctrl or alt
+or strikes a function key, once in a turn for each, and shown the
+chord: say no to one you have bound. Typing, Enter, Tab and the arrow
+keys are not asked about.
 
 Nothing is sent to a window that does not have the focus. On your seat
 two things must say it has: the window itself, on the accessibility
 bus, and the compositor, where it reports the focus. On the model's
-seat Sway says which window that seat has focused, before every key. A launcher or a menu that takes
-the keyboard stops the typing, as another window does.
+seat Sway says which window that seat has focused, before every key. A
+launcher or a menu that takes the keyboard stops the typing, as another
+window does.
 
 While the model types, what you type goes to the same window. To stop
 it, press the key you bound to `assistd interrupt`, or Esc in the chat.

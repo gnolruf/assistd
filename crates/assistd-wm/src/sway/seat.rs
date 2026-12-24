@@ -267,7 +267,6 @@ async fn seats(backend: &IpcBackend<SwayIpc>) -> WmResult<Vec<Seat>> {
         .await
 }
 
-/// Whether the agent's seat holds one keyboard, one pointer, and nothing else.
 fn holds_only_a_keyboard_and_a_pointer(seats: &[Seat]) -> bool {
     seats
         .iter()
@@ -320,7 +319,6 @@ mod tests {
         serde_json::from_value(seat).expect("seat fixture deserializes")
     }
 
-    /// A window whose frame is `[x, y, width, height]`, with a border of `border` pixels.
     fn framed(id: i64, [x, y, width, height]: [i32; 4], border: i32, is_shown: bool) -> Value {
         let mut framed = view(id, "app", "window");
         framed["rect"] = json!({ "x": x, "y": y, "width": width, "height": height });

@@ -1601,11 +1601,12 @@ A script then runs in the bubblewrap
 sandbox, with all of `$HOME` read-only when it was classified
 read-only; tools never run unsandboxed, so when `bwrap` is missing (or
 `tools.bash.sandbox = "none"`) the model is offered no tools at all and
-clients are told why. `wm open`, and `ui open` with it, is the one way out of the sandbox: it
-launches an installed desktop entry as the user, through the compositor's
-`exec` (optionally on a given workspace), so the model picks only which
-entry, a working directory, and the files or URLs the entry's `Exec`
-field codes accept, never a command line. Given a file in place of the
+clients are told why. `wm open`, and `ui open` with it, is the one way
+out of the sandbox: it launches an installed desktop entry as the user,
+through the compositor's `exec` (optionally on a given workspace), so
+the model picks only which entry, a working directory, and the files or
+URLs the entry's `Exec` field codes accept, never a command line.
+Given a file in place of the
 entry, it launches the user's default application for the file's type,
 read from the shared MIME database, `mimeapps.list` and
 `mimeinfo.cache`; while replies are read aloud, the model is told to put

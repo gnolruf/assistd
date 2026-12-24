@@ -9,7 +9,6 @@ use swayipc_async::{
     Connection, Event, EventStream, EventType, Node, NodeType, WindowChange, WindowEvent,
     WorkspaceChange,
 };
-
 use tokio::sync::watch;
 
 use crate::ipc_backend::{self, IpcBackend, IpcEvent, IpcProtocol, NodeIdentity, OpLabels};

@@ -218,9 +218,8 @@ pub struct UiCommand {
 
 impl UiCommand {
     /// A `ui` command over `client` and the windows `compositor` lists, typing and launching
-    /// where it has the abilities, with listings that fit one result of `output`. It asks
-    /// `gate` before reading an app `approved_apps` lacks and before a launch
-    /// `approved_launches` lacks, and acts only while `open_prompts` counts none.
+    /// where it has the abilities. It asks `gate` before reading an app `approved_apps` lacks
+    /// and a launch `approved_launches` lacks, and acts only while `open_prompts` counts none.
     pub fn new(
         client: Arc<AccessibilityClient>,
         compositor: &Abilities,
@@ -265,7 +264,6 @@ impl UiCommand {
             .ok_or_else(|| self.lacks(op, Ability::Input))
     }
 
-    /// The compositor has no `ability` for `op`.
     fn lacks(&self, op: &str, ability: Ability) -> CommandError {
         CommandError::new(
             2,
@@ -971,7 +969,6 @@ impl Command for UiCommand {
     }
 }
 
-/// The seat a send goes out from.
 #[derive(Debug, Clone, Copy)]
 enum SendSeat<'a> {
     Own(&'a OwnSeatKeys),
