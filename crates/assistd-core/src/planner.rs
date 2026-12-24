@@ -88,9 +88,9 @@ const ACTION_KINDS: &str = "An action's `kind` is `program` \
      subcommand for a program such as git that is approved per subcommand), `web_host` to \
      reach a web host (`target` is the host name), `mcp_tool` to call an MCP tool (`target` \
      is its full name), `app` to launch an app (`target` is its desktop entry id), \
-     `app_windows` to read and press what an app's windows show with `ui` (`target` is the \
-     app's name as `ui windows` shows it), or `write` to change files (`target` is the absolute \
-     directory they are in).";
+     `app_windows` to have a sub-agent read and press what an app's windows show with `ui` \
+     (`target` is the app's name as `ui windows` shows it), or `write` to change files \
+     (`target` is the absolute directory they are in).";
 
 /// What a planning turn is asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]

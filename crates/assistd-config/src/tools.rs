@@ -289,7 +289,8 @@ impl Default for ToolsWriteConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct ToolsUiConfig {
-    /// Whether `ui` is offered. It reads a window through the session's
+    /// Whether `ui` is offered: to the built-in `desktop` sub-agent, which exists only
+    /// then, and to an agent file that lists it. It reads a window through the session's
     /// accessibility bus and presses what it shows as the user, outside the
     /// sandbox, once the user has granted the window's app. Where the compositor
     /// offers a virtual keyboard it also types on the user's seat, asking first.
@@ -300,7 +301,7 @@ impl DescribeSettings for ToolsUiConfig {
     describe_fields! {
         enabled => (
             "read, press and type in windows",
-            "Offer ui, which reads the windows of apps you grant, presses what they show and types into them"
+            "Offer ui to sub-agents: it reads the windows of apps you grant, presses what they show and types into them"
         ),
     }
 }

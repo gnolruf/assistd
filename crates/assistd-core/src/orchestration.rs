@@ -11,16 +11,18 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::watch;
 
+use assistd_accessibility::AccessibilityClient;
 use assistd_config::{AgentName, AgentSpec, AgentTool, AgentsConfig, ToolsOutputConfig};
 use assistd_ipc::Access;
 use assistd_llm::SlotStash;
 use assistd_memory::SessionId;
 use assistd_search::SearxngClient;
-use assistd_tools::commands::{BashPolicyCfg, DocsCommand, SearchCommand};
+use assistd_tools::commands::{BashPolicyCfg, DocsCommand, SearchCommand, UiCommand};
 use assistd_tools::{
-    ApprovalGate, ConfirmationGate, FileScope, SandboxInfo, ToolError, ToolOutput, ToolRegistry,
-    TurnContext, VisionGate,
+    ApprovalGate, Approvals, ConfirmationGate, FileScope, OpenPrompts, PresentSpec, SandboxInfo,
+    ToolError, ToolOutput, ToolRegistry, TurnContext, VisionGate,
 };
+use assistd_wm::Abilities;
 
 use crate::agent::AgentHost;
 
@@ -158,6 +160,36 @@ pub(crate) struct RelayPolicy {
     pub output: ToolsOutputConfig,
     /// Whether the model sees the images a brief carries.
     pub vision: Arc<VisionGate>,
+    /// `ui`, for a sub-agent whose definition lists it; `None` while `ui` is off.
+    pub ui: Option<UiParts>,
+}
+
+/// What each sub-agent's `ui` is built from, beside the gate that sub-agent asks through.
+#[derive(Debug)]
+pub(crate) struct UiParts {
+    pub client: Arc<AccessibilityClient>,
+    pub compositor: Abilities,
+    /// The apps whose windows are read without asking.
+    pub approved_apps: Arc<Approvals>,
+    /// The apps launched without asking.
+    pub approved_launches: Arc<Approvals>,
+    pub open_prompts: OpenPrompts,
+}
+
+impl UiParts {
+    /// `ui` for one sub-agent, which asks the user through `gate` and fits what it lists
+    /// to `output`.
+    fn command(&self, output: &PresentSpec, gate: Arc<dyn ConfirmationGate>) -> UiCommand {
+        UiCommand::new(
+            Arc::clone(&self.client),
+            &self.compositor,
+            output,
+            gate,
+            Arc::clone(&self.approved_apps),
+            Arc::clone(&self.approved_launches),
+            self.open_prompts.clone(),
+        )
+    }
 }
 
 /// Runs what one agent's `relay` calls ask for: a plan of sub-agents, each in a fresh
@@ -258,12 +290,15 @@ impl Orchestrator {
     }
 
     /// Whether a sub-agent started from `spec`, or any it could start in turn, is shown
-    /// the index or the tools of an MCP server, which hold this machine's data.
+    /// the index, the windows of apps or the tools of an MCP server, which hold this
+    /// machine's data.
     fn reaches_host_data(&self, spec: &AgentSpec) -> bool {
         let mut seen: HashSet<&AgentName> = HashSet::from([&spec.name]);
         let mut unchecked = vec![spec];
         while let Some(spec) = unchecked.pop() {
-            if spec.tools.searches_index() || !spec.mcp_servers.is_empty() {
+            let tools = &spec.tools;
+            if tools.searches_index() || tools.holds(AgentTool::Ui) || !spec.mcp_servers.is_empty()
+            {
                 return true;
             }
             let started = self.started_by(spec).map(Arc::as_ref);
@@ -310,7 +345,8 @@ impl Orchestrator {
     }
 
     /// Whether `call`'s result can carry this machine's data: a step is handed files or
-    /// sent an image, or its sub-agent or one below it reaches the index or an MCP server.
+    /// sent an image, or its sub-agent or one below it reaches the index, the windows of
+    /// apps or an MCP server.
     pub(crate) fn brings_host_data(&self, call: &Call) -> bool {
         call.brings_host_data(|spec| self.reaches_host_data(spec))
     }
