@@ -177,8 +177,6 @@ pub(crate) struct UiParts {
 }
 
 impl UiParts {
-    /// `ui` for one sub-agent, which asks the user through `gate` and fits what it lists
-    /// to `output`.
     fn command(&self, output: &PresentSpec, gate: Arc<dyn ConfirmationGate>) -> UiCommand {
         UiCommand::new(
             Arc::clone(&self.client),

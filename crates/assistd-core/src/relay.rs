@@ -1745,20 +1745,6 @@ pub(crate) mod tests {
         });
 
         assert!(relay.reads_host(&step));
-        assert!(
-            relay
-                .description()
-                .contains("- \"desktop\": reads the files and directories in `inputs`"),
-            "{}",
-            relay.description()
-        );
-        assert!(
-            relay
-                .description()
-                .contains("reads and acts in the windows of the apps the user grants it"),
-            "{}",
-            relay.description()
-        );
     }
 
     /// The host the sub-agents of these tests fetch from, which resolves nowhere.

@@ -324,8 +324,6 @@ impl AgentTools {
             .collect()
     }
 
-    /// What the built-in `desktop` agent holds: `ui`, the commands that read the files it
-    /// is handed, and `echo` and `write` for what it brings back.
     fn desktop() -> Self {
         Self::local()
             .iter()
@@ -391,7 +389,6 @@ pub enum AgentTool {
     Search,
     Sort,
     Tail,
-    /// Reads and acts in the windows of the apps the user grants, outside the quarantine.
     Ui,
     Uniq,
     Wc,

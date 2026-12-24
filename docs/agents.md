@@ -413,8 +413,7 @@ the turn that produced them, by `/undo` or when a task's old runs are
 pruned.
 
 A sub-agent that read nothing of this machine, called from a conversation
-that had read none either, saves under `relays-host-free/` instead. A window
-read with `ui` is a read of this machine. Reading
+that had read none either, saves under `relays-host-free/` instead. Reading
 those files with `cat` does not count as reading this machine, so later web
 fetches are not asked about because of it.
 

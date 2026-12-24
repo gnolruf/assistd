@@ -194,9 +194,8 @@ impl Orchestrator {
     }
 
     /// `run` over the commands `spec` lists of `world`'s quarantine, `docs`, `search` and
-    /// a `ui` that asks `gate`, `relay` when it may start sub-agents of its own, `raise`
-    /// when `world` lets it ask its caller, and the MCP tools `permissions` allow of those
-    /// the main agent is offered.
+    /// `ui`, `relay` when it may start sub-agents of its own, `raise` when `world` lets it
+    /// ask its caller, and the MCP tools `permissions` allow of those the main agent is offered.
     fn subagent_tools(
         &self,
         world: &SubAgentWorld<'_>,
