@@ -162,8 +162,7 @@ async fn start(
             memory: &memory,
             embed: &embed,
             current_session: session_ctx.session_updates(),
-            compositor: window.abilities.clone(),
-            accessibility: window.accessibility.clone(),
+            window: &window,
             web_search: web_search.clone(),
             relay,
         },
@@ -182,6 +181,7 @@ async fn start(
         .with_web_search(web_search)
         .with_documents(documents)
         .with_watched_paths(watched_paths)
+        .with_open_prompts(tools.open_prompts)
         .with_tools_disabled(tools.sandbox.err())
         .with_sub_agents(tools.sub_agents)
         .with_planning_tools(tools.planning)

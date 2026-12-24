@@ -279,7 +279,13 @@ async fn dispatch_tool_call(
     } else {
         Some(invocation.await)
     };
-    let result = finished_tool_result(call, iteration, finished, deadline, start);
+    let result = match finished {
+        Some(finished) => finished_tool_result(call, iteration, finished, start),
+        None => {
+            let left_undone = turn.context.take_cut_off_note();
+            abandoned_tool_result(call, iteration, deadline, start, left_undone.as_deref())
+        }
+    };
     let read_host = tool.reads_host(&call.arguments) || result.read_host;
     if read_host {
         turn.context.record_host_read();
@@ -287,35 +293,47 @@ async fn dispatch_tool_call(
     (result, read_host)
 }
 
-/// The result of a `finished` invocation of `call`, `None` being one its `deadline` cut off.
+/// The result of `call` that its `deadline` cut off, with what the call said of the work
+/// it left.
+fn abandoned_tool_result(
+    call: &ToolCall,
+    iteration: u32,
+    deadline: Duration,
+    start: Instant,
+    left_undone: Option<&str>,
+) -> ToolOutput {
+    let duration = start.elapsed();
+    warn!(
+        target: "assistd::agent",
+        iteration,
+        tool = %call.name,
+        duration_ms = duration.as_millis(),
+        "tool call exceeded its deadline; abandoning it"
+    );
+    let abandoned = format!(
+        "[error] {}: no result after {}s; call abandoned.",
+        call.name,
+        deadline.as_secs()
+    );
+    match left_undone {
+        Some(note) => error_tool_result(&format!("{abandoned}\n{note}"), duration),
+        None => error_tool_result(
+            &format!("{abandoned} Try: a faster or narrower command."),
+            duration,
+        ),
+    }
+}
+
+/// The result of a `finished` invocation of `call`.
 fn finished_tool_result(
     call: &ToolCall,
     iteration: u32,
-    finished: Option<Result<Result<ToolOutput, ToolError>, Box<dyn Any + Send>>>,
-    deadline: Duration,
+    finished: Result<Result<ToolOutput, ToolError>, Box<dyn Any + Send>>,
     start: Instant,
 ) -> ToolOutput {
-    let Some(result) = finished else {
-        let duration = start.elapsed();
-        warn!(
-            target: "assistd::agent",
-            iteration,
-            tool = %call.name,
-            duration_ms = duration.as_millis(),
-            "tool call exceeded its deadline; abandoning it"
-        );
-        return error_tool_result(
-            &format!(
-                "[error] {}: no result after {}s; call abandoned. Try: a faster or narrower command.",
-                call.name,
-                deadline.as_secs()
-            ),
-            duration,
-        );
-    };
     let duration = start.elapsed();
 
-    match result {
+    match finished {
         Ok(Ok(output)) => {
             log_completed_call(call, &output, iteration, duration);
             output

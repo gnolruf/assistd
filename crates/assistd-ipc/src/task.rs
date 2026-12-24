@@ -328,6 +328,8 @@ pub enum PlannedAction {
     },
     /// Launch the app with this desktop entry id.
     App { desktop_entry: String },
+    /// Read and act in the windows of the app `ui windows` lists under this name.
+    AppWindows { app: String },
     /// Write files under the directory `under`.
     Write { under: PathBuf },
 }

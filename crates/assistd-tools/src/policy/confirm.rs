@@ -96,6 +96,8 @@ pub enum Unattended {
     /// A fetch from this host, which a task run approves when its task allows the host; no
     /// mode approves it.
     WebHost(String),
+    /// Reading and acting in the windows of the app with this name; no mode approves it.
+    AppWindows(String),
 }
 
 /// What the safety judge is told about a command besides its text, and what a turn's grant
@@ -234,6 +236,32 @@ pub trait VoiceGate: fmt::Debug + Send + Sync + 'static {
     /// Say `question` with its options and return what the user says to it, word for word;
     /// `None` when it could not be asked or nothing was said.
     async fn question_aloud(&self, question: &Question) -> Option<String>;
+}
+
+/// How many confirmations, plan reviews and questions wait for the user's answer, on every
+/// [`ConfirmRouter`] made with it. Clones share the count.
+#[derive(Debug, Clone, Default)]
+pub struct OpenPrompts(Arc<watch::Sender<usize>>);
+
+impl OpenPrompts {
+    /// Wait until no prompt is open, which is at once when none is. Cancel-safe.
+    pub async fn all_answered(&self) {
+        let _ = self.0.subscribe().wait_for(|open| *open == 0).await;
+    }
+
+    fn open(&self) -> OpenPrompt<'_> {
+        self.0.send_modify(|open| *open += 1);
+        OpenPrompt(self)
+    }
+}
+
+/// One prompt counted as open until dropped.
+struct OpenPrompt<'count>(&'count OpenPrompts);
+
+impl Drop for OpenPrompt<'_> {
+    fn drop(&mut self) {
+        self.0.0.send_modify(|open| *open -= 1);
+    }
 }
 
 /// Who answers a [`ConfirmRouter`]'s prompts.
@@ -436,16 +464,19 @@ pub struct ConfirmRouter {
     refused_while_planning: AtomicUsize,
     /// Raised while a prompt waits in [`PromptParking`].
     parked: watch::Sender<bool>,
+    open_prompts: OpenPrompts,
 }
 
 impl ConfirmRouter {
     /// A router in [`PermissionMode::Manual`] whose prompts are denied after `timeout` without
-    /// an answer, and which honors [`PermissionMode::Auto`] only with a `judge`.
+    /// an answer, and which honors [`PermissionMode::Auto`] only with a `judge`. Its prompts
+    /// count in `open_prompts` while they wait.
     pub fn new(
         request_id: String,
         wire: mpsc::Sender<Event>,
         timeout: Duration,
         judge: Option<SafetyJudge>,
+        open_prompts: OpenPrompts,
     ) -> Arc<Self> {
         Arc::new(Self {
             request_id,
@@ -459,13 +490,14 @@ impl ConfirmRouter {
             planning: AtomicBool::new(false),
             refused_while_planning: AtomicUsize::new(0),
             parked: watch::Sender::new(false),
+            open_prompts,
         })
     }
 
     /// A router for a task run with no client behind it, labelling its prompts with `source`:
     /// a prompt `mode` approves unasked, as for a client, or a fetch from one of
-    /// `allowed_hosts` is approved once, and any other waits in `parking`. Auto mode falls
-    /// back to Manual without a `judge`.
+    /// `allowed_hosts` is approved once, and any other waits in `parking`, counted in
+    /// `open_prompts`. Auto mode falls back to Manual without a `judge`.
     pub fn for_task_run(
         request_id: String,
         source: ConfirmSource,
@@ -473,6 +505,7 @@ impl ConfirmRouter {
         judge: Option<SafetyJudge>,
         allowed_hosts: Vec<HostName>,
         parking: Arc<dyn PromptParking>,
+        open_prompts: OpenPrompts,
     ) -> Arc<Self> {
         let asks = TaskRunAsks {
             allowed_hosts: Mutex::new(allowed_hosts),
@@ -480,6 +513,7 @@ impl ConfirmRouter {
         };
         let router = Self {
             judge,
+            open_prompts,
             ..Self::unanswered(request_id, Some(source), Answerer::TaskRun(asks))
         };
         router.set_mode(mode);
@@ -496,17 +530,19 @@ impl ConfirmRouter {
 
     /// A router for a headless turn, asked by voice with no client to show a prompt to: it
     /// approves what the turn's grant or `mode` runs unasked and asks `gate` every other
-    /// prompt out loud, until one goes unanswered; the rest are then denied unasked. Auto
-    /// mode falls back to Manual without a `judge`.
+    /// prompt out loud, counted in `open_prompts`, until one goes unanswered; the rest are
+    /// then denied unasked. Auto mode falls back to Manual without a `judge`.
     pub fn for_voice_turn(
         request_id: String,
         mode: PermissionMode,
         judge: Option<SafetyJudge>,
         gate: Arc<dyn VoiceGate>,
+        open_prompts: OpenPrompts,
     ) -> Arc<Self> {
         let asks = Answerer::Voice(VoiceAsks::new(gate));
         let router = Self {
             judge,
+            open_prompts,
             ..Self::unanswered(request_id, None, asks)
         };
         router.set_mode(mode);
@@ -535,6 +571,7 @@ impl ConfirmRouter {
             planning: AtomicBool::new(false),
             refused_while_planning: AtomicUsize::new(0),
             parked: watch::Sender::new(false),
+            open_prompts: OpenPrompts::default(),
         }
     }
 
@@ -566,7 +603,10 @@ impl ConfirmRouter {
         actions: Vec<PlannedAction>,
     ) -> Option<SpokenAnswer> {
         match &self.answerer {
-            Answerer::Voice(asks) => Some(asks.propose(summary, actions).await),
+            Answerer::Voice(asks) => {
+                let _open = self.open_prompts.open();
+                Some(asks.propose(summary, actions).await)
+            }
             Answerer::Client | Answerer::TaskRun(_) => None,
         }
     }
@@ -615,6 +655,7 @@ impl ConfirmRouter {
     /// client can answer, or it leaves first.
     pub async fn review_plan(&self, plan: String) -> Option<PlanVerdict> {
         let (review, verdict) = self.register_unhurried(|pending| &mut pending.reviews)?;
+        let _open = self.open_prompts.open();
         let event = Event::new(
             self.request_id.clone(),
             EventBody::PlanReview {
@@ -630,6 +671,7 @@ impl ConfirmRouter {
     /// to the client, asked out loud in a headless turn, or parked in a task run. Questions
     /// past the last answer went unanswered; `None` when nobody can answer, or they leave first.
     pub async fn raise(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
+        let _open = self.open_prompts.open();
         match &self.answerer {
             Answerer::Client => self.raise_to_client(questions).await,
             Answerer::TaskRun(run) => run.parking.park_questions(questions).await,
@@ -735,6 +777,7 @@ impl ConfirmRouter {
         if self.granted(&req) || self.approves_unasked(mode, &mut req).await {
             return Approval::Once.into();
         }
+        let _open = self.open_prompts.open();
         match &self.answerer {
             Answerer::TaskRun(run) => self.ask_for_task_run(run, req).await,
             Answerer::Voice(asks) => asks.ask(&req).await,
@@ -1092,6 +1135,7 @@ mod tests {
     async fn each_mode_runs_unasked_only_what_its_class_allows() {
         let unattended = [
             Unattended::Never,
+            Unattended::AppWindows("firefox".into()),
             Unattended::ScopedEdit,
             judged(JudgedClass::Edit),
             judged(JudgedClass::Unvetted),
@@ -1104,7 +1148,7 @@ mod tests {
                         _ => mode,
                     };
                     let prompted = match (effective, class) {
-                        (_, Unattended::Never) | (Manual, _) => true,
+                        (_, Unattended::Never | Unattended::AppWindows(_)) | (Manual, _) => true,
                         (_, Unattended::ScopedEdit) => false,
                         (AcceptEdits, Unattended::Judged(_)) => true,
                         _ => judge != Some("allow"),
@@ -1113,8 +1157,13 @@ mod tests {
                     let safety_judge = judge.map(|decision| {
                         SafetyJudge::new(Arc::new(FixedJudge(decision)), Duration::from_secs(5))
                     });
-                    let router =
-                        ConfirmRouter::new("r".into(), tx, Duration::from_millis(10), safety_judge);
+                    let router = ConfirmRouter::new(
+                        "r".into(),
+                        tx,
+                        Duration::from_millis(10),
+                        safety_judge,
+                        OpenPrompts::default(),
+                    );
                     router.set_mode(mode);
                     let approval = router
                         .ask(ConfirmationRequest {
@@ -1136,9 +1185,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_prompt_is_open_for_all_who_share_the_count_until_it_is_answered() {
+        let open_prompts = OpenPrompts::default();
+        let still_open = async || {
+            let all_answered = open_prompts.all_answered();
+            tokio::time::timeout(Duration::from_millis(20), all_answered)
+                .await
+                .is_err()
+        };
+        let (tx, mut rx) = mpsc::channel(4);
+        let router = ConfirmRouter::new(
+            "r".into(),
+            tx,
+            Duration::from_secs(60),
+            None,
+            open_prompts.clone(),
+        );
+        assert!(!still_open().await);
+
+        let asker = Arc::clone(&router);
+        let confirmation = tokio::spawn(async move { asker.ask(sample_request()).await });
+        let confirm_id = recv_confirm_id(&mut rx).await;
+        assert!(still_open().await, "a confirmation");
+        router
+            .route_response(&confirm_id, Approval::Once.into())
+            .expect("routed");
+        confirmation.await.expect("asked");
+        assert!(!still_open().await);
+
+        let reviewer = Arc::clone(&router);
+        let review = tokio::spawn(async move { reviewer.review_plan("plan".into()).await });
+        let EventBody::PlanReview { review_id, .. } = rx.recv().await.expect("a review").body
+        else {
+            panic!("expected a plan review");
+        };
+        assert!(still_open().await, "a plan review");
+        let keep_planning = PlanVerdict::KeepPlanning { feedback: None };
+        router
+            .route_verdict(&review_id, keep_planning)
+            .expect("routed");
+        review.await.expect("reviewed");
+        assert!(!still_open().await);
+
+        let raiser = Arc::clone(&router);
+        let question = Question {
+            text: "Which one?".into(),
+            options: Vec::new(),
+        };
+        let raised = tokio::spawn(async move { raiser.raise(vec![question]).await });
+        let EventBody::Questions { raise_id, .. } = rx.recv().await.expect("questions").body else {
+            panic!("expected questions");
+        };
+        assert!(still_open().await, "a question");
+        router.route_answers(&raise_id, Vec::new()).expect("routed");
+        raised.await.expect("raised");
+        assert!(!still_open().await);
+
+        let parking = Arc::new(RecordingParking {
+            parked: Mutex::new(Vec::new()),
+            answer: Approval::Once,
+        });
+        let task_run = ConfirmRouter::for_task_run(
+            "t".into(),
+            ConfirmSource::Main,
+            Manual,
+            None,
+            Vec::new(),
+            parking as Arc<dyn PromptParking>,
+            open_prompts.clone(),
+        );
+        task_run.ask(sample_request()).await;
+        assert!(!still_open().await, "an answered parked prompt is closed");
+    }
+
+    #[tokio::test]
     async fn router_denies_and_forgets_prompt_after_timeout() {
         let (tx, mut rx) = mpsc::channel(4);
-        let router = ConfirmRouter::new("r".into(), tx, Duration::from_millis(50), None);
+        let router = ConfirmRouter::new(
+            "r".into(),
+            tx,
+            Duration::from_millis(50),
+            None,
+            OpenPrompts::default(),
+        );
         let ask = router.ask(sample_request());
         let (approval, confirm_id) = tokio::join!(ask, recv_confirm_id(&mut rx));
         assert_eq!(approval, Approval::Deny.into());
@@ -1151,7 +1280,13 @@ mod tests {
     #[tokio::test]
     async fn cancelled_ask_forgets_its_prompt() {
         let (tx, mut rx) = mpsc::channel(4);
-        let router = ConfirmRouter::new("r".into(), tx, Duration::from_secs(60), None);
+        let router = ConfirmRouter::new(
+            "r".into(),
+            tx,
+            Duration::from_secs(60),
+            None,
+            OpenPrompts::default(),
+        );
         let asker = Arc::clone(&router);
         let in_flight = tokio::spawn(async move { asker.ask(sample_request()).await });
         let confirm_id = recv_confirm_id(&mut rx).await;
@@ -1167,7 +1302,13 @@ mod tests {
     #[tokio::test]
     async fn router_close_denies_in_flight_prompt_and_later_asks() {
         let (tx, mut rx) = mpsc::channel(4);
-        let router = ConfirmRouter::new("r".into(), tx, Duration::from_secs(60), None);
+        let router = ConfirmRouter::new(
+            "r".into(),
+            tx,
+            Duration::from_secs(60),
+            None,
+            OpenPrompts::default(),
+        );
         let asker = Arc::clone(&router);
         let in_flight = tokio::spawn(async move { asker.ask(sample_request()).await });
         recv_confirm_id(&mut rx).await;
@@ -1184,7 +1325,13 @@ mod tests {
     #[tokio::test]
     async fn router_denies_without_asking_once_pending_cap_is_reached() {
         let (tx, mut rx) = mpsc::channel(4);
-        let router = ConfirmRouter::new("r".into(), tx, CONFIRM_TIMEOUT, None);
+        let router = ConfirmRouter::new(
+            "r".into(),
+            tx,
+            CONFIRM_TIMEOUT,
+            None,
+            OpenPrompts::default(),
+        );
         {
             let mut pending = router.pending.lock();
             for i in 0..MAX_PENDING_CONFIRMS {
@@ -1203,7 +1350,13 @@ mod tests {
     #[tokio::test]
     async fn gate_asks_the_turns_router_and_denies_a_turn_without_one() {
         let (tx, mut rx) = mpsc::channel(4);
-        let router = ConfirmRouter::new("r".into(), tx, Duration::from_secs(60), None);
+        let router = ConfirmRouter::new(
+            "r".into(),
+            tx,
+            Duration::from_secs(60),
+            None,
+            OpenPrompts::default(),
+        );
         let turn = TurnContext::answered_by(Arc::clone(&router));
         let answer =
             tokio::spawn(async move { IpcConfirmationGate.confirm(&turn, sample_request()).await });
@@ -1224,7 +1377,13 @@ mod tests {
     #[tokio::test]
     async fn a_message_denies_and_is_kept_for_the_agent_whose_prompt_it_answered() {
         let (tx, mut rx) = mpsc::channel(4);
-        let router = ConfirmRouter::new("r".into(), tx, Duration::from_secs(60), None);
+        let router = ConfirmRouter::new(
+            "r".into(),
+            tx,
+            Duration::from_secs(60),
+            None,
+            OpenPrompts::default(),
+        );
         let main = TurnContext::answered_by(Arc::clone(&router));
         let sub_agent = main.clone().for_agent();
         let asker = sub_agent.clone();
@@ -1269,6 +1428,7 @@ mod tests {
                 None,
                 vec!["allowed.example".to_string().try_into().unwrap()],
                 Arc::clone(&parking) as Arc<dyn PromptParking>,
+                OpenPrompts::default(),
             );
             for req in [host("Allowed.example"), host("other.example"), edit.clone()] {
                 assert_eq!(router.ask(req).await, Approval::Once.into(), "{mode:?}");

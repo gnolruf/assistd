@@ -34,8 +34,8 @@ pub use error::{TransportError, WmError, WmResult};
 /// indefinitely.
 pub(crate) const WM_IPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// `WM_CLASS` values of known terminal emulators, matched
-/// case-insensitively.
+/// `WM_CLASS` values and Wayland app ids of known terminal emulators,
+/// matched case-insensitively.
 const TERMINAL_CLASSES: &[&str] = &[
     "Alacritty",
     "kitty",
@@ -46,15 +46,37 @@ const TERMINAL_CLASSES: &[&str] = &[
     "st-256color",
     "st",
     "Gnome-terminal",
+    "gnome-terminal-server",
+    "org.gnome.Terminal",
+    "org.gnome.Console",
+    "kgx",
+    "org.gnome.Ptyxis",
+    "ptyxis",
     "Konsole",
+    "org.kde.konsole",
+    "org.kde.yakuake",
     "Terminator",
     "Tilix",
+    "com.gexperts.Tilix",
     "foot",
     "footclient",
     "WezTerm",
     "org.wezfurlong.wezterm",
+    "ghostty",
+    "com.mitchellh.ghostty",
     "Xfce4-terminal",
     "Termite",
+    "com.raggesilver.BlackBox",
+    "io.elementary.terminal",
+    "lxterminal",
+    "mate-terminal",
+    "qterminal",
+    "sakura",
+    "terminology",
+    "cool-retro-term",
+    "contour",
+    "rio",
+    "dev.warp.Warp",
 ];
 
 /// The supervisor task of a backend [`start`] connected.

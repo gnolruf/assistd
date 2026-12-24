@@ -504,6 +504,7 @@ impl TaskService {
             safety_judge(&self.deps.config, judge_model),
             spec.allowed_hosts.clone(),
             Arc::new(parking),
+            self.deps.open_prompts.clone(),
         );
         let context = TurnContext::answered_by(router)
             .on_lane(lane)

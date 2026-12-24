@@ -10,7 +10,7 @@ use assistd_config::Config;
 use assistd_ipc::QuestionAnswer;
 use assistd_llm::{LlmBackend, LlmError, SlotStash};
 use assistd_memory::{MemoryError, TaskStore};
-use assistd_tools::{ToolCatalog, WatchedPaths};
+use assistd_tools::{OpenPrompts, ToolCatalog, WatchedPaths};
 use assistd_voice::VoiceManager;
 
 use self::events::TaskEvents;
@@ -122,6 +122,8 @@ pub(crate) struct TaskDeps {
     pub(crate) sub_agents: OfferedAgents,
     /// Told which paths enabled tasks watch, so only a run of the watching task may change one.
     pub(crate) watched_paths: Arc<WatchedPaths>,
+    /// Counts a run's parked prompts among those the user has yet to answer.
+    pub(crate) open_prompts: OpenPrompts,
     pub(crate) agents: AgentHost,
     pub(crate) planner: Arc<Planner>,
     pub(crate) slot_stash: Option<Arc<SlotStash>>,

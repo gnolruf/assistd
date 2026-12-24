@@ -5,24 +5,23 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
-use assistd_accessibility::AccessibilityClient;
 use assistd_config::{AgentCatalog, AgentSpec, Config};
 use assistd_core::planner::PlanningTools;
 use assistd_core::{BuildToolsDeps, McpServerStatus, OfferedAgents, RelayDeps};
 use assistd_memory::SessionId;
 use assistd_tools::{
-    ConfirmationGate, IpcConfirmationGate, MemoryOps, PinnedApprovalGate, SandboxInfo,
+    ConfirmationGate, IpcConfirmationGate, MemoryOps, OpenPrompts, PinnedApprovalGate, SandboxInfo,
     ToolRegistry, ToolSandbox, ToolsDisabled, VisionGate, WatchedPaths,
 };
 use assistd_utils::child_server::ChildServerStatus;
 use assistd_utils::readiness::ReadinessCell;
-use assistd_wm::Abilities;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
 use super::embed_init::EmbeddingHandles;
 use super::mcp_init::{self, McpFleet};
 use super::memory_init::MemorySubsystem;
+use super::wm_init::WindowSubsystem;
 
 /// The built-in tools the model is offered from startup, and the MCP
 /// servers whose tools join them once each has connected.
@@ -35,6 +34,8 @@ pub(super) struct ToolsSubsystem {
     pub mcp_fleet: Option<Arc<McpFleet>>,
     /// The sandbox the tools run in; without one the registry is empty.
     pub sandbox: Result<Arc<SandboxInfo>, ToolsDisabled>,
+    /// The count of prompts the user has yet to answer, which the registry's `ui` reads.
+    pub open_prompts: OpenPrompts,
 }
 
 impl ToolsSubsystem {
@@ -52,8 +53,7 @@ pub(super) struct ToolDeps<'a> {
     pub memory: &'a MemorySubsystem,
     pub embed: &'a EmbeddingHandles,
     pub current_session: watch::Receiver<SessionId>,
-    pub compositor: Abilities,
-    pub accessibility: Option<Arc<AccessibilityClient>>,
+    pub window: &'a WindowSubsystem,
     pub web_search: Arc<ReadinessCell<ChildServerStatus>>,
     pub relay: RelayDeps,
 }
@@ -76,6 +76,7 @@ pub(super) fn init(
                 mcp_servers: Vec::new(),
                 mcp_fleet: None,
                 sandbox: Err(reason),
+                open_prompts: OpenPrompts::default(),
             });
         }
     };
@@ -92,6 +93,7 @@ pub(super) fn init(
         deps.vision_gate.clone(),
     );
     let overflow_dir = config.tools.output.resolved_overflow_dir()?;
+    let open_prompts = OpenPrompts::default();
     let built = assistd_core::build_tools(BuildToolsDeps {
         config,
         config_path,
@@ -106,8 +108,9 @@ pub(super) fn init(
         embedder: deps.embed.embedder.clone(),
         semantic: deps.embed.semantic_store.clone(),
         current_session: deps.current_session,
-        compositor: deps.compositor,
-        accessibility: deps.accessibility,
+        compositor: deps.window.abilities.clone(),
+        accessibility: deps.window.accessibility.clone(),
+        open_prompts: open_prompts.clone(),
         web_search: deps.web_search,
         relay: deps.relay,
         agents: load_agents(config, config_path),
@@ -125,6 +128,7 @@ pub(super) fn init(
         mcp_servers,
         mcp_fleet,
         sandbox: Ok(sandbox),
+        open_prompts,
     })
 }
 

@@ -60,6 +60,7 @@ enum DraftKind {
     WebHost,
     McpTool,
     App,
+    AppWindows,
     Write,
 }
 
@@ -151,7 +152,7 @@ impl DraftAction {
             "properties": {
                 "kind": {
                     "type": "string",
-                    "enum": ["program", "web_host", "mcp_tool", "app", "write"]
+                    "enum": ["program", "web_host", "mcp_tool", "app", "app_windows", "write"]
                 },
                 "target": text(TARGET_MAX_CHARS),
                 "subcommand": text(SUBCOMMAND_MAX_CHARS)
@@ -181,6 +182,7 @@ impl DraftAction {
             DraftKind::App => PlannedAction::App {
                 desktop_entry: target,
             },
+            DraftKind::AppWindows => PlannedAction::AppWindows { app: target },
             DraftKind::Write => PlannedAction::Write {
                 under: expand_tilde_from_env(&target),
             },

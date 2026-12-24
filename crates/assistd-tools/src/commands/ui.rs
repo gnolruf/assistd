@@ -16,16 +16,21 @@ use tokio::time::{Instant, timeout_at};
 use crate::TurnContext;
 use crate::chain::Word;
 use crate::command::{Command, CommandError, CommandInput, CommandOutput, Hint, Usage};
+use crate::exec::POLICY_DENIED_EXIT;
+use crate::policy::{Approvals, ConfirmationGate, OpenPrompts};
 use crate::presentation::{PresentSpec, ReadRoom};
 
 mod elements;
+mod grant;
 mod lines;
 mod texts;
 mod windows;
 
 pub(crate) use elements::ListedElements;
+pub(crate) use grant::GrantedApps;
 
 use elements::{Element, Numbered, Shown, ViewedWindow};
+use grant::{AppGrants, AskedWindow, NeverTarget};
 use lines::{MAX_NAME_CHARS, untrusted_line};
 use texts::HeldText;
 use windows::{AppFrames, WindowRow, WindowTarget, app_frames, window_row, window_rows};
@@ -48,7 +53,9 @@ const SYNOPSIS: &str =
     "windows, or ui tree <window>, or ui press|focus|text <n>, or ui set <n> <text>";
 
 const HELP: &str = "Read what a window shows as text, and act on what it shows, through the \
-    session's accessibility bus. Nothing here moves the pointer or sends a key.\n\
+    session's accessibility bus. Nothing here moves the pointer or sends a key. The user is \
+    asked before the first read of an app's windows in a turn. Terminals and prompts for \
+    a password are never read. An action waits while the user has a prompt to answer.\n\
     \n\
     Subcommands:\n  \
     windows           TSV: id, app, tree (yes when the window can be read), title\n  \
@@ -71,6 +78,11 @@ const TREE_USAGE: &str = "ui tree <window>, with an id from ui windows";
 
 const SET_USAGE: &str = "ui set <n> <text>";
 
+/// What the agent is told when an action is cut off while it waits for the user to
+/// answer a prompt.
+const WAITED_ON_PROMPT: &str = "ui did nothing: it acts only once the user has answered every \
+    prompt that is open, and one still was. Run it again after the user has answered.";
+
 /// `ui <subcommand> [args]`: reads the user's windows over the accessibility bus and
 /// acts on what they show, from the LLM's `run` tool.
 #[derive(Debug)]
@@ -79,20 +91,29 @@ pub struct UiCommand {
     /// The compositor's window list; `None` where it has none.
     compositor: Option<Arc<dyn WindowControl>>,
     room: ReadRoom,
+    grants: AppGrants,
+    open_prompts: OpenPrompts,
 }
 
 impl UiCommand {
     /// A `ui` command over `client` whose windows are those `compositor` lists, or
-    /// without one the apps' own, and whose listings fit one result of `output`.
+    /// without one the apps' own, and whose listings fit one result of `output`. It asks
+    /// `gate` before reading an app `approved_apps` lacks, and acts only while
+    /// `open_prompts` counts none.
     pub fn new(
         client: Arc<AccessibilityClient>,
         compositor: Option<Arc<dyn WindowControl>>,
         output: &PresentSpec,
+        gate: Arc<dyn ConfirmationGate>,
+        approved_apps: Arc<Approvals>,
+        open_prompts: OpenPrompts,
     ) -> Self {
         Self {
             client,
             compositor,
             room: ReadRoom::within(output),
+            grants: AppGrants::new(gate, approved_apps),
+            open_prompts,
         }
     }
 
@@ -121,7 +142,7 @@ impl UiCommand {
                 "{}\t{}\t{}\t{}",
                 row.target,
                 app_label(&row),
-                if row.frame.is_some() { "yes" } else { "no" },
+                if is_readable(&row) { "yes" } else { "no" },
                 untrusted_line(&row.title, MAX_NAME_CHARS)
             );
         }
@@ -135,7 +156,7 @@ impl UiCommand {
         let target: WindowTarget = id.as_str().parse().map_err(|_| {
             CommandError::usage(format_args!("tree: '{id}' is not a window id"), TREE_USAGE)
         })?;
-        let (window, mut tree) = self.read_window(target).await?;
+        let (window, mut tree) = self.read_window(turn, target).await?;
         let held = self
             .held_texts(&tree, texts::is_named_by_text, NAMING_TEXT_CHARS)
             .await;
@@ -154,15 +175,35 @@ impl UiCommand {
         Ok(CommandOutput::ok(out.into_bytes()).touching([viewed(&window)]))
     }
 
+    /// The tree of the window `target` names, once it is known to be one `ui` may read
+    /// and the user has granted its app to the agent of `turn`.
     async fn read_window(
         &self,
+        turn: &TurnContext,
         target: WindowTarget,
     ) -> Result<(Arc<ViewedWindow>, Tree), CommandError> {
         let (listed, frames) = self.windows("tree").await?;
         let row = window_row(target, &listed, &frames).ok_or_else(|| no_window(target))?;
+        if let Some(never) = NeverTarget::of_app(&row.app) {
+            return Err(never_read(target, never));
+        }
         let Some(frame) = &row.frame else {
             return Err(unreadable_window(target));
         };
+        let window = ViewedWindow {
+            id: target.to_string(),
+            frame: frame.reference.clone(),
+            app: app_label(&row),
+            title: untrusted_line(&row.title, MAX_NAME_CHARS),
+        };
+        let asked = AskedWindow {
+            id: &window.id,
+            app: (!row.app.is_empty()).then_some(window.app.as_str()),
+            title: &window.title,
+        };
+        if !self.grants.granted(turn, asked).await {
+            return Err(not_granted());
+        }
         let tree = self
             .client
             .tree(&frame.reference, TREE_LIMITS)
@@ -171,13 +212,15 @@ impl UiCommand {
                 AccessibilityError::NodeGone => no_window(target),
                 error => bus_error("tree", &error),
             })?;
-        let window = ViewedWindow {
-            id: target.to_string(),
-            frame: frame.reference.clone(),
-            app: app_label(&row),
-            title: untrusted_line(&row.title, MAX_NAME_CHARS),
-        };
         Ok((Arc::new(window), tree))
+    }
+
+    /// Wait until the user has no prompt of the daemon left to answer, so that nothing
+    /// is done in a window while one is open.
+    async fn once_no_prompt_is_open(&self, turn: &TurnContext) {
+        turn.say_if_cut_off(Some(WAITED_ON_PROMPT.to_owned()));
+        self.open_prompts.all_answered().await;
+        turn.say_if_cut_off(None);
     }
 
     /// At most `max_chars` characters of the text of each element of `tree` that
@@ -273,6 +316,7 @@ impl UiCommand {
                 read_again(&element.window),
             )
         })?;
+        self.once_no_prompt_is_open(turn).await;
         self.client
             .do_action(&element.shown.reference, action)
             .await
@@ -286,6 +330,7 @@ impl UiCommand {
         args: &[Word],
     ) -> Result<CommandOutput, CommandError> {
         let (number, element) = one_element(turn, "focus", args)?;
+        self.once_no_prompt_is_open(turn).await;
         self.client
             .grab_focus(&element.shown.reference)
             .await
@@ -305,6 +350,7 @@ impl UiCommand {
         };
         let (number, element) = listed_element(turn, "set", number)?;
         let text = words.iter().map(Word::as_str).collect::<Vec<_>>().join(" ");
+        self.once_no_prompt_is_open(turn).await;
         self.client
             .set_text(&element.shown.reference, &text)
             .await
@@ -416,6 +462,17 @@ fn app_label(row: &WindowRow) -> String {
     }
 }
 
+/// Whether `ui tree` can read the window: it has a tree, and is not one `ui` never reads.
+fn is_readable(row: &WindowRow) -> bool {
+    row.frame.is_some() && NeverTarget::of_app(&row.app).is_none()
+}
+
+/// Why a plan cannot count on `ui` in the windows of the app named `app`, if it cannot.
+pub(crate) fn never_target_app(app: &str) -> Option<String> {
+    NeverTarget::of_app(app)
+        .map(|never| format!("`{app}` is {never}, which ui never reads or acts in"))
+}
+
 fn viewed(window: &ViewedWindow) -> Access {
     Access::viewed(&window.app, Some(&window.title))
 }
@@ -507,6 +564,24 @@ fn no_window(target: WindowTarget) -> CommandError {
         format_args!("tree: there is no window {target}"),
         Hint::Use,
         "ui windows to see the ids",
+    )
+}
+
+fn never_read(target: WindowTarget, never: NeverTarget) -> CommandError {
+    CommandError::new(
+        POLICY_DENIED_EXIT,
+        format_args!("tree: window {target} is {never}, which ui never reads or acts in"),
+        Hint::Try,
+        "another way to do it, or ask the user to do this step",
+    )
+}
+
+fn not_granted() -> CommandError {
+    CommandError::new(
+        POLICY_DENIED_EXIT,
+        "tree cancelled by user",
+        Hint::Try,
+        "a different approach",
     )
 }
 

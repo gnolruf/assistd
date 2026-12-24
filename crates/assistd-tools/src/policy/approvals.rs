@@ -1,5 +1,6 @@
 //! Names approved with "always allow" for gates outside the program allowlist (web hosts, MCP
-//! tools, launched applications), kept in a TOML file; an MCP tool with the hash of its definition.
+//! tools, launched applications, apps whose windows are read), kept in a TOML file; an MCP tool
+//! with the hash of its definition.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,10 @@ pub const APPROVED_HOSTS_FILE: &str = "approved_hosts.toml";
 /// File, beside the config file, that keeps the desktop entries `wm open`
 /// launches without confirmation, each with the program it runs.
 pub const APPROVED_APPS_FILE: &str = "approved_apps.toml";
+
+/// File, beside the config file, that keeps the apps whose windows `ui` reads
+/// and acts in without confirmation.
+pub const APPROVED_APP_WINDOWS_FILE: &str = "approved_app_windows.toml";
 
 /// File, beside the config file, that keeps the MCP tools that run without
 /// confirmation.

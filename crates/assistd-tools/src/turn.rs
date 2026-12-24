@@ -13,7 +13,7 @@ use tracing::warn;
 use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, Question, RelayCallId, TaskId};
 use assistd_memory::StoredRelayCall;
 
-use crate::commands::ui::ListedElements;
+use crate::commands::ui::{GrantedApps, ListedElements};
 use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest, FileScope};
 use crate::{Quarantine, ToolRegistry};
 
@@ -126,6 +126,7 @@ pub struct TurnContext {
     passed_up: PassedUp,
     agent_ids: AgentIds,
     listed_elements: ListedElements,
+    granted_apps: GrantedApps,
     call: Option<CallStream>,
     lane: Option<Arc<dyn YieldableLane>>,
     spare_lanes: Option<Arc<dyn SpareLanes>>,
@@ -153,6 +154,7 @@ impl Default for TurnContext {
             passed_up: PassedUp::default(),
             agent_ids: AgentIds::default(),
             listed_elements: ListedElements::default(),
+            granted_apps: GrantedApps::default(),
             call: None,
             lane: None,
             spare_lanes: None,
@@ -222,13 +224,15 @@ impl TurnContext {
 
     /// The same turn for one agent's loop, which alone is told what the user says when
     /// declining the prompts its tool calls raise, takes the questions they pass up,
-    /// numbers its own sub-agents and the elements `ui` lists it, and has no call in flight.
+    /// numbers its own sub-agents and the elements `ui` lists it, is granted its own apps
+    /// for `ui`, and has no call in flight.
     pub fn for_agent(mut self) -> Self {
         self.decline_messages = DeclineMessages::default();
         self.cut_off_note = CutOffNote::default();
         self.passed_up = PassedUp::default();
         self.agent_ids = AgentIds::default();
         self.listed_elements = ListedElements::default();
+        self.granted_apps = GrantedApps::default();
         self.call = None;
         self
     }
@@ -279,7 +283,8 @@ impl TurnContext {
     }
 
     /// Have the calling agent told `note` beside the result of its tool call in flight if
-    /// that call is cut off; `None` takes an earlier note back.
+    /// that call is cut off, by the turn's end or its own deadline; `None` takes an earlier
+    /// note back.
     pub fn say_if_cut_off(&self, note: Option<String>) {
         *self.cut_off_note.0.lock() = note;
     }
@@ -302,6 +307,10 @@ impl TurnContext {
 
     pub(crate) fn listed_elements(&self) -> &ListedElements {
         &self.listed_elements
+    }
+
+    pub(crate) fn granted_apps(&self) -> &GrantedApps {
+        &self.granted_apps
     }
 
     /// Note that a tool call read this machine into the turn's history.

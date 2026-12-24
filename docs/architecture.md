@@ -1494,11 +1494,11 @@ mode.
 end with only a short list of what it found. Then `complete_with_schema` holds
 the work rewritten as a self-contained brief for an unattended run, beside a
 draft of a summary and steps, each with actions named by a kind (`program`,
-`web_host`, `mcp_tool`, `app`, `write`) and a target. Each action becomes a `PlannedAction`, and
-`ActionCheck` flags any that would fail: a program missing from the
+`web_host`, `mcp_tool`, `app`, `app_windows`, `write`) and a target. Each action becomes a
+`PlannedAction`, and `ActionCheck` flags any that would fail: a program missing from the
 sandbox's `PATH`, a malformed host, an MCP tool no connected server offers,
-an app with no launchable desktop entry, a write directory that is relative
-or not a directory. It also gives each an `ActionOutlook` under the work's
+an app with no launchable desktop entry, an app whose windows `ui` never
+reads, a write directory that is relative or not a directory. It also gives each an `ActionOutlook` under the work's
 `WorkPermissions`: `Unasked` when a standing approval, an allowed host or the
 mode with the edit scope covers it, `JudgeDecides` for programs and MCP tools
 in Auto, else `Asks`. The result is a `Plan` of the brief with a fresh `PlanId`.
@@ -1626,9 +1626,9 @@ target through the same path guards as `bash`, asking before writing outside
 `tools.scratch.dir`; `web fetch` asks before fetching from a host not
 yet approved, in every mode, and follows redirects only to the same or an approved host;
 `see` and `screenshot` refuse with an error when the loaded model has no
-vision projector. "Always allow" for a web host, an MCP tool or an application is saved
-beside the config in `approved_hosts.toml`, `approved_mcp_tools.toml` or
-`approved_apps.toml`.
+vision projector. "Always allow" for a web host, an MCP tool, an application to launch or
+an app whose windows `ui` works in is saved beside the config in `approved_hosts.toml`,
+`approved_mcp_tools.toml`, `approved_apps.toml` or `approved_app_windows.toml`.
 An MCP tool's approval is kept with the SHA-256 of the definition its server listed
 (name, description, input and output schema, annotations) and holds only while the tool
 still hashes to it: a redefined tool asks again, with a prompt that says it has changed
@@ -1695,7 +1695,7 @@ two plan-mode tools as a typed turn, with different behaviour: `enter_plan_mode`
 starts the turn planning without asking, since planning runs nothing that asks,
 and `exit_plan_mode` takes a one-sentence summary and a list of actions in the
 vocabulary refine uses (`PlannedAction`: program, web host, MCP tool, app,
-write directory) in place of a Markdown plan. `ActionCheck` checks each: one
+an app's windows, write directory) in place of a Markdown plan. `ActionCheck` checks each: one
 that cannot work on this machine sends the plan back unasked, and one that
 already runs unasked is left out of the question. The rest are spoken through
 `ConfirmRouter::propose_grant` as the summary and "I need to edit files in X,
@@ -2345,7 +2345,36 @@ command.
 `tools.ui.enabled` (off by default) and never for a planning turn or a
 sub-agent. It reads and acts through the accessibility bus alone: it
 moves no pointer and sends no key, so it works the same on every
-compositor. It asks nothing before a read or a press.
+compositor.
+
+`ui` acts as the user, outside the sandbox, so the user grants each app
+before its windows are read. The first `ui tree` of an app in a turn
+asks through the confirmation gate, with the window's title and the
+app's name as `ui windows` shows it. A yes covers every window of that
+app for the asking agent until its turn ends (the grants are kept on
+its `TurnContext`, beside the element numbers), and "always" saves the
+app's name in `approved_app_windows.toml`. The request is
+`Unattended::AppWindows`: no permission mode approves it and the safety
+judge is not asked, a task run parks on it, and the grant a headless
+turn's user gives a plan that names the app (`PlannedAction::AppWindows`)
+covers it. An app that gives no name is asked about on every read.
+Nothing asks again after the grant, whatever is pressed. Listing the
+windows asks nothing, and an acting subcommand takes a number that only
+a granted `ui tree` of this turn gave out.
+
+Some windows are never read or acted in, granted or not: a terminal
+emulator (`assistd_wm::is_terminal_class`, which also covers the chat
+window), and a prompt that collects one of the user's secrets, known by
+what its app's name holds (a polkit agent, a pinentry, the prompter of
+a keyring or a wallet, an askpass). `ui windows` lists such a window as
+not readable and `ui tree` refuses it in one line.
+
+`press`, `focus` and `set` do nothing while the user has a prompt of
+the daemon to answer. Every `ConfirmRouter` counts its confirmations,
+plan reviews and questions in one `OpenPrompts` for as long as each
+waits, a task run's parked prompt and a spoken one included, and an
+action waits until the count is zero. If the tool deadline or the
+turn's end cuts the wait off, the result says a prompt was open.
 
 `ui windows` lists the windows as an id, the app, whether a tree can
 be read, and the title. Where the compositor lists windows with their
