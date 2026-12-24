@@ -539,14 +539,13 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         sandbox.clone(),
         confirmation_gate.clone(),
     ));
-    let windows = compositor.windows.clone();
-    if let Some(wm) = WmCommand::new(compositor, confirmation_gate.clone(), approved_apps) {
+    if let Some(wm) = WmCommand::new(compositor.clone(), confirmation_gate.clone(), approved_apps) {
         commands.register(wm);
     }
     if let Some(ui) = ui {
         commands.register(UiCommand::new(
             ui.client,
-            windows,
+            &compositor,
             &ui.output,
             confirmation_gate,
             ui.approved_apps,

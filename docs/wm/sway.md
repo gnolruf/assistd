@@ -75,6 +75,19 @@ bindsym $mod+Shift+m exec assistd voice-toggle
 bindsym $mod+Shift+s exec assistd voice-skip
 ```
 
+## Stopping the model
+
+With `tools.ui.enabled` the model can type into a window you granted
+it, from a keyboard on your seat. Bind the key that stops it:
+
+```sway
+bindsym $mod+Shift+BackSpace exec assistd interrupt
+```
+
+The binding works while the model types, because Sway matches it on
+your own keyboard's keys. It ends the turn; the keyboard the model
+typed with is removed and the window that had the focus gets it back.
+
 ## Window commands fail
 
 The daemon couldn't reach Sway, usually because it runs under systemd

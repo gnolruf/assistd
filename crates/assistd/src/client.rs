@@ -2,7 +2,8 @@
 //! and prints the events it streams back.
 
 use anyhow::{Error, Result};
-use assistd_ipc::{Event, IpcClient, IpcClientError, Request};
+use assistd_ipc::{Event, IpcClient, IpcClientError, Request, RequestBody};
+use uuid::Uuid;
 
 pub(crate) mod documents;
 pub(crate) mod listen;
@@ -13,6 +14,12 @@ pub(crate) mod ptt;
 pub(crate) mod search;
 pub(crate) mod task;
 pub(crate) mod voice_ctl;
+
+/// `interrupt`: stop every turn the daemon runs or has queued, and what it is saying.
+pub(crate) async fn interrupt() -> Result<()> {
+    let req = Request::new(Uuid::new_v4().to_string(), RequestBody::InterruptTurn);
+    run_one_shot(req, |_| Ok(())).await
+}
 
 /// Send `req` and hand every event, terminal ones included, to `on_event`.
 /// Returns after `Done`; fails with [`IpcClientError::Daemon`] on `Error`, and when the

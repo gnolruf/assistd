@@ -21,6 +21,10 @@ impl FocusReport for HyprctlFocus {
         Ok(active_window().await?.map(|window| window.context))
     }
 
+    async fn keyboard_focus(&self) -> WmResult<Option<FocusedWindowContext>> {
+        self.focused_context().await
+    }
+
     async fn focused_rect(&self) -> WmResult<Option<Rect>> {
         Ok(active_window().await?.and_then(|window| window.rect))
     }
@@ -66,6 +70,10 @@ fn parse_active_window(window: &Value) -> Option<ActiveWindow> {
             class: text("class"),
             title: text("title"),
             workspace,
+            pid: fields
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|pid| u32::try_from(pid).ok()),
         },
         rect: parse_rect(window),
     })
@@ -106,6 +114,7 @@ mod tests {
             "workspace": {"id": 3, "name": "3"},
             "class": "kitty",
             "title": "shell",
+            "pid": 4711,
         });
         assert_eq!(
             parse_active_window(&focused),
@@ -115,6 +124,7 @@ mod tests {
                     class: Some("kitty".into()),
                     title: Some("shell".into()),
                     workspace: Some("3".into()),
+                    pid: Some(4711),
                 },
                 rect: Some(Rect {
                     x: 100,

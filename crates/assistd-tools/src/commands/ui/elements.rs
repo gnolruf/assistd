@@ -6,10 +6,12 @@ use std::sync::Arc;
 use assistd_accessibility::NodeRef;
 use parking_lot::Mutex;
 
+use super::windows::WindowTarget;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ViewedWindow {
     /// The id it was asked for by.
-    pub(crate) id: String,
+    pub(crate) target: WindowTarget,
     pub(crate) frame: NodeRef,
     pub(crate) app: String,
     pub(crate) title: String,
@@ -113,7 +115,7 @@ mod tests {
 
     fn window(id: &str, frame: &str) -> Arc<ViewedWindow> {
         Arc::new(ViewedWindow {
-            id: id.into(),
+            target: id.parse().expect("a window id"),
             frame: node_ref(":1.7", frame),
             app: "firefox".into(),
             title: "Example".into(),

@@ -11,7 +11,7 @@ use assistd_wm::{Window, WindowId};
 
 /// A window as `ui windows` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WindowTarget {
+pub(crate) enum WindowTarget {
     /// By the compositor's id for it.
     Compositor(WindowId),
     /// The `index`th window, from 1, that the app of process `pid` lists.
@@ -28,7 +28,7 @@ impl fmt::Display for WindowTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct NotAWindowId;
+pub(crate) struct NotAWindowId;
 
 impl FromStr for WindowTarget {
     type Err = NotAWindowId;

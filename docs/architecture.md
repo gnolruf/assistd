@@ -76,7 +76,7 @@ flowchart TB
 | `assistd-tools`  | `Tool` and `Command` traits, registries, `RunTool`, all built-in commands, policy gates.             | `accessibility`, `config`, `embed`, `memory`, `ipc`, `search`, `wm`, `utils`     |
 | `assistd-utils`  | Shared helpers: backoff + `RestartPolicy`, the `backlog` loop that drains stored rows lacking their result, the allowlist of environment variables a child may inherit, tilde expansion, `human_size`, Hugging Face file IDs, binary-content sniffing, non-blocking regular-file open, size-capped HTTP body reads, public-address classification and the `FilteredResolver` that drops non-public DNS answers, `find_program` (a `PATH` lookup that says why a program cannot be run), the chat-template token list and its neutraliser for text and JSON, terminal-safe escaping of daemon-supplied text, child-output line forwarding, `/proc` listener ownership, `ProcessGroup`, `ReadinessCell` for subsystems that start in the background, the `ChildServer` supervisor, and the `pipe_worker` supervisor and pending-reply map the extraction and voice workers run under. | none                                                                             |
 | `assistd-voice`  | `VoiceInput` (Parakeet STT, Silero VAD and wake-phrase keyword spotting through sherpa-onnx) + `VoiceOutput` (sherpa-onnx TTS, played through rodio) + per-sentence `SpeakDecision` + the Hugging Face downloader that caches their models, run in a supervised `voice-worker` child behind daemon-side proxies. | `config`, `ipc`, `utils`                                                         |
-| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools. | `config`, `utils`                                                                |
+| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Input`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, and a virtual keyboard from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`). | `config`, `utils`                                                                |
 
 `utils` sits at the bottom with no internal dependencies; `config`
 and `ipc` build only on it, and most other crates build on those
@@ -2263,8 +2263,9 @@ ended, and the next sentence reopens the device. Tunables live in
 
 What a compositor can do differs from one to the next, so each ability
 is a trait of its own: `WindowControl` (list, focus, move, resize,
-layout), `Launcher` (start a program through the compositor) and
-`FocusReport` (which window has focus, and where it is). `start`
+layout), `Launcher` (start a program through the compositor),
+`FocusReport` (which window has focus, and where it is) and `Input`
+(a keyboard on the user's seat). `start`
 returns an `Abilities` value holding one `Option<Arc<dyn …>>` per
 ability, with the compositor's name and the display server. Code that
 holds an object can call it; code that got `None` has nothing to call,
@@ -2297,6 +2298,36 @@ The i3 and Sway backends keep one command connection and one event
 stream under a supervisor that reconnects with backoff. While it is
 down, their calls fail with `WmError::Disconnected` and the tools say
 the compositor is not connected.
+
+`Input` is the one ability no compositor is named for. `start` asks
+the Wayland registry, and the ability is present when it advertises
+both `zwp_virtual_keyboard_manager_v1` and
+`zwlr_virtual_pointer_manager_v1` (the pointer is only looked for; no
+pointer device is made yet). The Wayland client is behind the
+`wayland` feature, which links `libxkbcommon`.
+
+`Input::keyboard` opens a connection of its own and makes one
+`zwp_virtual_keyboard_v1` on the first seat the compositor lists,
+which is the user's. A `Keyboard` types a text or strikes one `Chord`
+(ctrl, alt and shift with one key; the logo key is left to the
+compositor's bindings). Each key is its modifiers, a press, a release
+and the modifiers cleared, sent together, so no key is ever held
+between two sends and none is left down when a call is cut off.
+Dropping the keyboard destroys the device.
+
+The device starts on the seat's own keymap, read from `wl_keyboard`
+and inverted with `xkbcommon` into a table from keysym to key,
+modifiers and layout; where the seat has no keyboard the keymap is the
+system default. A chord is always struck in the seat keymap, so
+ctrl+c is the key the user's layout has it on. A text the layout can
+type goes the same way. For one it cannot, the device uploads a keymap
+written for the text: its characters, one a key, on the 47 keys that
+type characters on a PC keyboard, so that an app looking at the key
+instead of the character never sees a Tab or an Escape. A longer text
+goes through several such keymaps. The private keymap stays loaded for
+the texts that follow, and the next chord puts the seat keymap back.
+`type_text` asks its caller before each key whether it may still be
+sent, and returns how many were.
 
 ### Accessibility (`assistd-accessibility`)
 
@@ -2343,9 +2374,10 @@ command.
 
 `ui` is a command of `run`, registered for the main agent with
 `tools.ui.enabled` (off by default) and never for a planning turn or a
-sub-agent. It reads and acts through the accessibility bus alone: it
-moves no pointer and sends no key, so it works the same on every
-compositor.
+sub-agent. It reads and acts through the accessibility bus, which
+works the same on every compositor. Where the compositor has the
+`Input` ability it also types, and its help lists `type` and `key`
+only there; it moves no pointer.
 
 `ui` acts as the user, outside the sandbox, so the user grants each app
 before its windows are read. The first `ui tree` of an app in a turn
@@ -2369,7 +2401,7 @@ what its app's name holds (a polkit agent, a pinentry, the prompter of
 a keyring or a wallet, an askpass). `ui windows` lists such a window as
 not readable and `ui tree` refuses it in one line.
 
-`press`, `focus` and `set` do nothing while the user has a prompt of
+`press`, `focus`, `set`, `type` and `key` do nothing while the user has a prompt of
 the daemon to answer. Every `ConfirmRouter` counts its confirmations,
 plan reviews and questions in one `OpenPrompts` for as long as each
 waits, a task run's parked prompt and a spoken one included, and an
@@ -2430,6 +2462,54 @@ names for a press (`click`, `press`, `jump`, `check`, ...): a GTK label
 has eight actions and none of them is one. `set` reads the text back,
 because Firefox accepts the call and changes nothing, and says so when
 the element holds something else.
+
+`ui type <n> <text>` gives the element the focus through the bus, then
+types the text with a keyboard on the user's seat; `ui key <window>
+<chord>` strikes one chord where the focus is in a granted window.
+Firefox and Chrome take text in a page's field only this way. `type`
+refuses an element that is not `editable` now, before anything is
+asked or sent: a number that names a button by mistake would
+otherwise put the text wherever the focus was.
+
+The seat is the user's own, and a key goes to whichever window has the
+focus, so four things hold beside the app's grant. The user is asked
+before an agent's first send of a turn, in a request that is
+`Unattended::Never` with nothing to save: no permission mode and no
+plan's grant answers it, and a task run parks on it. The yes makes the
+agent's keyboard, kept on its `TurnContext` until its run ends.
+
+A compositor matches its key bindings on a virtual keyboard's keys
+before any window gets them, so a chord can run what the user bound to
+it. The user is asked, in a request of the same kind that shows the
+chord, before each shortcut the agent has not struck in the turn:
+`Chord::is_shortcut`, a chord that holds ctrl or alt or strikes a
+function key. A key that typing strikes is not asked about. The user is
+asked because the compositor cannot be: Sway has no call that lists
+its bindings, and `GET_CONFIG` returns the main file as written,
+without its includes or what `bindsym` added since.
+
+Before every key, the target must have the focus, and two reports must
+agree that it has. The window's own `active` state on the accessibility
+bus is one, which Firefox and GTK set only while the keyboard is
+theirs. The compositor's `FocusReport::keyboard_focus` is the other,
+where there is a focus report: it is asked of the compositor on every
+call (Sway reads the tree; the snapshot its events keep does not move
+when something that is no window takes the keyboard), and it must name
+the window (Sway) or its process (Hyprland). No focused window means
+no target has the focus. A launcher on a layer-shell surface fails
+both reports, and an X11 override-redirect window, which Sway's tree
+does not show, fails `active`. A text stops at the first key that would
+go elsewhere, and the result says how many were sent. And the focus is
+the user's to have back: where the compositor moves focus on request,
+the window is focused for each send and the window that had the focus
+before the first one is focused again when the agent's run ends, after
+its keyboard is destroyed. Where it does not, the send waits fifteen
+seconds for the user to focus the window, then fails.
+
+A send waits on an open prompt as `press` does. A call cut off while
+it types leaves a note for the model that some keys may have arrived.
+`assistd interrupt` sends `InterruptTurn`, so the user can bind a
+compositor key that stops the typing from any window.
 
 What a window shows is the app's or the page's text, not the user's.
 A name, a title and an element's text are flattened to one line, cut,

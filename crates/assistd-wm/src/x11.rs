@@ -24,6 +24,10 @@ impl FocusReport for XdotoolFocus {
         Ok(active_window().await?.map(|window| window.context))
     }
 
+    async fn keyboard_focus(&self) -> WmResult<Option<FocusedWindowContext>> {
+        self.focused_context().await
+    }
+
     async fn focused_rect(&self) -> WmResult<Option<Rect>> {
         Ok(active_window().await?.map(|window| window.rect))
     }
@@ -80,6 +84,7 @@ fn parse_active_window(report: &str) -> Option<ActiveWindow> {
             class: class.map(str::to_string),
             title: (!title.is_empty()).then_some(title),
             workspace: None,
+            pid: None,
         },
         rect: Rect {
             x: i32::try_from(x).ok()?,
@@ -106,6 +111,7 @@ mod tests {
                     class: Some("firefox".into()),
                     title: Some("Issues - Mozilla Firefox".into()),
                     workspace: None,
+                    pid: None,
                 },
                 rect: Rect {
                     x: -1910,

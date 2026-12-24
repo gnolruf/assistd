@@ -1339,6 +1339,7 @@ fn window(class: Option<&str>, title: Option<&str>, ws: Option<&str>) -> Focused
         class: class.map(str::to_string),
         title: title.map(str::to_string),
         workspace: ws.map(str::to_string),
+        pid: None,
     }
 }
 

@@ -285,21 +285,22 @@ impl Default for ToolsWriteConfig {
     }
 }
 
-/// The `ui` command, which reads and presses what the user's windows show.
+/// The `ui` command, which reads what the user's windows show, presses it and types into it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct ToolsUiConfig {
     /// Whether `ui` is offered. It reads a window through the session's
     /// accessibility bus and presses what it shows as the user, outside the
-    /// sandbox, once the user has granted the window's app.
+    /// sandbox, once the user has granted the window's app. Where the compositor
+    /// offers a virtual keyboard it also types on the user's seat, asking first.
     pub enabled: bool,
 }
 
 impl DescribeSettings for ToolsUiConfig {
     describe_fields! {
         enabled => (
-            "read and press windows",
-            "Offer ui, which reads the windows of apps you grant and presses what they show"
+            "read, press and type in windows",
+            "Offer ui, which reads the windows of apps you grant, presses what they show and types into them"
         ),
     }
 }

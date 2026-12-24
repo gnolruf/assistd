@@ -148,6 +148,15 @@ pub(crate) async fn read_live_interfaces(
     Ok(interfaces)
 }
 
+pub(crate) async fn read_live_states(
+    bus: &Connection,
+    reference: &NodeRef,
+) -> AccessibilityResult<StateSet> {
+    let accessible: AccessibleProxy<'_> = reference.proxy(bus).await.map_err(read_failed)?;
+    let states = accessible.get_state().await.map_err(read_failed)?;
+    live(StateSet::from_wire(&states))
+}
+
 /// Firefox keeps answering for an element its page has removed, and
 /// accepts actions on it; only the `defunct` state says it is gone.
 fn live(states: StateSet) -> AccessibilityResult<StateSet> {

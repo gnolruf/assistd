@@ -112,7 +112,7 @@
 # writable_paths = ["~/Documents", "~/Downloads"]  # besides tools.scratch.dir
 
 [tools.ui]
-# enabled = false  # true: the `ui` command reads your windows and presses what they show
+# enabled = false  # true: the `ui` command reads your windows, presses what they show and types into them
 
 [memory]
 # enabled = true  # false: no memory tools or recalled context; chats are still saved

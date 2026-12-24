@@ -23,6 +23,8 @@ guides have the config snippets.
   GNOME or KDE custom shortcut for the toggles).
 - Bind `listen-toggle`, `voice-toggle` and `voice-skip` the same way
   if you want them; they act on press only.
+- Bind `interrupt` if you let the model type into your windows
+  (`tools.ui.enabled`): it is the key that stops it.
 
 ## What each compositor offers
 
@@ -31,17 +33,24 @@ windows depends on the compositor, and it is only offered what yours
 can do: `wm` lists the subcommands that work, and is absent where none
 does.
 
-| Session | Window control | Launching | Focus report |
-|---|---|---|---|
-| i3 | yes | yes | yes |
-| Sway | yes | yes | yes |
-| Hyprland | no | no | yes, through `hyprctl` |
-| Another X11 window manager | no | no | yes, with `xdotool` installed |
-| Another Wayland compositor | no | no | no |
+| Session | Window control | Launching | Focus report | Keyboard input |
+|---|---|---|---|---|
+| i3 | yes | yes | yes | no |
+| Sway | yes | yes | yes | yes |
+| Hyprland | no | no | yes, through `hyprctl` | yes |
+| Another X11 window manager | no | no | yes, with `xdotool` installed | no |
+| Another Wayland compositor | no | no | no | where it offers the protocols |
 
 The first three are the values of `compositor.type`, which `auto`
 detects. The last two are what a session gets when it finds none of
 them.
+
+Keyboard input is asked of the compositor, not looked up by its name:
+it is there when the compositor advertises both
+`zwp_virtual_keyboard_manager_v1` and `zwlr_virtual_pointer_manager_v1`,
+as Sway, Hyprland and the other wlroots compositors (river, labwc) do,
+and GNOME and KDE do not.
+`wayland-info | grep virtual` shows what yours advertises.
 
 - **Window control** is `wm list`, `focus`, `move`, `resize`,
   `workspaces`, `outputs` and `layout`.
@@ -49,14 +58,38 @@ them.
   detail on screen instead of offering to.
 - **Focus report** is the focused window in each turn's context,
   `wm active`, and `screenshot --focused`.
+- **Keyboard input** is `ui type` and `ui key`.
 
 `screenshot` of the whole screen or of one monitor needs none of
 these: it runs `maim` on X11 and `grim` on Wayland.
 
-`ui` (with `tools.ui.enabled`) needs none of them either: it reads and
-presses what a window shows through the accessibility bus. On Sway its
-window ids are the ones `wm list` prints; on every other session it
+`ui` (with `tools.ui.enabled`) needs none of them to read and press
+what a window shows: that goes through the accessibility bus. On Sway
+its window ids are the ones `wm list` prints; on every other session it
 lists the windows the apps publish themselves, as `<pid>:<index>`.
+
+With keyboard input, `ui type` and `ui key` send keys from a virtual
+keyboard on your own seat, the one your keyboard is on, so they go to
+whichever window has the focus. You are asked once in a turn before
+the first of them, beside the yes for the app, and no permission mode
+answers that for you. On Sway the window is given the focus for each
+send, and the window that had it gets it back when the turn ends.
+Elsewhere you give the window the focus yourself: a send waits fifteen
+seconds for it, then fails.
+
+Your compositor runs its own key bindings on these keys as it does on
+yours, whichever window has the focus. So you are also asked before
+each chord that holds ctrl or alt or strikes a function key, once in a
+turn for each, and shown the chord: say no to one you have bound.
+Typing, Enter, Tab and the arrow keys are not asked about.
+
+Nothing is sent to a window that does not have the focus. Two things
+must say it has: the window itself, on the accessibility bus, and the
+compositor, where it reports the focus. A launcher or a menu that takes
+the keyboard stops the typing, as another window does.
+
+While the model types, what you type goes to the same window. To stop
+it, press the key you bound to `assistd interrupt`, or Esc in the chat.
 
 ## What the commands do
 
@@ -79,6 +112,10 @@ lists the windows the apps publish themselves, as `<pid>:<index>`.
   exits with an error otherwise; see [wake-word listening](../voice/wake-word.md). **`voice-toggle`** silences or
   resumes spoken replies, and **`voice-skip`** stops the current one;
   both need `[voice.synthesis] enabled = true` to have any effect.
+- **`interrupt`** stops every turn the daemon runs or has queued, a
+  task run included, and what it is saying. A turn that was typing
+  sends no further key, its keyboard is removed, and on Sway the
+  focus goes back.
 - **`assistd tray`** shows a StatusNotifierItem icon (active, sleeping,
   listening, generating, or disconnected) and reconnects if the daemon
   restarts.

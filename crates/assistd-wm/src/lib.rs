@@ -18,6 +18,7 @@ pub mod error;
 mod hyprland;
 #[cfg(feature = "i3")]
 mod i3;
+mod input;
 #[cfg(any(feature = "i3", feature = "sway"))]
 mod ipc_backend;
 mod query;
@@ -25,10 +26,15 @@ mod query;
 pub(crate) mod snapshot;
 #[cfg(feature = "sway")]
 mod sway;
+#[cfg(feature = "wayland")]
+mod wayland;
 mod x11;
 
 pub use display::DisplayServer;
 pub use error::{TransportError, WmError, WmResult};
+pub use input::{Chord, Input, InputError, Key, Keyboard, NamedKey, ParseChordError, SendCheck};
+#[cfg(feature = "wayland")]
+pub use wayland::WaylandFailure;
 
 /// Per-call timeout, so a wedged compositor cannot block a request
 /// indefinitely.
@@ -375,6 +381,8 @@ pub struct FocusedWindowContext {
     /// `_NET_WM_NAME` / `WM_NAME`.
     pub title: Option<String>,
     pub workspace: Option<String>,
+    /// The process that owns the window; `None` where the backend reports none.
+    pub pid: Option<u32>,
 }
 
 /// A rectangle in the display server's layout coordinates, which span
@@ -393,6 +401,7 @@ pub enum Ability {
     WindowControl,
     Launching,
     FocusReport,
+    Input,
 }
 
 impl fmt::Display for Ability {
@@ -401,6 +410,7 @@ impl fmt::Display for Ability {
             Ability::WindowControl => "window control",
             Ability::Launching => "application launching",
             Ability::FocusReport => "focus report",
+            Ability::Input => "keyboard input",
         })
     }
 }
@@ -450,9 +460,13 @@ pub trait Launcher: fmt::Debug + Send + Sync + 'static {
 /// Reporting which window has focus.
 #[async_trait]
 pub trait FocusReport: fmt::Debug + Send + Sync + 'static {
-    /// The focused window and active workspace. `Ok(None)` when nothing
-    /// is focused.
+    /// The focused window and active workspace, as the backend last heard of
+    /// them. `Ok(None)` when nothing is focused.
     async fn focused_context(&self) -> WmResult<Option<FocusedWindowContext>>;
+
+    /// The window that has the keyboard focus now, asked of the compositor on every
+    /// call. `Ok(None)` when no window has it, as while a launcher or a panel does.
+    async fn keyboard_focus(&self) -> WmResult<Option<FocusedWindowContext>>;
 
     /// Where the focused window is on screen. `Ok(None)` when nothing is
     /// focused.
@@ -470,6 +484,7 @@ pub struct Abilities {
     pub windows: Option<Arc<dyn WindowControl>>,
     pub launcher: Option<Arc<dyn Launcher>>,
     pub focus: Option<Arc<dyn FocusReport>>,
+    pub input: Option<Arc<dyn Input>>,
 }
 
 impl Abilities {
@@ -483,6 +498,7 @@ impl Abilities {
             Ability::WindowControl => self.windows.is_some(),
             Ability::Launching => self.launcher.is_some(),
             Ability::FocusReport => self.focus.is_some(),
+            Ability::Input => self.input.is_some(),
         }
     }
 
@@ -493,6 +509,7 @@ impl Abilities {
             windows: None,
             launcher: None,
             focus: None,
+            input: None,
         }
     }
 }
@@ -511,10 +528,24 @@ pub async fn start(
     compositor: Option<Compositor>,
     shutdown: watch::Receiver<bool>,
 ) -> (Abilities, Option<WmHandle>) {
-    match compositor {
+    let (abilities, handle) = match compositor {
         Some(compositor) => connect(compositor, shutdown).await,
         None => (unnamed_session(), None),
+    };
+    (with_input(abilities).await, handle)
+}
+
+#[cfg(feature = "wayland")]
+async fn with_input(mut abilities: Abilities) -> Abilities {
+    if abilities.display == Some(DisplayServer::Wayland) {
+        abilities.input = wayland::input().await;
     }
+    abilities
+}
+
+#[cfg(not(feature = "wayland"))]
+fn with_input(abilities: Abilities) -> std::future::Ready<Abilities> {
+    std::future::ready(abilities)
 }
 
 #[cfg(any(feature = "i3", feature = "sway"))]
