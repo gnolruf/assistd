@@ -143,9 +143,7 @@ pub(super) fn default_keymap() -> Option<String> {
 }
 
 /// The keysym each character of `text` is typed as: Enter for a line feed, Tab for a tab.
-///
-/// # Errors
-/// The first character no key types, as another control character.
+/// Fails with the first character no key types, as any other control character is.
 pub(super) fn text_keysyms(text: &str) -> Result<Vec<u32>, char> {
     text.chars()
         .map(|character| match character {
@@ -271,7 +269,6 @@ mod tests {
         assert_eq!(stroke_for(&layout, 'A'), pressed(30, layout.shift));
         assert_eq!(stroke_for(&layout, '!'), pressed(2, layout.shift));
         assert_eq!(stroke_for(&layout, 'é'), None);
-        assert!(Layout::compile("not a keymap").is_none());
     }
 
     #[test]

@@ -535,7 +535,6 @@ pub async fn start(
     (with_input(abilities).await, handle)
 }
 
-/// `abilities` with the input ability, on a Wayland session that offers it.
 #[cfg(feature = "wayland")]
 async fn with_input(mut abilities: Abilities) -> Abilities {
     if abilities.display == Some(DisplayServer::Wayland) {

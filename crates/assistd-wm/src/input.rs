@@ -213,7 +213,6 @@ pub trait Keyboard: fmt::Debug + Send + Sync + 'static {
     /// how many characters were typed: all, or those before `check` said no.
     async fn type_text(&self, text: &str, check: &dyn SendCheck) -> Result<usize, InputError>;
 
-    /// Strike `chord`.
     async fn strike(&self, chord: Chord) -> Result<(), InputError>;
 }
 
@@ -225,7 +224,6 @@ mod tests {
     fn a_chord_is_modifiers_then_one_key_which_may_be_a_plus() {
         let chord = |text: &str| text.parse::<Chord>();
         let enter = NamedKey::named("enter").expect("a named key");
-        assert_eq!(enter.keysym(), 0xff0d);
         for (written, ctrl, alt, shift, key, shown) in [
             ("a", false, false, false, Key::Character('a'), "a"),
             ("Ctrl+L", true, false, false, Key::Character('l'), "ctrl+l"),

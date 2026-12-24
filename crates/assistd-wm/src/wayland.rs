@@ -63,7 +63,6 @@ pub enum WaylandFailure {
     SetupStopped,
 }
 
-/// What the setup of a keyboard learns from the seat.
 #[derive(Debug, Default)]
 struct SeatSetup {
     has_keyboard: bool,
@@ -129,7 +128,6 @@ impl Dispatch<WlKeyboard, ()> for SeatSetup {
 delegate_noop!(SeatSetup: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(SeatSetup: ZwpVirtualKeyboardV1);
 
-/// The input ability of a compositor that advertises both device protocols.
 #[derive(Debug)]
 struct VirtualDevices;
 

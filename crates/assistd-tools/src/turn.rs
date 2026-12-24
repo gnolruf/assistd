@@ -224,10 +224,9 @@ impl TurnContext {
         }
     }
 
-    /// The same turn for one agent's loop, which alone is told what the user says when
-    /// declining the prompts its tool calls raise, takes the questions they pass up, numbers
-    /// its own sub-agents and `ui` elements, holds its own `ui` grants and keyboard, and has
-    /// no call in flight.
+    /// The same turn for one agent's loop, which alone is told what the user says when declining
+    /// the prompts its tool calls raise and takes the questions they pass up. It has its own
+    /// sub-agent numbers, `ui` elements, grants and keyboard, and no call in flight.
     pub fn for_agent(mut self) -> Self {
         self.decline_messages = DeclineMessages::default();
         self.cut_off_note = CutOffNote::default();

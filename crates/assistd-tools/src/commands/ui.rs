@@ -131,7 +131,6 @@ const WAITED_ON_PROMPT: &str = "ui did nothing: it acts only once the user has a
 #[derive(Debug)]
 pub struct UiCommand {
     client: Arc<AccessibilityClient>,
-    /// The compositor as a message names it.
     compositor: &'static str,
     /// The compositor's window list; `None` where it has none.
     windows: Option<Arc<dyn WindowControl>>,
@@ -143,10 +142,9 @@ pub struct UiCommand {
 }
 
 impl UiCommand {
-    /// A `ui` command over `client` whose windows are those `compositor` lists, or the apps'
-    /// own where it lists none, with listings that fit one result of `output`. It types
-    /// where `compositor` has the input ability. It asks `gate` before reading an app
-    /// `approved_apps` lacks, and acts only while `open_prompts` counts none.
+    /// A `ui` command over `client` and the windows `compositor` lists, typing where it has
+    /// the input ability, with listings that fit one result of `output`. It asks `gate` before
+    /// reading an app `approved_apps` lacks, and acts only while `open_prompts` counts none.
     pub fn new(
         client: Arc<AccessibilityClient>,
         compositor: &Abilities,
@@ -244,7 +242,6 @@ impl UiCommand {
         Ok(CommandOutput::ok(out.into_bytes()).touching([viewed(&window)]))
     }
 
-    /// The window `target` names, once the agent of `turn` may read and act in it.
     async fn granted_window(
         &self,
         turn: &TurnContext,
@@ -550,7 +547,6 @@ impl UiCommand {
         Ok(CommandOutput::ok(line.into_bytes()).touching([viewed(&window)]))
     }
 
-    /// `<op>: …` for keys that were not sent to `window`, or not all of them.
     fn send_error(&self, op: &str, window: &ViewedWindow, error: SendError) -> CommandError {
         let target = window.target;
         match error {
@@ -676,15 +672,12 @@ impl Command for UiCommand {
     }
 }
 
-/// Wait until the user has answered every open prompt, and have the agent told, if its
-/// call is cut off meanwhile, that nothing was done.
 async fn once_no_prompt_is_open(open_prompts: &OpenPrompts, turn: &TurnContext) {
     turn.say_if_cut_off(Some(WAITED_ON_PROMPT.to_owned()));
     open_prompts.all_answered().await;
     turn.say_if_cut_off(None);
 }
 
-/// Whether a key types `character`: a line feed is Enter and a tab is Tab.
 fn is_typable(character: char) -> bool {
     matches!(character, '\n' | '\t') || !character.is_control()
 }
@@ -850,7 +843,6 @@ fn not_editable(number: u32, element: &Element) -> CommandError {
     )
 }
 
-/// `type: …` for an element that did not take the focus before the keys were sent.
 fn unfocusable(number: u32, element: &Element, error: &AccessibilityError) -> CommandError {
     match error {
         AccessibilityError::Refused { .. } | AccessibilityError::NotOffered(_) => {

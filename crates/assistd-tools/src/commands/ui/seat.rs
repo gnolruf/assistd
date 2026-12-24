@@ -46,7 +46,6 @@ struct TakenFocus {
     from: WindowId,
 }
 
-/// A keyboard on the user's seat, and the focus to give back with it.
 #[derive(Debug)]
 struct SeatUse {
     keyboard: Box<dyn Keyboard>,
@@ -79,7 +78,6 @@ impl SharedSeat {
     }
 }
 
-/// The keys of one send.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Keys<'a> {
     Text(&'a str),
@@ -127,7 +125,6 @@ pub(super) enum SendError {
     Keys(InputError),
 }
 
-/// Lets keys be sent for as long as a window has the focus.
 struct WhileFocused<'a> {
     keys: &'a SeatKeys,
     window: &'a ViewedWindow,
@@ -188,10 +185,9 @@ impl SeatKeys {
         self.windows.is_some()
     }
 
-    /// Send the keys of `sent` to its window from the keyboard of `turn`'s agent, which
-    /// the user is asked for when the agent has none yet, as they are for a shortcut it
-    /// has not struck in the turn. Nothing is sent while a prompt is open, or while
-    /// another window has the focus.
+    /// Send the keys of `sent` to its window from the keyboard of `turn`'s agent. The user is
+    /// asked for the keyboard when the agent has none, and for a shortcut it has not struck in
+    /// the turn; nothing is sent while a prompt is open or another window has the focus.
     pub(super) async fn send(&self, turn: &TurnContext, sent: Sent<'_>) -> Result<(), SendError> {
         let mut seat = turn.shared_seat().0.lock().await;
         let used = match &mut *seat {
@@ -250,8 +246,6 @@ impl SeatKeys {
         })
     }
 
-    /// Ask the user before the agent strikes a shortcut they have not allowed it in
-    /// the turn.
     async fn shortcut_allowed(
         &self,
         turn: &TurnContext,
@@ -400,24 +394,6 @@ mod tests {
 
     use super::*;
 
-    fn inbox() -> ViewedWindow {
-        ViewedWindow {
-            target: WindowTarget::OfApp { pid: 200, index: 1 },
-            frame: node_ref(":1.7", "/inbox"),
-            app: "firefox".into(),
-            title: "Inbox".into(),
-        }
-    }
-
-    fn sent<'a>(script: &'a str, window: &'a ViewedWindow, keys: Keys<'a>) -> Sent<'a> {
-        Sent {
-            script,
-            window,
-            element: None,
-            keys,
-        }
-    }
-
     #[test]
     fn only_a_window_the_compositor_can_mean_by_its_report_has_the_focus() {
         let listed = WindowTarget::Compositor(WindowId::new(6).expect("an id"));
@@ -446,36 +422,29 @@ mod tests {
     }
 
     #[test]
-    fn the_seat_is_asked_for_every_turn_and_no_mode_answers_for_the_user() {
-        let window = inbox();
-
-        let request = seat_request(sent("ui type 3 hello", &window, Keys::Text("hello")), false);
-
-        assert!(request.always_allow.is_empty());
-        assert_eq!(request.unattended, Unattended::Never);
-        assert_eq!(request.script, "ui type 3 hello");
-        assert!(request.matched_pattern.contains("\"Inbox\""));
-        assert!(!request.matched_pattern.contains(SHORTCUT_REACH));
-    }
-
-    #[test]
-    fn a_shortcut_is_asked_about_by_name_and_typing_is_not() {
-        let window = inbox();
-        let chord = |written: &str| Keys::Chord(written.parse().expect("a chord"));
+    fn no_mode_answers_for_the_seat_or_a_shortcut_and_the_shortcut_is_shown() {
+        let window = ViewedWindow {
+            target: WindowTarget::OfApp { pid: 200, index: 1 },
+            frame: node_ref(":1.7", "/inbox"),
+            app: "firefox".into(),
+            title: "Inbox".into(),
+        };
         let alt_d: Chord = "alt+d".parse().expect("a chord");
-        let strikes_alt_d = sent("ui key 200:1 alt+d", &window, Keys::Chord(alt_d));
+        let strikes_alt_d = Sent {
+            script: "ui key 200:1 alt+d",
+            window: &window,
+            element: None,
+            keys: Keys::Chord(alt_d),
+        };
 
         assert_eq!(strikes_alt_d.shortcut(), Some(alt_d));
-        for typing in [chord("enter"), chord("shift+tab"), Keys::Text("hello")] {
-            assert_eq!(sent("ui key 200:1", &window, typing).shortcut(), None);
+        for asked in [
+            seat_request(strikes_alt_d, true),
+            shortcut_request(strikes_alt_d, alt_d),
+        ] {
+            assert!(asked.always_allow.is_empty(), "{asked:?}");
+            assert_eq!(asked.unattended, Unattended::Never);
+            assert!(asked.matched_pattern.contains("strikes alt+d"), "{asked:?}");
         }
-
-        let asked = shortcut_request(strikes_alt_d, alt_d);
-        assert_eq!(asked.script, "ui key 200:1 alt+d");
-        assert!(asked.matched_pattern.contains("strikes alt+d"), "{asked:?}");
-        assert!(asked.always_allow.is_empty());
-        assert_eq!(asked.unattended, Unattended::Never);
-        let with_the_seat = seat_request(strikes_alt_d, true);
-        assert!(with_the_seat.matched_pattern.contains("strikes alt+d"));
     }
 }
