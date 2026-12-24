@@ -286,8 +286,6 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
     })
 }
 
-/// What ordinary turns are offered: `run`, `relay`, `raise` and, when there is one,
-/// `remember`.
 fn main_registry(
     run: RunTool,
     relay: RelayTool,

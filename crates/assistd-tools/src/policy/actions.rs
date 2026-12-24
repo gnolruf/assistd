@@ -44,10 +44,9 @@ impl ActionCheck {
         }
     }
 
-    /// Why `action` would fail here: a program not on the search path, a host that is not
-    /// one, an MCP tool `tools` lacks, an app with no launchable desktop entry, an app whose
-    /// windows are never read, or a write directory that is relative or not a directory.
-    /// Blocks on the filesystem.
+    /// Why `action` would fail here: a program not on the search path, a host that is not one,
+    /// an MCP tool `tools` lacks, an app that cannot be launched or whose windows are never
+    /// read, or a write directory that is relative or not one. Blocks on the filesystem.
     pub fn problem(&self, action: &PlannedAction, tools: &ToolRegistry) -> Option<String> {
         match action {
             PlannedAction::Program { program, .. } => self.missing_program(program),

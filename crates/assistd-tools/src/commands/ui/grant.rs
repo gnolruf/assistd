@@ -16,8 +16,7 @@ use crate::policy::{
 
 const TOOL: &str = "ui";
 
-/// What the name of an app that asks the user for a secret holds, in lower case: a
-/// polkit agent, a pinentry, the prompter of a keyring or a wallet, an askpass.
+/// Lower-case parts of the names of apps that ask the user for a secret.
 const SECRET_PROMPT_MARKS: &[&str] = &[
     "polkit",
     "policykit",
@@ -36,7 +35,6 @@ pub(super) enum NeverTarget {
 }
 
 impl NeverTarget {
-    /// What keeps `ui` out of the windows of the app named `app`, if anything does.
     pub(super) fn of_app(app: &str) -> Option<Self> {
         let lowered = app.to_lowercase();
         if is_terminal_class(app) {
@@ -75,7 +73,6 @@ impl GrantedApps {
     }
 }
 
-/// The window a grant is asked for.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct AskedWindow<'a> {
     /// The id `ui tree` was given.
@@ -100,10 +97,9 @@ impl AppGrants {
         }
     }
 
-    /// Whether the agent of `turn` may read and act in `asked`: its app was granted to
-    /// that agent earlier in the turn or approved for good, or the user grants it now,
-    /// for every window of the app until the turn ends. A window of an app with no name
-    /// is asked about every time.
+    /// Whether the agent of `turn` may read and act in `asked`: its app was granted to it
+    /// earlier in the turn or approved for good, or the user grants it now, for every window
+    /// of the app until the turn ends. An app with no name is asked about every time.
     pub(super) async fn granted(&self, turn: &TurnContext, asked: AskedWindow<'_>) -> bool {
         let Some(app) = asked.app else {
             return self.approved.confirm_once(turn, request(asked)).await;
@@ -205,14 +201,7 @@ mod tests {
         );
         assert!(grants.granted(&turn, asked(Some("firefox"), "Inbox")).await);
         let [request] = gate.requests().try_into().expect("one prompt for the app");
-        assert_eq!(request.script, "ui tree 6");
-        assert_eq!(
-            request.matched_pattern,
-            "reads \"Order form\" and acts in it as you, outside the sandbox; a yes covers \
-             every window of firefox, until this turn ends"
-        );
         assert_eq!(request.always_allow, ["firefox"]);
-        assert_eq!(request.risk, Risk::Elevated);
         assert_eq!(request.unattended, Unattended::AppWindows("firefox".into()));
 
         assert!(

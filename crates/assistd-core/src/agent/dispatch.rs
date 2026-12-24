@@ -324,7 +324,6 @@ fn abandoned_tool_result(
     }
 }
 
-/// The result of a `finished` invocation of `call`.
 fn finished_tool_result(
     call: &ToolCall,
     iteration: u32,

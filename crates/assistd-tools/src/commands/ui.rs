@@ -78,8 +78,6 @@ const TREE_USAGE: &str = "ui tree <window>, with an id from ui windows";
 
 const SET_USAGE: &str = "ui set <n> <text>";
 
-/// What the agent is told when an action is cut off while it waits for the user to
-/// answer a prompt.
 const WAITED_ON_PROMPT: &str = "ui did nothing: it acts only once the user has answered every \
     prompt that is open, and one still was. Run it again after the user has answered.";
 
@@ -96,10 +94,9 @@ pub struct UiCommand {
 }
 
 impl UiCommand {
-    /// A `ui` command over `client` whose windows are those `compositor` lists, or
-    /// without one the apps' own, and whose listings fit one result of `output`. It asks
-    /// `gate` before reading an app `approved_apps` lacks, and acts only while
-    /// `open_prompts` counts none.
+    /// A `ui` command over `client` whose windows are those `compositor` lists, or the apps'
+    /// own without one, with listings that fit one result of `output`. It asks `gate` before
+    /// reading an app `approved_apps` lacks, and acts only while `open_prompts` counts none.
     pub fn new(
         client: Arc<AccessibilityClient>,
         compositor: Option<Arc<dyn WindowControl>>,
@@ -175,8 +172,6 @@ impl UiCommand {
         Ok(CommandOutput::ok(out.into_bytes()).touching([viewed(&window)]))
     }
 
-    /// The tree of the window `target` names, once it is known to be one `ui` may read
-    /// and the user has granted its app to the agent of `turn`.
     async fn read_window(
         &self,
         turn: &TurnContext,
@@ -215,8 +210,6 @@ impl UiCommand {
         Ok((Arc::new(window), tree))
     }
 
-    /// Wait until the user has no prompt of the daemon left to answer, so that nothing
-    /// is done in a window while one is open.
     async fn once_no_prompt_is_open(&self, turn: &TurnContext) {
         turn.say_if_cut_off(Some(WAITED_ON_PROMPT.to_owned()));
         self.open_prompts.all_answered().await;
@@ -462,7 +455,6 @@ fn app_label(row: &WindowRow) -> String {
     }
 }
 
-/// Whether `ui tree` can read the window: it has a tree, and is not one `ui` never reads.
 fn is_readable(row: &WindowRow) -> bool {
     row.frame.is_some() && NeverTarget::of_app(&row.app).is_none()
 }
