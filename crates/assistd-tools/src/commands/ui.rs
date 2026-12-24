@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use assistd_accessibility::{
-    AccessibilityClient, AccessibilityError, Node, NodeRef, Tree, WalkLimits, WalkStop,
+    AccessibilityClient, AccessibilityError, Node, NodeRef, State, Tree, WalkLimits, WalkStop,
 };
 use assistd_ipc::Access;
-use assistd_wm::{Window, WindowControl};
+use assistd_wm::{Abilities, Ability, Chord, InputError, Window, WindowControl};
 use async_trait::async_trait;
 use tokio::time::{Instant, timeout_at};
 
@@ -23,15 +23,18 @@ use crate::presentation::{PresentSpec, ReadRoom};
 mod elements;
 mod grant;
 mod lines;
+mod seat;
 mod texts;
 mod windows;
 
 pub(crate) use elements::ListedElements;
 pub(crate) use grant::GrantedApps;
+pub(crate) use seat::SharedSeat;
 
 use elements::{Element, Numbered, Shown, ViewedWindow};
 use grant::{AppGrants, AskedWindow, NeverTarget};
 use lines::{MAX_NAME_CHARS, untrusted_line};
+use seat::{Keys, SeatKeys, SendError, Sent};
 use texts::HeldText;
 use windows::{AppFrames, WindowRow, WindowTarget, app_frames, window_row, window_rows};
 
@@ -52,8 +55,21 @@ const UNNAMED_APP: &str = "-";
 const SYNOPSIS: &str =
     "windows, or ui tree <window>, or ui press|focus|text <n>, or ui set <n> <text>";
 
-const HELP: &str = "Read what a window shows as text, and act on what it shows, through the \
-    session's accessibility bus. Nothing here moves the pointer or sends a key. The user is \
+const KEYS_SYNOPSIS: &str = ", or ui type <n> <text>, or ui key <window> <chord>";
+
+const SUBCOMMAND_NAMES: &str = "windows, tree, press, focus, set, text";
+
+const KEYS_SUBCOMMAND_NAMES: &str = ", type, key";
+
+const READS_AND_ACTS: &str = "Read what a window shows as text, and act on what it shows, \
+    through the session's accessibility bus.";
+
+const SENDS_NO_KEY: &str = " Nothing here moves the pointer or sends a key.";
+
+const SENDS_KEYS: &str = " `type` and `key` send keys from a keyboard on the user's own seat; \
+    nothing else here sends a key, and nothing moves the pointer.";
+
+const SUBCOMMANDS: &str = " The user is \
     asked before the first read of an app's windows in a turn. Terminals and prompts for \
     a password are never read. An action waits while the user has a prompt to answer.\n\
     \n\
@@ -67,16 +83,43 @@ const HELP: &str = "Read what a window shows as text, and act on what it shows, 
     focus <n>         give the element the keyboard focus\n  \
     set <n> <text>    replace the text of an editable element; some apps,\n                    \
     browsers among them, do not take text this way\n  \
-    text <n>          print all the text the element holds\n\
-    \n\
+    text <n>          print all the text the element holds\n";
+
+const KEYS_SUBCOMMANDS: &str = "  \
+    type <n> <text>   focus the editable element, then type the text key by key\n                    \
+    as the user would, for a field `set` does not change, as in\n                    \
+    a browser; a line break in the text is Enter\n  \
+    key <window> <chord>\n                    \
+    strike one key where the focus is in the window: enter, tab,\n                    \
+    escape, backspace, delete, insert, home, end, pageup,\n                    \
+    pagedown, left, right, up, down, space, f1 to f12, or one\n                    \
+    character, with ctrl, alt and shift held as in ctrl+a\n";
+
+const NUMBERS: &str = "\n\
     <window> is an id from `ui windows`. <n> is a number from `ui tree`. An element \
     keeps its number for as long as `ui tree` lists it, and a number works only while \
     its element is in the latest `ui tree` of its window in this turn: read the window \
     again after an action to see what it changed.\n";
 
+const SEAT: &str = "\n\
+    Keys from the user's seat go to whichever window has the focus, so the user is asked \
+    once in a turn before the first `type` or `key`, and nothing is sent while another \
+    window has the focus.";
+
+const FOCUS_IS_MOVED: &str = " The window is given the focus for each send, and the window \
+    that had it gets it back when your turn ends.\n";
+
+const FOCUS_IS_THE_USERS: &str = " Only the user can give the window the focus here: a send \
+    waits a few seconds for it, then fails.\n";
+
 const TREE_USAGE: &str = "ui tree <window>, with an id from ui windows";
 
 const SET_USAGE: &str = "ui set <n> <text>";
+
+const TYPE_USAGE: &str = "ui type <n> <text>, with a number from ui tree";
+
+const KEY_USAGE: &str = "ui key <window> <chord>, with an id from ui windows and a chord \
+    such as enter or ctrl+a";
 
 const WAITED_ON_PROMPT: &str = "ui did nothing: it acts only once the user has answered every \
     prompt that is open, and one still was. Run it again after the user has answered.";
@@ -86,8 +129,12 @@ const WAITED_ON_PROMPT: &str = "ui did nothing: it acts only once the user has a
 #[derive(Debug)]
 pub struct UiCommand {
     client: Arc<AccessibilityClient>,
+    /// The compositor as a message names it.
+    compositor: &'static str,
     /// The compositor's window list; `None` where it has none.
-    compositor: Option<Arc<dyn WindowControl>>,
+    windows: Option<Arc<dyn WindowControl>>,
+    /// What `type` and `key` send with; `None` where the compositor has no input ability.
+    keys: Option<SeatKeys>,
     room: ReadRoom,
     grants: AppGrants,
     open_prompts: OpenPrompts,
@@ -95,29 +142,49 @@ pub struct UiCommand {
 
 impl UiCommand {
     /// A `ui` command over `client` whose windows are those `compositor` lists, or the apps'
-    /// own without one, with listings that fit one result of `output`. It asks `gate` before
-    /// reading an app `approved_apps` lacks, and acts only while `open_prompts` counts none.
+    /// own where it lists none, with listings that fit one result of `output`. It types
+    /// where `compositor` has the input ability. It asks `gate` before reading an app
+    /// `approved_apps` lacks, and acts only while `open_prompts` counts none.
     pub fn new(
         client: Arc<AccessibilityClient>,
-        compositor: Option<Arc<dyn WindowControl>>,
+        compositor: &Abilities,
         output: &PresentSpec,
         gate: Arc<dyn ConfirmationGate>,
         approved_apps: Arc<Approvals>,
         open_prompts: OpenPrompts,
     ) -> Self {
+        let keys = SeatKeys::new(
+            compositor,
+            Arc::clone(&client),
+            Arc::clone(&gate),
+            open_prompts.clone(),
+        );
         Self {
             client,
-            compositor,
+            compositor: compositor.name,
+            windows: compositor.windows.clone(),
+            keys,
             room: ReadRoom::within(output),
             grants: AppGrants::new(gate, approved_apps),
             open_prompts,
         }
     }
 
+    fn keys(&self, op: &str) -> Result<&SeatKeys, CommandError> {
+        self.keys.as_ref().ok_or_else(|| {
+            CommandError::new(
+                2,
+                format_args!("{op}: {} has no {}", self.compositor, Ability::Input),
+                Hint::Available,
+                SUBCOMMAND_NAMES,
+            )
+        })
+    }
+
     /// The compositor's windows, none when it lists none or cannot be asked, and
     /// every frame on the accessibility bus.
     async fn windows(&self, op: &str) -> Result<(Vec<Window>, Vec<AppFrames>), CommandError> {
-        let listed = match &self.compositor {
+        let listed = match &self.windows {
             Some(compositor) => compositor.list_windows().await.unwrap_or_else(|error| {
                 tracing::debug!(target: "assistd::tools", "ui: no window list: {error}");
                 Vec::new()
@@ -164,7 +231,10 @@ impl UiCommand {
         let shown: Vec<Shown> = listed.into_iter().take(fitting).collect();
         let numbers = turn.listed_elements().relist(&window, shown.clone());
 
-        let mut out = format!("window {} ({}): {}\n", window.id, window.app, window.title);
+        let mut out = format!(
+            "window {} ({}): {}\n",
+            window.target, window.app, window.title
+        );
         for (number, element) in numbers.iter().zip(&shown) {
             let _ = writeln!(out, "{number} {}{}", element.label, element.states);
         }
@@ -172,48 +242,54 @@ impl UiCommand {
         Ok(CommandOutput::ok(out.into_bytes()).touching([viewed(&window)]))
     }
 
+    /// The window `target` names, once the agent of `turn` may read and act in it.
+    async fn granted_window(
+        &self,
+        turn: &TurnContext,
+        op: &str,
+        target: WindowTarget,
+    ) -> Result<ViewedWindow, CommandError> {
+        let (listed, frames) = self.windows(op).await?;
+        let row = window_row(target, &listed, &frames).ok_or_else(|| no_window(op, target))?;
+        if let Some(never) = NeverTarget::of_app(&row.app) {
+            return Err(never_target(op, target, never));
+        }
+        let Some(frame) = &row.frame else {
+            return Err(unreadable_window(op, target));
+        };
+        let window = ViewedWindow {
+            target,
+            frame: frame.reference.clone(),
+            app: app_label(&row),
+            title: untrusted_line(&row.title, MAX_NAME_CHARS),
+        };
+        let id = target.to_string();
+        let asked = AskedWindow {
+            id: &id,
+            app: (!row.app.is_empty()).then_some(window.app.as_str()),
+            title: &window.title,
+        };
+        if !self.grants.granted(turn, asked).await {
+            return Err(not_granted(op));
+        }
+        Ok(window)
+    }
+
     async fn read_window(
         &self,
         turn: &TurnContext,
         target: WindowTarget,
     ) -> Result<(Arc<ViewedWindow>, Tree), CommandError> {
-        let (listed, frames) = self.windows("tree").await?;
-        let row = window_row(target, &listed, &frames).ok_or_else(|| no_window(target))?;
-        if let Some(never) = NeverTarget::of_app(&row.app) {
-            return Err(never_read(target, never));
-        }
-        let Some(frame) = &row.frame else {
-            return Err(unreadable_window(target));
-        };
-        let window = ViewedWindow {
-            id: target.to_string(),
-            frame: frame.reference.clone(),
-            app: app_label(&row),
-            title: untrusted_line(&row.title, MAX_NAME_CHARS),
-        };
-        let asked = AskedWindow {
-            id: &window.id,
-            app: (!row.app.is_empty()).then_some(window.app.as_str()),
-            title: &window.title,
-        };
-        if !self.grants.granted(turn, asked).await {
-            return Err(not_granted());
-        }
-        let tree = self
-            .client
-            .tree(&frame.reference, TREE_LIMITS)
-            .await
-            .map_err(|error| match error {
-                AccessibilityError::NodeGone => no_window(target),
-                error => bus_error("tree", &error),
-            })?;
+        let window = self.granted_window(turn, "tree", target).await?;
+        let tree =
+            self.client
+                .tree(&window.frame, TREE_LIMITS)
+                .await
+                .map_err(|error| match error {
+                    AccessibilityError::NodeGone => no_window("tree", target),
+                    error => bus_error("tree", &error),
+                })?;
         Ok((Arc::new(window), tree))
-    }
-
-    async fn once_no_prompt_is_open(&self, turn: &TurnContext) {
-        turn.say_if_cut_off(Some(WAITED_ON_PROMPT.to_owned()));
-        self.open_prompts.all_answered().await;
-        turn.say_if_cut_off(None);
     }
 
     /// At most `max_chars` characters of the text of each element of `tree` that
@@ -309,7 +385,7 @@ impl UiCommand {
                 read_again(&element.window),
             )
         })?;
-        self.once_no_prompt_is_open(turn).await;
+        once_no_prompt_is_open(&self.open_prompts, turn).await;
         self.client
             .do_action(&element.shown.reference, action)
             .await
@@ -323,7 +399,7 @@ impl UiCommand {
         args: &[Word],
     ) -> Result<CommandOutput, CommandError> {
         let (number, element) = one_element(turn, "focus", args)?;
-        self.once_no_prompt_is_open(turn).await;
+        once_no_prompt_is_open(&self.open_prompts, turn).await;
         self.client
             .grab_focus(&element.shown.reference)
             .await
@@ -343,7 +419,7 @@ impl UiCommand {
         };
         let (number, element) = listed_element(turn, "set", number)?;
         let text = words.iter().map(Word::as_str).collect::<Vec<_>>().join(" ");
-        self.once_no_prompt_is_open(turn).await;
+        once_no_prompt_is_open(&self.open_prompts, turn).await;
         self.client
             .set_text(&element.shown.reference, &text)
             .await
@@ -404,6 +480,132 @@ impl UiCommand {
         }
         Ok(CommandOutput::ok(out.into_bytes()).touching([viewed(&element.window)]))
     }
+
+    async fn type_text(
+        &self,
+        turn: &TurnContext,
+        args: &[Word],
+    ) -> Result<CommandOutput, CommandError> {
+        let keys = self.keys("type")?;
+        let with_text = args.split_first().filter(|(_, text)| !text.is_empty());
+        let Some((number, words)) = with_text else {
+            return Err(CommandError::usage(
+                "type takes an element and its text",
+                TYPE_USAGE,
+            ));
+        };
+        let (number, element) = listed_element(turn, "type", number)?;
+        let text = words.iter().map(Word::as_str).collect::<Vec<_>>().join(" ");
+        if let Some(untypable) = text.chars().find(|character| !is_typable(*character)) {
+            return Err(untypable_text(untypable));
+        }
+        let states = self.client.states(&element.shown.reference).await;
+        let states = states.map_err(|error| element_error("type", number, &element, &error))?;
+        if !states.contains(State::Editable) {
+            return Err(not_editable(number, &element));
+        }
+        let script = format!("{NAME} type {number} {text}");
+        let sent = Sent {
+            script: &script,
+            window: &element.window,
+            element: Some(&element.shown.reference),
+            keys: Keys::Text(&text),
+        };
+        match keys.send(turn, sent).await {
+            Ok(()) => Ok(acted("typed into", number, &element)),
+            Err(SendError::Element(error)) => Err(unfocusable(number, &element, &error)),
+            Err(error) => Err(self.send_error("type", &element.window, error)),
+        }
+    }
+
+    async fn key(&self, turn: &TurnContext, args: &[Word]) -> Result<CommandOutput, CommandError> {
+        let keys = self.keys("key")?;
+        let [id, chord] = args else {
+            return Err(CommandError::usage(
+                "key takes a window and one chord",
+                KEY_USAGE,
+            ));
+        };
+        let target: WindowTarget = id.as_str().parse().map_err(|_| {
+            CommandError::usage(format_args!("key: '{id}' is not a window id"), KEY_USAGE)
+        })?;
+        let chord: Chord = chord
+            .as_str()
+            .parse()
+            .map_err(|error| CommandError::usage(format_args!("key: {error}"), KEY_USAGE))?;
+        let window = self.granted_window(turn, "key", target).await?;
+        let script = format!("{NAME} key {target} {chord}");
+        let sent = Sent {
+            script: &script,
+            window: &window,
+            element: None,
+            keys: Keys::Chord(chord),
+        };
+        keys.send(turn, sent)
+            .await
+            .map_err(|error| self.send_error("key", &window, error))?;
+        let line = format!("sent {chord} to window {target} ({})\n", window.app);
+        Ok(CommandOutput::ok(line.into_bytes()).touching([viewed(&window)]))
+    }
+
+    /// `<op>: …` for keys that were not sent to `window`, or not all of them.
+    fn send_error(&self, op: &str, window: &ViewedWindow, error: SendError) -> CommandError {
+        let target = window.target;
+        match error {
+            SendError::Declined => not_granted(op),
+            SendError::NoKeyboard(error) => CommandError::failed(
+                format_args!("{op}: no keyboard could be put on the user's seat: {error}"),
+                Hint::Check,
+                "the compositor connection (see daemon logs)",
+            ),
+            SendError::FocusRefused(error) => CommandError::failed(
+                format_args!(
+                    "{op}: {} did not focus window {target}: {error}",
+                    self.compositor
+                ),
+                Hint::Use,
+                "ui windows to see the ids",
+            ),
+            SendError::Unfocused {
+                told_compositor: true,
+            } => CommandError::failed(
+                format_args!("{op}: window {target} did not take the focus, so nothing was sent"),
+                Hint::Use,
+                read_again(window),
+            ),
+            SendError::Unfocused {
+                told_compositor: false,
+            } => CommandError::failed(
+                format_args!(
+                    "{op}: window {target} does not have the focus, which only the user can \
+                     give it on {}, so nothing was sent",
+                    self.compositor
+                ),
+                Hint::Try,
+                "asking the user to focus the window, then the same command",
+            ),
+            SendError::Element(error) => bus_error(op, &error),
+            SendError::LostFocus { typed } => CommandError::failed(
+                format_args!(
+                    "{op}: window {target} lost the focus after {typed} keys were sent, and \
+                     the rest were not sent"
+                ),
+                Hint::Use,
+                read_again(window),
+            ),
+            SendError::Keys(InputError::Untypable(untypable)) => untypable_text(untypable),
+            SendError::Keys(InputError::NoKey(chord)) => CommandError::failed(
+                format_args!("{op}: the user's keyboard layout has no key for {chord}"),
+                Hint::Try,
+                "another chord",
+            ),
+            SendError::Keys(InputError::Compositor(error)) => CommandError::failed(
+                format_args!("{op}: the keyboard stopped part-way: {error}"),
+                Hint::Use,
+                read_again(window),
+            ),
+        }
+    }
 }
 
 #[async_trait]
@@ -413,14 +615,34 @@ impl Command for UiCommand {
     }
 
     fn summary(&self) -> &'static str {
-        "read what a window shows as text, and press what it shows"
+        if self.keys.is_some() {
+            "read what a window shows as text, press what it shows, and type into it"
+        } else {
+            "read what a window shows as text, and press what it shows"
+        }
     }
 
     fn usage(&self) -> Usage {
-        Usage::new(SYNOPSIS, HELP)
+        let Some(keys) = &self.keys else {
+            return Usage::new(
+                SYNOPSIS,
+                format!("{READS_AND_ACTS}{SENDS_NO_KEY}{SUBCOMMANDS}{NUMBERS}"),
+            );
+        };
+        let focus = if keys.moves_focus() {
+            FOCUS_IS_MOVED
+        } else {
+            FOCUS_IS_THE_USERS
+        };
+        Usage::new(
+            format!("{SYNOPSIS}{KEYS_SYNOPSIS}"),
+            format!(
+                "{READS_AND_ACTS}{SENDS_KEYS}{SUBCOMMANDS}{KEYS_SUBCOMMANDS}{NUMBERS}{SEAT}{focus}"
+            ),
+        )
     }
 
-    /// Window ids, element numbers and the text to set never name files.
+    /// Window ids, element numbers, chords and the text to set or type never name files.
     fn expands_args(&self) -> bool {
         false
     }
@@ -436,14 +658,33 @@ impl Command for UiCommand {
             "focus" => self.focus(&input.turn, rest).await,
             "set" => self.set(&input.turn, rest).await,
             "text" => self.text(&input.turn, rest).await,
+            "type" => self.type_text(&input.turn, rest).await,
+            "key" => self.key(&input.turn, rest).await,
             unknown => Err(CommandError::new(
                 2,
                 format_args!("unknown subcommand '{unknown}'"),
                 Hint::Available,
-                "windows, tree, press, focus, set, text",
+                if self.keys.is_some() {
+                    format!("{SUBCOMMAND_NAMES}{KEYS_SUBCOMMAND_NAMES}")
+                } else {
+                    SUBCOMMAND_NAMES.to_owned()
+                },
             )),
         }
     }
+}
+
+/// Wait until the user has answered every open prompt, and have the agent told, if its
+/// call is cut off meanwhile, that nothing was done.
+async fn once_no_prompt_is_open(open_prompts: &OpenPrompts, turn: &TurnContext) {
+    turn.say_if_cut_off(Some(WAITED_ON_PROMPT.to_owned()));
+    open_prompts.all_answered().await;
+    turn.say_if_cut_off(None);
+}
+
+/// Whether a key types `character`: a line feed is Enter and a tab is Tab.
+fn is_typable(character: char) -> bool {
+    matches!(character, '\n' | '\t') || !character.is_control()
 }
 
 fn app_label(row: &WindowRow) -> String {
@@ -529,7 +770,7 @@ fn listed_element(
         Numbered::Outdated(window) => Err(CommandError::failed(
             format_args!(
                 "{op}: element {number} is not in the latest reading of window {}",
-                window.id
+                window.target
             ),
             Hint::Use,
             read_again(&window),
@@ -548,41 +789,80 @@ fn acted(done: &str, number: u32, element: &Element) -> CommandOutput {
 }
 
 fn read_again(window: &ViewedWindow) -> String {
-    format!("ui tree {} to read the window again", window.id)
+    format!("ui tree {} to read the window again", window.target)
 }
 
-fn no_window(target: WindowTarget) -> CommandError {
+fn no_window(op: &str, target: WindowTarget) -> CommandError {
     CommandError::failed(
-        format_args!("tree: there is no window {target}"),
+        format_args!("{op}: there is no window {target}"),
         Hint::Use,
         "ui windows to see the ids",
     )
 }
 
-fn never_read(target: WindowTarget, never: NeverTarget) -> CommandError {
+fn never_target(op: &str, target: WindowTarget, never: NeverTarget) -> CommandError {
     CommandError::new(
         POLICY_DENIED_EXIT,
-        format_args!("tree: window {target} is {never}, which ui never reads or acts in"),
+        format_args!("{op}: window {target} is {never}, which ui never reads or acts in"),
         Hint::Try,
         "another way to do it, or ask the user to do this step",
     )
 }
 
-fn not_granted() -> CommandError {
+fn not_granted(op: &str) -> CommandError {
     CommandError::new(
         POLICY_DENIED_EXIT,
-        "tree cancelled by user",
+        format_args!("{op} cancelled by user"),
         Hint::Try,
         "a different approach",
     )
 }
 
-fn unreadable_window(target: WindowTarget) -> CommandError {
+fn unreadable_window(op: &str, target: WindowTarget) -> CommandError {
     CommandError::failed(
-        format_args!("tree: window {target} publishes nothing to read"),
+        format_args!("{op}: window {target} publishes nothing to read"),
         Hint::Note,
         "its app is not on the accessibility bus, or lists no such window there",
     )
+}
+
+fn untypable_text(untypable: char) -> CommandError {
+    CommandError::usage(
+        format_args!("type: the text holds {untypable:?}, which no key types"),
+        TYPE_USAGE,
+    )
+}
+
+fn not_editable(number: u32, element: &Element) -> CommandError {
+    CommandError::failed(
+        format_args!(
+            "type: element {number} is {}, which is not editable, so nothing was typed",
+            element.shown.label
+        ),
+        Hint::Use,
+        format_args!(
+            "an element ui tree marks editable, or ui key {} <chord> for a key where the \
+             focus is",
+            element.window.target
+        ),
+    )
+}
+
+/// `type: …` for an element that did not take the focus before the keys were sent.
+fn unfocusable(number: u32, element: &Element, error: &AccessibilityError) -> CommandError {
+    match error {
+        AccessibilityError::Refused { .. } | AccessibilityError::NotOffered(_) => {
+            CommandError::failed(
+                format_args!(
+                    "type: element {number} does not take the focus from the accessibility \
+                     bus, so nothing was typed"
+                ),
+                Hint::Try,
+                format_args!("ui set {number} <text>, which such an app tends to take"),
+            )
+        }
+        error => element_error("type", number, element, error),
+    }
 }
 
 fn element_error(

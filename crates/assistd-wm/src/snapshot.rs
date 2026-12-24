@@ -76,6 +76,7 @@ pub(crate) async fn read_focused_context(snap: &RwLock<Snapshot>) -> Option<Focu
         class: state.focused_class.clone(),
         title: state.focused_title.clone(),
         workspace: state.active_workspace.clone(),
+        pid: None,
     })
 }
 
@@ -114,6 +115,7 @@ mod tests {
             class: Some(class.into()),
             title: Some(title.into()),
             workspace: None,
+            pid: None,
         })
     }
 

@@ -71,6 +71,7 @@ impl StubWm {
             windows: Some(self.clone()),
             launcher: Some(self.clone()),
             focus: Some(self.clone()),
+            input: None,
         }
     }
 

@@ -37,6 +37,10 @@ pub enum TransportError {
     #[cfg(feature = "sway")]
     #[error(transparent)]
     Sway(#[from] swayipc_async::Error),
+
+    #[cfg(feature = "wayland")]
+    #[error(transparent)]
+    Wayland(#[from] crate::wayland::WaylandFailure),
 }
 
 impl WmError {

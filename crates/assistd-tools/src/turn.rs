@@ -13,7 +13,7 @@ use tracing::warn;
 use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, Question, RelayCallId, TaskId};
 use assistd_memory::StoredRelayCall;
 
-use crate::commands::ui::{GrantedApps, ListedElements};
+use crate::commands::ui::{GrantedApps, ListedElements, SharedSeat};
 use crate::policy::{Answer, Approval, ConfirmRouter, ConfirmationRequest, FileScope};
 use crate::{Quarantine, ToolRegistry};
 
@@ -127,6 +127,7 @@ pub struct TurnContext {
     agent_ids: AgentIds,
     listed_elements: ListedElements,
     granted_apps: GrantedApps,
+    shared_seat: SharedSeat,
     call: Option<CallStream>,
     lane: Option<Arc<dyn YieldableLane>>,
     spare_lanes: Option<Arc<dyn SpareLanes>>,
@@ -155,6 +156,7 @@ impl Default for TurnContext {
             agent_ids: AgentIds::default(),
             listed_elements: ListedElements::default(),
             granted_apps: GrantedApps::default(),
+            shared_seat: SharedSeat::default(),
             call: None,
             lane: None,
             spare_lanes: None,
@@ -224,7 +226,8 @@ impl TurnContext {
 
     /// The same turn for one agent's loop, which alone is told what the user says when
     /// declining the prompts its tool calls raise, takes the questions they pass up, numbers
-    /// its own sub-agents and `ui` elements, holds its own `ui` grants, and has no call in flight.
+    /// its own sub-agents and `ui` elements, holds its own `ui` grants and keyboard, and has
+    /// no call in flight.
     pub fn for_agent(mut self) -> Self {
         self.decline_messages = DeclineMessages::default();
         self.cut_off_note = CutOffNote::default();
@@ -232,6 +235,7 @@ impl TurnContext {
         self.agent_ids = AgentIds::default();
         self.listed_elements = ListedElements::default();
         self.granted_apps = GrantedApps::default();
+        self.shared_seat = SharedSeat::default();
         self.call = None;
         self
     }
@@ -310,6 +314,16 @@ impl TurnContext {
 
     pub(crate) fn granted_apps(&self) -> &GrantedApps {
         &self.granted_apps
+    }
+
+    pub(crate) fn shared_seat(&self) -> &SharedSeat {
+        &self.shared_seat
+    }
+
+    /// End the agent's use of the user's seat: take the keyboard `ui` typed with off it,
+    /// and give the focus back to the window it was moved from.
+    pub async fn give_seat_back(&self) {
+        self.shared_seat.give_back().await;
     }
 
     /// Note that a tool call read this machine into the turn's history.

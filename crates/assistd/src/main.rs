@@ -86,6 +86,11 @@ enum Commands {
     /// Report whether TTS is currently enabled at runtime.
     VoiceState,
 
+    /// Stop every turn the daemon is running or has queued, and its
+    /// speech. Bind it to a key to stop an agent that is typing into
+    /// your windows.
+    Interrupt,
+
     /// Open an interactive chat TUI
     #[cfg(feature = "chat")]
     Chat(assistd_chat::ChatArgs),
@@ -194,6 +199,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Commands::VoiceState => {
             voice_ctl::run(|id| Request::new(id, RequestBody::GetVoiceState)).await
         }
+        Commands::Interrupt => client::interrupt().await,
         #[cfg(feature = "chat")]
         Commands::Chat(args) => assistd_chat::run(args).await,
         #[cfg(feature = "chat")]

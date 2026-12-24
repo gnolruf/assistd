@@ -367,6 +367,7 @@ pub(crate) async fn start_or_disconnected<P: IpcProtocol>(
         windows: Some(backend.clone()),
         launcher: Some(backend.clone()),
         focus: Some(backend),
+        input: None,
     };
     (abilities, Some(WmHandle { supervisor_task }))
 }

@@ -16,12 +16,13 @@ use crate::CALL_TIMEOUT;
 use crate::error::{AccessibilityError, AccessibilityResult, Failure};
 use crate::node::{
     ACTION, COMPONENT, EDITABLE_TEXT, HYPERTEXT, Node, NodeRef, TEXT, offers, read_live_interfaces,
-    read_node,
+    read_live_states, read_node,
 };
 use crate::proxies::{
     AccessibleProxy, ActionProxy, BusProxy, ComponentProxy, EditableTextProxy, HyperlinkProxy,
     HypertextProxy, StatusProxy, TextProxy,
 };
+use crate::state::StateSet;
 use crate::walk::{Tree, WalkLimits, walk};
 
 const REGISTRY: &str = "org.a11y.atspi.Registry";
@@ -146,6 +147,11 @@ impl AccessibilityClient {
     /// below it within `limits`.
     pub async fn tree(&self, root: &NodeRef, limits: WalkLimits) -> AccessibilityResult<Tree> {
         walk(&self.bus()?, root, limits).await
+    }
+
+    /// The node's states as they are now.
+    pub async fn states(&self, node: &NodeRef) -> AccessibilityResult<StateSet> {
+        read_live_states(&self.bus()?, node).await
     }
 
     /// Do the action at `index` of the node's [`Node::actions`].

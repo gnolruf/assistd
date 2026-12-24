@@ -80,6 +80,7 @@ fn parse_active_window(report: &str) -> Option<ActiveWindow> {
             class: class.map(str::to_string),
             title: (!title.is_empty()).then_some(title),
             workspace: None,
+            pid: None,
         },
         rect: Rect {
             x: i32::try_from(x).ok()?,
@@ -106,6 +107,7 @@ mod tests {
                     class: Some("firefox".into()),
                     title: Some("Issues - Mozilla Firefox".into()),
                     workspace: None,
+                    pid: None,
                 },
                 rect: Rect {
                     x: -1910,

@@ -14,6 +14,7 @@ options=('!lto')
 depends=(
   'alsa-lib'
   'dbus'
+  'libxkbcommon'
 )
 optdepends=(
   'llama.cpp: provides llama-server (required to run a local LLM backend)'

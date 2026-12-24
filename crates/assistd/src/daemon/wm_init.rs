@@ -46,6 +46,7 @@ pub(super) async fn init(config: &Config, shutdown_tx: &watch::Sender<bool>) -> 
         window_control = abilities.windows.is_some(),
         launching = abilities.launcher.is_some(),
         focus_report = abilities.focus.is_some(),
+        keyboard_input = abilities.input.is_some(),
         "abilities of {}",
         abilities.name
     );
