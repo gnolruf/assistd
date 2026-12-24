@@ -539,6 +539,7 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         sandbox.clone(),
         confirmation_gate.clone(),
     ));
+    let approved_launches = Arc::clone(&approved_apps);
     if let Some(wm) = WmCommand::new(compositor.clone(), confirmation_gate.clone(), approved_apps) {
         commands.register(wm);
     }
@@ -549,6 +550,7 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
             &ui.output,
             confirmation_gate,
             ui.approved_apps,
+            approved_launches,
             ui.open_prompts,
         ));
     }

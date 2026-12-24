@@ -1,5 +1,5 @@
-//! A Wayland client that puts a virtual keyboard on the session's seat, on a compositor
-//! that advertises the virtual keyboard and virtual pointer protocols.
+//! A Wayland client that puts a virtual keyboard on a seat of a compositor that
+//! advertises the virtual keyboard and pointer protocols.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -12,25 +12,30 @@ use async_trait::async_trait;
 use rustix::fs::{MemfdFlags, memfd_create};
 use tokio::sync::Mutex;
 use wayland_client::backend::WaylandError;
-use wayland_client::globals::{BindError, GlobalError, GlobalListContents, registry_queue_init};
+use wayland_client::globals::{
+    BindError, GlobalError, GlobalList, GlobalListContents, registry_queue_init,
+};
 use wayland_client::protocol::wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::{
-    ConnectError, Connection, Dispatch, DispatchError, QueueHandle, WEnum, delegate_noop,
+    ConnectError, Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum,
+    delegate_noop,
 };
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
+use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 
 use crate::input::{Chord, Input, InputError, Key, Keyboard, SendCheck};
 use crate::{WM_IPC_TIMEOUT, WmError, WmResult};
 
 mod keymap;
+#[cfg(feature = "sway")]
+mod pointer;
 
 use keymap::{Layout, Stroke};
-
-const KEYBOARD_MANAGER: &str = "zwp_virtual_keyboard_manager_v1";
-const POINTER_MANAGER: &str = "zwlr_virtual_pointer_manager_v1";
+#[cfg(feature = "sway")]
+pub(crate) use pointer::{VirtualPointer, seat_devices};
 
 /// The `wl_seat` versions bound: from the first whose keyboard can be released.
 const SEAT_VERSIONS: std::ops::RangeInclusive<u32> = 3..=5;
@@ -59,14 +64,25 @@ pub enum WaylandFailure {
     KeymapFile(#[from] io::Error),
     #[error("the seat's keymap does not compile, and neither does the default layout")]
     NoKeymap,
+    #[error("the compositor advertises no such seat")]
+    NoSeat,
     #[error("the setup thread stopped")]
     SetupStopped,
 }
 
+/// One `wl_seat`, as the compositor described it.
+#[derive(Debug, Clone)]
+struct SeenSeat {
+    seat: WlSeat,
+    name: Option<String>,
+    has_keyboard: bool,
+}
+
 #[derive(Debug, Default)]
 struct SeatSetup {
-    has_keyboard: bool,
-    /// The keymap of the seat's own keyboard; `None` until it is sent, and when it
+    /// Every seat the compositor advertises, in its order.
+    seats: Vec<SeenSeat>,
+    /// The keymap of the keyboard last asked for; `None` until it is sent, and when it
     /// could not be read.
     keymap: Option<String>,
 }
@@ -86,17 +102,21 @@ impl Dispatch<WlRegistry, GlobalListContents> for SeatSetup {
 impl Dispatch<WlSeat, ()> for SeatSetup {
     fn event(
         setup: &mut Self,
-        _: &WlSeat,
+        seat: &WlSeat,
         event: wl_seat::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_seat::Event::Capabilities {
-            capabilities: WEnum::Value(capabilities),
-        } = event
-        {
-            setup.has_keyboard = capabilities.contains(Capability::Keyboard);
+        let Some(seen) = setup.seats.iter_mut().find(|seen| seen.seat == *seat) else {
+            return;
+        };
+        match event {
+            wl_seat::Event::Capabilities {
+                capabilities: WEnum::Value(capabilities),
+            } => seen.has_keyboard = capabilities.contains(Capability::Keyboard),
+            wl_seat::Event::Name { name } => seen.name = Some(name),
+            _ => {}
         }
     }
 }
@@ -128,13 +148,95 @@ impl Dispatch<WlKeyboard, ()> for SeatSetup {
 delegate_noop!(SeatSetup: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(SeatSetup: ZwpVirtualKeyboardV1);
 
+/// A connection on which every seat the compositor advertises is bound and described.
+struct Session {
+    connection: Connection,
+    globals: GlobalList,
+    queue: EventQueue<SeatSetup>,
+    setup: SeatSetup,
+}
+
+impl Session {
+    fn open() -> Result<Self, WaylandFailure> {
+        let connection = Connection::connect_to_env()?;
+        let (globals, mut queue) = registry_queue_init::<SeatSetup>(&connection)?;
+        let handle = queue.handle();
+        let seats = globals
+            .contents()
+            .clone_list()
+            .into_iter()
+            .filter(|global| {
+                global.interface == WlSeat::interface().name
+                    && global.version >= *SEAT_VERSIONS.start()
+            })
+            .map(|global| SeenSeat {
+                seat: globals.registry().bind(
+                    global.name,
+                    global.version.min(*SEAT_VERSIONS.end()),
+                    &handle,
+                    (),
+                ),
+                name: None,
+                has_keyboard: false,
+            })
+            .collect();
+        let mut setup = SeatSetup {
+            seats,
+            keymap: None,
+        };
+        queue.roundtrip(&mut setup)?;
+        Ok(Self {
+            connection,
+            globals,
+            queue,
+            setup,
+        })
+    }
+
+    /// The seat the compositor names `name`, or with `None` the first it lists, which
+    /// is the user's.
+    fn seat(&self, name: Option<&str>) -> Result<SeenSeat, WaylandFailure> {
+        let mut seats = self.setup.seats.iter();
+        let seat = match name {
+            Some(name) => seats.find(|seen| seen.name.as_deref() == Some(name)),
+            None => seats.next(),
+        };
+        seat.cloned().ok_or(WaylandFailure::NoSeat)
+    }
+
+    /// A virtual keyboard on `on`, in the layout of the keyboard the seat has, or in
+    /// the default layout where it has none.
+    fn keyboard(&mut self, on: &SeenSeat) -> Result<Device, WaylandFailure> {
+        let handle = self.queue.handle();
+        let manager: ZwpVirtualKeyboardManagerV1 = self.globals.bind(&handle, 1..=1, ())?;
+        if on.has_keyboard {
+            let seat_keyboard = on.seat.get_keyboard(&handle, ());
+            self.queue.roundtrip(&mut self.setup)?;
+            seat_keyboard.release();
+        }
+        let (seat_keymap, layout) = seat_layout(self.setup.keymap.take())?;
+        let mut device = Device {
+            keyboard: manager.create_virtual_keyboard(&on.seat, &handle, ()),
+            connection: self.connection.clone(),
+            seat_keymap,
+            layout,
+            private_keysyms: Vec::new(),
+            seat_keymap_loaded: false,
+            created: Instant::now(),
+        };
+        device.load_seat_keymap()?;
+        self.queue.roundtrip(&mut self.setup)?;
+        Ok(device)
+    }
+}
+
 #[derive(Debug)]
 struct VirtualDevices;
 
 #[async_trait]
 impl Input for VirtualDevices {
     async fn keyboard(&self) -> WmResult<Box<dyn Keyboard>> {
-        let device = on_setup_thread(CREATE, Device::create).await?;
+        let device = on_setup_thread(CREATE, Device::on_user_seat).await?;
         Ok(Box::new(VirtualKeyboard {
             device: Mutex::new(device),
         }))
@@ -158,32 +260,10 @@ struct Device {
 }
 
 impl Device {
-    fn create() -> Result<Self, WaylandFailure> {
-        let connection = Connection::connect_to_env()?;
-        let (globals, mut queue) = registry_queue_init::<SeatSetup>(&connection)?;
-        let handle = queue.handle();
-        let manager: ZwpVirtualKeyboardManagerV1 = globals.bind(&handle, 1..=1, ())?;
-        let seat: WlSeat = globals.bind(&handle, SEAT_VERSIONS, ())?;
-        let mut setup = SeatSetup::default();
-        queue.roundtrip(&mut setup)?;
-        if setup.has_keyboard {
-            let seat_keyboard = seat.get_keyboard(&handle, ());
-            queue.roundtrip(&mut setup)?;
-            seat_keyboard.release();
-        }
-        let (seat_keymap, layout) = seat_layout(setup.keymap.take())?;
-        let mut device = Self {
-            keyboard: manager.create_virtual_keyboard(&seat, &handle, ()),
-            connection,
-            seat_keymap,
-            layout,
-            private_keysyms: Vec::new(),
-            seat_keymap_loaded: false,
-            created: Instant::now(),
-        };
-        device.load_seat_keymap()?;
-        queue.roundtrip(&mut setup)?;
-        Ok(device)
+    fn on_user_seat() -> Result<Self, WaylandFailure> {
+        let mut session = Session::open()?;
+        let seat = session.seat(None)?;
+        session.keyboard(&seat)
     }
 
     fn load_seat_keymap(&mut self) -> Result<(), WaylandFailure> {
@@ -264,12 +344,8 @@ impl Device {
         Ok(strokes.len())
     }
 
-    /// Write what is queued. What the socket does not take now goes with the next write.
     fn flush(&self) -> Result<(), WaylandFailure> {
-        match self.connection.flush() {
-            Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
-            flushed => Ok(flushed?),
-        }
+        flush(&self.connection)
     }
 
     /// The key press for `chord` in the seat's layout: the chord's own modifiers with
@@ -368,9 +444,12 @@ fn advertises_both_devices() -> Result<bool, WaylandFailure> {
     let connection = Connection::connect_to_env()?;
     let (globals, _queue) = registry_queue_init::<SeatSetup>(&connection)?;
     Ok(globals.contents().with_list(|advertised| {
-        [KEYBOARD_MANAGER, POINTER_MANAGER]
-            .iter()
-            .all(|manager| advertised.iter().any(|global| global.interface == *manager))
+        [
+            ZwpVirtualKeyboardManagerV1::interface().name,
+            ZwlrVirtualPointerManagerV1::interface().name,
+        ]
+        .iter()
+        .all(|manager| advertised.iter().any(|global| global.interface == *manager))
     }))
 }
 
@@ -378,13 +457,22 @@ fn advertises_both_devices() -> Result<bool, WaylandFailure> {
 /// no longer than a compositor call may take.
 async fn on_setup_thread<T: Send + 'static>(
     op: &'static str,
-    setup: fn() -> Result<T, WaylandFailure>,
+    setup: impl FnOnce() -> Result<T, WaylandFailure> + Send + 'static,
 ) -> WmResult<T> {
     let done = tokio::time::timeout(WM_IPC_TIMEOUT, tokio::task::spawn_blocking(setup))
         .await
         .map_err(|_| WmError::Timeout(WM_IPC_TIMEOUT))?;
     done.unwrap_or(Err(WaylandFailure::SetupStopped))
         .map_err(|failure| WmError::ipc(op, failure))
+}
+
+/// Write what is queued on `connection`. What the socket does not take now goes with
+/// the next write.
+fn flush(connection: &Connection) -> Result<(), WaylandFailure> {
+    match connection.flush() {
+        Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        flushed => Ok(flushed?),
+    }
 }
 
 /// The seat's keymap with its layout, or the default layout's when the seat sent none

@@ -1,18 +1,28 @@
 //! Sway IPC protocol over `swayipc-async`. A
 //! view's app is its `app_id`, or its XWayland `class` when it has none.
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use futures_util::StreamExt;
 use swayipc_async::{
     Connection, Event, EventStream, EventType, Node, NodeType, WindowChange, WindowEvent,
     WorkspaceChange,
 };
+use tokio::sync::watch;
 
-use crate::ipc_backend::{IpcEvent, IpcProtocol, NodeIdentity, OpLabels};
+use crate::ipc_backend::{self, IpcBackend, IpcEvent, IpcProtocol, NodeIdentity, OpLabels};
 use crate::snapshot::WindowChangeKind;
 use crate::{
-    DisplayServer, OutputInfo, Rect, TransportError, Window, WindowId, WmError, WmResult,
-    WorkspaceInfo,
+    Abilities, DisplayServer, OutputInfo, OwnSeat, Rect, TransportError, Window, WindowId, WmError,
+    WmHandle, WmResult, WorkspaceInfo,
 };
+
+#[cfg(test)]
+mod fixture;
+mod output;
+#[cfg(feature = "wayland")]
+mod seat;
 
 pub(crate) struct SwayIpc;
 
@@ -46,6 +56,10 @@ impl IpcProtocol for SwayIpc {
 
     async fn next_event(events: &mut EventStream) -> Option<Result<IpcEvent, TransportError>> {
         Some(events.next().await?.map(ipc_event).map_err(Into::into))
+    }
+
+    fn literal(action: &str) -> Cow<'_, str> {
+        Cow::Owned(with_literal_dollars(action))
     }
 
     async fn run_command(
@@ -138,6 +152,26 @@ impl IpcProtocol for SwayIpc {
     }
 }
 
+/// Start the Sway backend and hand out its abilities: those every IPC backend has, a
+/// headless output, and a seat of the agent's own.
+pub(crate) async fn start(shutdown: watch::Receiver<bool>) -> (Abilities, Option<WmHandle>) {
+    let (backend, mut abilities, handle) =
+        ipc_backend::start_or_disconnected(SwayIpc, shutdown).await;
+    abilities.own_output = Some(Arc::new(output::SwayOutputs::new(Arc::clone(&backend))));
+    abilities.own_seat = own_seat(backend);
+    (abilities, Some(handle))
+}
+
+#[cfg(feature = "wayland")]
+fn own_seat(backend: Arc<IpcBackend<SwayIpc>>) -> Option<Arc<dyn OwnSeat>> {
+    Some(Arc::new(seat::SwaySeat::new(backend)))
+}
+
+#[cfg(not(feature = "wayland"))]
+fn own_seat(_backend: Arc<IpcBackend<SwayIpc>>) -> Option<Arc<dyn OwnSeat>> {
+    None
+}
+
 fn ipc_event(event: Event) -> IpcEvent {
     match event {
         Event::Window(window) => focus_change(&window).unwrap_or(IpcEvent::Ignored),
@@ -202,40 +236,43 @@ fn sway_id(raw: i64) -> Option<WindowId> {
     u64::try_from(raw).ok().and_then(WindowId::new)
 }
 
+/// `action` as Sway must be sent it to read each `$` as written: in every argument of a
+/// command Sway replaces `$name` by a config variable and `$$` by `$`, and leaves a `$`
+/// after a single `\` alone. Not for a criteria head, where Sway replaces nothing.
+fn with_literal_dollars(action: &str) -> String {
+    let mut literal = String::with_capacity(action.len());
+    let mut last_two = [' ', ' '];
+    for next in action.chars() {
+        let is_left_alone = last_two[1] == '\\' && last_two[0] != '\\';
+        if next == '$' && !is_left_alone {
+            literal.push('$');
+        }
+        literal.push(next);
+        last_two = [last_two[1], next];
+    }
+    literal
+}
+
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
-
+    use super::fixture::{node, view};
     use super::*;
 
-    fn node(id: i64, node_type: &str, name: &str, nodes: &[Value]) -> Value {
-        let rect = json!({ "x": 0, "y": 0, "width": 0, "height": 0 });
-        json!({
-            "id": id,
-            "name": name,
-            "type": node_type,
-            "border": "none",
-            "current_border_width": 0,
-            "layout": "splith",
-            "orientation": "horizontal",
-            "rect": rect,
-            "window_rect": rect,
-            "deco_rect": rect,
-            "geometry": rect,
-            "urgent": false,
-            "focused": false,
-            "focus": [],
-            "nodes": nodes,
-            "floating_nodes": [],
-            "sticky": false,
-        })
-    }
-
-    fn view(id: i64, app_id: &str, title: &str) -> Value {
-        let mut view = node(id, "con", title, &[]);
-        view["app_id"] = json!(app_id);
-        view["pid"] = json!(id);
-        view
+    #[test]
+    fn a_dollar_is_sent_as_sway_reads_one() {
+        for (action, sent) in [
+            (
+                r#"exec "xdg-open '/tmp/a$term'""#,
+                r#"exec "xdg-open '/tmp/a$$term'""#,
+            ),
+            (r#"workspace "$ws1""#, r#"workspace "$$ws1""#),
+            (r#"exec "echo $$ $""#, r#"exec "echo $$$$ $$""#),
+            (r#"exec "echo 'a\$term'""#, r#"exec "echo 'a\$term'""#),
+            (r#"exec "echo 'a\\$term'""#, r#"exec "echo 'a\\$$term'""#),
+            (r#"exec "echo '$\$$'""#, r#"exec "echo '$$\$$$'""#),
+        ] {
+            assert_eq!(with_literal_dollars(action), sent, "{action}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Connection machinery shared by the i3 and Sway backends: a timed command socket, an event
 //! socket feeding the focus snapshot, and a reconnecting supervisor over [`IpcProtocol`].
 
+use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -11,7 +12,8 @@ use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tokio::task::JoinHandle;
 
 use crate::criteria::{
-    format_exec, format_focus, format_layout, format_move_to_workspace, format_resize_width,
+    FOCUS, format_exec, format_for_window, format_layout, format_move_to_workspace,
+    format_resize_width,
 };
 use crate::snapshot::{self, Snapshot, WindowChangeKind};
 use crate::{
@@ -64,6 +66,11 @@ pub(crate) trait IpcProtocol: Send + Sync + Sized + 'static {
     fn next_event(
         events: &mut Self::Events,
     ) -> impl Future<Output = Option<Result<IpcEvent, TransportError>>> + Send;
+
+    /// `action` as a command must hold it for the compositor to read it as written.
+    fn literal(action: &str) -> Cow<'_, str> {
+        Cow::Borrowed(action)
+    }
 
     /// The inner error is the compositor's message for the first
     /// command it rejected.
@@ -171,7 +178,7 @@ impl<P: IpcProtocol> IpcBackend<P> {
     /// Anything but a completed exchange (a timeout, a transport error, a
     /// panic, or this future being dropped) drops the connection and wakes
     /// the supervisor to reconnect.
-    async fn with_conn<T, E: Into<TransportError>>(
+    pub(crate) async fn with_conn<T, E: Into<TransportError>>(
         &self,
         op_label: &'static str,
         op: impl AsyncFnOnce(&mut P::Cmd) -> Result<T, E>,
@@ -196,12 +203,23 @@ impl<P: IpcProtocol> IpcBackend<P> {
         }
     }
 
-    async fn run_command(&self, payload: &str) -> WmResult<()> {
+    /// Run `action`, on `window` alone when one is given. The criteria head is made here
+    /// from the window's id, so `action` holds none.
+    pub(crate) async fn run_command(
+        &self,
+        window: Option<&WindowId>,
+        action: &str,
+    ) -> WmResult<()> {
+        let payload = |action: &str| match window {
+            Some(window) => format_for_window(window, action),
+            None => action.to_owned(),
+        };
+        let sent = payload(&P::literal(action));
         self.with_conn(P::OPS.run_command, async |conn| {
-            P::run_command(conn, payload).await
+            P::run_command(conn, &sent).await
         })
         .await?
-        .map_err(|e| WmError::Rejected(format!("{payload}: {e}")))
+        .map_err(|e| WmError::Rejected(format!("{}: {e}", payload(action))))
     }
 
     /// Drive one event stream. Returns `true` when the caller should
@@ -253,11 +271,11 @@ impl<P: IpcProtocol> IpcBackend<P> {
 #[async_trait]
 impl<P: IpcProtocol> WindowControl for IpcBackend<P> {
     async fn focus(&self, window: &WindowId) -> WmResult<()> {
-        self.run_command(&format_focus(window)).await
+        self.run_command(Some(window), FOCUS).await
     }
 
     async fn move_to_workspace(&self, window: &WindowId, workspace: &WorkspaceId) -> WmResult<()> {
-        self.run_command(&format_move_to_workspace(window, workspace))
+        self.run_command(Some(window), &format_move_to_workspace(workspace))
             .await
     }
 
@@ -286,19 +304,20 @@ impl<P: IpcProtocol> WindowControl for IpcBackend<P> {
         direction: ResizeDir,
         pixels: u32,
     ) -> WmResult<()> {
-        self.run_command(&format_resize_width(window, direction, pixels))
+        self.run_command(Some(window), &format_resize_width(direction, pixels))
             .await
     }
 
     async fn set_layout(&self, layout: Layout) -> WmResult<()> {
-        self.run_command(&format_layout(layout)).await
+        self.run_command(None, &format_layout(layout)).await
     }
 }
 
 #[async_trait]
 impl<P: IpcProtocol> Launcher for IpcBackend<P> {
     async fn exec(&self, workspace: Option<&WorkspaceId>, command: &ExecCommand) -> WmResult<()> {
-        self.run_command(&format_exec(workspace, command)).await
+        self.run_command(None, &format_exec(workspace, command))
+            .await
     }
 
     fn is_connected(&self) -> bool {
@@ -368,11 +387,11 @@ struct Connection<P: IpcProtocol> {
 }
 
 /// Start `protocol`'s backend and supervisor, disconnected when the first
-/// connect fails, and hand out every ability the backend has.
+/// connect fails, and hand out the backend with every ability the protocols share.
 pub(crate) async fn start_or_disconnected<P: IpcProtocol>(
     protocol: P,
     shutdown: watch::Receiver<bool>,
-) -> (Abilities, Option<WmHandle>) {
+) -> (Arc<IpcBackend<P>>, Abilities, WmHandle) {
     let (backend, supervisor_task) = IpcBackend::start(protocol, shutdown).await;
     if backend.is_connected() {
         tracing::info!(target: "assistd::wm", "{} backend connected", P::NAME);
@@ -382,10 +401,12 @@ pub(crate) async fn start_or_disconnected<P: IpcProtocol>(
         display: Some(P::DISPLAY),
         windows: Some(backend.clone()),
         launcher: Some(backend.clone()),
-        focus: Some(backend),
+        focus: Some(backend.clone()),
         input: None,
+        own_seat: None,
+        own_output: None,
     };
-    (abilities, Some(WmHandle { supervisor_task }))
+    (backend, abilities, WmHandle { supervisor_task })
 }
 
 async fn supervise<P: IpcProtocol>(
@@ -648,17 +669,17 @@ mod tests {
         })
         .await;
         assert!(matches!(
-            backend.run_command("nop").await,
+            backend.run_command(None, "nop").await,
             Err(WmError::Disconnected)
         ));
 
         let (_second_stream, events_rx) = mpsc::unbounded_channel();
         connections_tx.send(events_rx).unwrap();
         wait_until("the supervisor reconnects", || backend.is_connected()).await;
-        backend.run_command("nop").await.unwrap();
+        backend.run_command(None, "nop").await.unwrap();
 
         assert!(matches!(
-            backend.run_command("break").await,
+            backend.run_command(None, "break").await,
             Err(WmError::Ipc { .. })
         ));
         assert!(!backend.is_connected());
@@ -683,14 +704,14 @@ mod tests {
         let (backend, supervisor) = IpcBackend::start(protocol, shutdown_rx).await;
 
         let cancelled =
-            tokio::time::timeout(Duration::from_millis(1), backend.run_command("hang")).await;
+            tokio::time::timeout(Duration::from_millis(1), backend.run_command(None, "hang")).await;
         assert!(cancelled.is_err());
         assert!(!backend.is_connected());
 
         let (_second_stream, events_rx) = mpsc::unbounded_channel();
         connections_tx.send(events_rx).unwrap();
         wait_until("the supervisor reconnects", || backend.is_connected()).await;
-        backend.run_command("nop").await.unwrap();
+        backend.run_command(None, "nop").await.unwrap();
 
         shutdown_tx.send(true).unwrap();
         supervisor.await.unwrap();

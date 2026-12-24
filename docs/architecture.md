@@ -76,7 +76,7 @@ flowchart TB
 | `assistd-tools`  | `Tool` and `Command` traits, registries, `RunTool`, all built-in commands, policy gates.             | `accessibility`, `config`, `embed`, `memory`, `ipc`, `search`, `wm`, `utils`     |
 | `assistd-utils`  | Shared helpers: backoff + `RestartPolicy`, the `backlog` loop that drains stored rows lacking their result, the allowlist of environment variables a child may inherit, tilde expansion, `human_size`, Hugging Face file IDs, binary-content sniffing, non-blocking regular-file open, size-capped HTTP body reads, public-address classification and the `FilteredResolver` that drops non-public DNS answers, `find_program` (a `PATH` lookup that says why a program cannot be run), the chat-template token list and its neutraliser for text and JSON, terminal-safe escaping of daemon-supplied text, child-output line forwarding, `/proc` listener ownership, `ProcessGroup`, `ReadinessCell` for subsystems that start in the background, the `ChildServer` supervisor, and the `pipe_worker` supervisor and pending-reply map the extraction and voice workers run under. | none                                                                             |
 | `assistd-voice`  | `VoiceInput` (Parakeet STT, Silero VAD and wake-phrase keyword spotting through sherpa-onnx) + `VoiceOutput` (sherpa-onnx TTS, played through rodio) + per-sentence `SpeakDecision` + the Hugging Face downloader that caches their models, run in a supervised `voice-worker` child behind daemon-side proxies. | `config`, `ipc`, `utils`                                                         |
-| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Input`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, and a virtual keyboard from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`). | `config`, `utils`                                                                |
+| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Input`, `OwnSeat`, `HeadlessOutputs`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, a virtual keyboard from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`), and on Sway a seat and a headless output for the agent alone. | `config`, `utils`                                                                |
 
 `utils` sits at the bottom with no internal dependencies; `config`
 and `ipc` build only on it, and most other crates build on those
@@ -1601,11 +1601,12 @@ A script then runs in the bubblewrap
 sandbox, with all of `$HOME` read-only when it was classified
 read-only; tools never run unsandboxed, so when `bwrap` is missing (or
 `tools.bash.sandbox = "none"`) the model is offered no tools at all and
-clients are told why. `wm open` is the one way out of the sandbox: it
-launches an installed desktop entry as the user, through the compositor's
-`exec` (optionally on a given workspace), so the model picks only which
-entry, a working directory, and the files or URLs the entry's `Exec`
-field codes accept, never a command line. Given a file in place of the
+clients are told why. `wm open`, and `ui open` with it, is the one way
+out of the sandbox: it launches an installed desktop entry as the user,
+through the compositor's `exec` (optionally on a given workspace), so
+the model picks only which entry, a working directory, and the files or
+URLs the entry's `Exec` field codes accept, never a command line.
+Given a file in place of the
 entry, it launches the user's default application for the file's type,
 read from the shared MIME database, `mimeapps.list` and
 `mimeinfo.cache`; while replies are read aloud, the model is told to put
@@ -2505,6 +2506,37 @@ the window is focused for each send and the window that had the focus
 before the first one is focused again when the agent's run ends, after
 its keyboard is destroyed. Where it does not, the send waits fifteen
 seconds for the user to focus the window, then fails.
+
+On Sway the agent has a seat of its own (`OwnSeat`), and `type` and
+`key` send from it unless the call says `--seat shared`. The backend
+makes the seat with the one `seat` command the daemon ever sends, at
+start, and binds a virtual keyboard and a virtual pointer to its
+`wl_seat` for as long as an agent's run holds them, one run at a time.
+The seat's focus is not the user's, so the first send asks nothing
+beside the app's grant; a shortcut is still asked about, because Sway
+runs its bindings on that keyboard's keys too. The pointer gives the
+window the seat's focus by moving into it, or by a click on its left
+border where motion does not, and never by a click inside it. `[con_id]
+focus` is not used: it moves the user's focus.
+
+Any later `seat` command has Sway sort every device again, the virtual
+ones onto the default seat, where a key would go to the user's focused
+window. So before every key the backend reads `get_seats` and sends
+only while each seat holds the devices it held when the agent's were
+made and the agent's seat has the window focused. An app that does
+not know the seat (one started before the seat was made, as a rule)
+gets the focus and no key, and no report says so: `type` reads the
+element's text back after the first stretch of plain text, and fails,
+naming the shared seat, when nothing changed.
+
+`ui open` launches as `wm open` does, behind the same confirmation and
+approvals, and on Sway onto an output of the agent's own unless the
+call says `--output user`. `HeadlessOutputs::create` adds a headless
+output, reads its name back and sets its size; the launch runs behind
+an `assign` and a `for_window` move that match the shell which becomes
+the program, since a user's own `assign` wins over the first. The
+output is the run's, kept on its `TurnContext`, and unplugged when the
+run ends; Sway moves its windows to another output.
 
 A send waits on an open prompt as `press` does. A call cut off while
 it types leaves a note for the model that some keys may have arrived.

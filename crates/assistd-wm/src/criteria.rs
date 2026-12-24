@@ -3,6 +3,8 @@
 
 use crate::{ExecCommand, Layout, ResizeDir, WindowId, WorkspaceId};
 
+pub const FOCUS: &str = "focus";
+
 /// Escape `\` and `"` inside a quoted criteria value. Backslashes go
 /// first so the ones inserted before quotes aren't doubled.
 pub fn escape_for_criteria(value: &str) -> String {
@@ -17,28 +19,19 @@ pub fn format_workspace_target(workspace: &WorkspaceId) -> String {
     }
 }
 
-/// Focuses `window`.
-pub fn format_focus(window: &WindowId) -> String {
-    format!(r#"[con_id="{}"] focus"#, window.get())
+/// `action` for `window` alone, behind a criteria head that names it.
+pub fn format_for_window(window: &WindowId, action: &str) -> String {
+    format!(r#"[con_id="{}"] {action}"#, window.get())
 }
 
-/// Moves `window`'s container to `workspace`.
-pub fn format_move_to_workspace(window: &WindowId, workspace: &WorkspaceId) -> String {
-    format!(
-        r#"[con_id="{}"] move container to {}"#,
-        window.get(),
-        format_workspace_target(workspace)
-    )
+/// Moves a window's container to `workspace`.
+pub fn format_move_to_workspace(workspace: &WorkspaceId) -> String {
+    format!("move container to {}", format_workspace_target(workspace))
 }
 
-/// Grows or shrinks `window`'s width by `pixels`.
-pub fn format_resize_width(window: &WindowId, direction: ResizeDir, pixels: u32) -> String {
-    format!(
-        r#"[con_id="{}"] resize {} width {} px or 0 ppt"#,
-        window.get(),
-        direction.as_str(),
-        pixels,
-    )
+/// Grows or shrinks a window's width by `pixels`.
+pub fn format_resize_width(direction: ResizeDir, pixels: u32) -> String {
+    format!("resize {} width {pixels} px or 0 ppt", direction.as_str())
 }
 
 /// Acts on the focused container.

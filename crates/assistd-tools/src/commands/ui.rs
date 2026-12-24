@@ -9,13 +9,17 @@ use assistd_accessibility::{
     AccessibilityClient, AccessibilityError, Node, NodeRef, State, Tree, WalkLimits, WalkStop,
 };
 use assistd_ipc::Access;
-use assistd_wm::{Abilities, Ability, Chord, InputError, Window, WindowControl};
+use assistd_wm::{
+    Abilities, Ability, Chord, HeadlessOutputs, InputError, Launcher, SeatError, Window,
+    WindowControl, WmError,
+};
 use async_trait::async_trait;
 use tokio::time::{Instant, timeout_at};
 
 use crate::TurnContext;
 use crate::chain::Word;
 use crate::command::{Command, CommandError, CommandInput, CommandOutput, Hint, Usage};
+use crate::commands::wm::{LaunchSite, Launches, OpenArgs};
 use crate::exec::POLICY_DENIED_EXIT;
 use crate::policy::{Approvals, ConfirmationGate, OpenPrompts};
 use crate::presentation::{PresentSpec, ReadRoom};
@@ -23,17 +27,22 @@ use crate::presentation::{PresentSpec, ReadRoom};
 mod elements;
 mod grant;
 mod lines;
+mod output;
+mod own_seat;
 mod seat;
 mod texts;
 mod windows;
 
 pub(crate) use elements::ListedElements;
 pub(crate) use grant::GrantedApps;
+pub(crate) use output::OwnOutput;
+pub(crate) use own_seat::OwnSeatUse;
 pub(crate) use seat::SharedSeat;
 
 use elements::{Element, Numbered, Shown, ViewedWindow};
 use grant::{AppGrants, AskedWindow, NeverTarget};
 use lines::{MAX_NAME_CHARS, untrusted_line};
+use own_seat::{OwnSeatKeys, OwnSendError};
 use seat::{Keys, SeatKeys, SendError, Sent};
 use texts::HeldText;
 use windows::{AppFrames, WindowRow, WindowTarget, app_frames, window_row, window_rows};
@@ -57,9 +66,18 @@ const SYNOPSIS: &str =
 
 const KEYS_SYNOPSIS: &str = ", or ui type <n> <text>, or ui key <window> <chord>";
 
+const KEYS_SYNOPSIS_BY_SEAT: &str =
+    ", or ui type [--seat shared] <n> <text>, or ui key [--seat shared] <window> <chord>";
+
+const OPEN_SYNOPSIS: &str = ", or ui open <app|file> [file|url...]";
+
+const OPEN_SYNOPSIS_BY_OUTPUT: &str = ", or ui open [--output user] <app|file> [file|url...]";
+
 const SUBCOMMAND_NAMES: &str = "windows, tree, press, focus, set, text";
 
 const KEYS_SUBCOMMAND_NAMES: &str = ", type, key";
+
+const OPEN_SUBCOMMAND_NAME: &str = ", open";
 
 const READS_AND_ACTS: &str = "Read what a window shows as text, and act on what it shows, \
     through the session's accessibility bus.";
@@ -68,6 +86,10 @@ const SENDS_NO_KEY: &str = " Nothing here moves the pointer or sends a key.";
 
 const SENDS_KEYS: &str = " `type` and `key` send keys from a keyboard on the user's own seat; \
     nothing else here sends a key, and nothing moves the pointer.";
+
+const SENDS_KEYS_FROM_OWN_SEAT: &str = " `type` and `key` send keys from a keyboard on a seat \
+    of your own, or with `--seat shared` from one on the user's seat; nothing else here sends \
+    a key, and nothing moves the user's pointer.";
 
 const SUBCOMMANDS: &str = " The user is \
     asked before the first read of an app's windows in a turn. Terminals and prompts for \
@@ -95,6 +117,13 @@ const KEYS_SUBCOMMANDS: &str = "  \
     pagedown, left, right, up, down, space, f1 to f12, or one\n                    \
     character, with ctrl, alt and shift held as in ctrl+a\n";
 
+const OPEN_SUBCOMMAND: &str = "  \
+    open <app|file> [file|url...]\n                    \
+    launch an installed application by its desktop id, as in\n                    \
+    ui open firefox https://example.org, or open a file in the\n                    \
+    user's default application for it; the user confirms the\n                    \
+    launch, and the window shows in `ui windows` once it is up\n";
+
 const NUMBERS: &str = "\n\
     <window> is an id from `ui windows`. <n> is a number from `ui tree`. An element \
     keeps its number for as long as `ui tree` lists it, and a number works only while \
@@ -108,8 +137,33 @@ const SEAT: &str = "\n\
     alt or strikes a function key, so they are asked before each such chord too: strike \
     one only where `press`, `set` and `type` do not do the same.";
 
+const OWN_SEAT: &str = "\n\
+    Keys go out from a seat of your own, whose focus and pointer the user's seat does not \
+    share: the user keeps working while you type, and is not asked. Your seat's pointer \
+    gives the window the focus, which it can only in a window that an output shows. An app \
+    takes keys from your seat only if it was started after the seat was made, and a few apps \
+    never do: when a field holds after `type` what it held before, `type` fails and says so. \
+    Then, and for a window no output shows, put `--seat shared` after `type` or `key` to \
+    send from a keyboard on the user's seat instead.\n\
+    \n\
+    Keys from the user's seat go to whichever window has the focus, so the user is asked \
+    once in a turn before the first send from it, and nothing is sent while another window \
+    has the focus. On either seat the user's compositor may have bound a chord that holds \
+    ctrl or alt or strikes a function key, so they are asked before each such chord: strike \
+    one only where `press`, `set` and `type` do not do the same.";
+
+const OWN_OUTPUT: &str = "\n\
+    A window `open` launches goes to an output of your own, which no monitor shows: the \
+    user's screen does not change, and you read and act in the window as in any other. \
+    `open --output user` puts it on the user's focused workspace instead, for a window the \
+    user is to see. Your output is removed when your turn ends, and its windows then move to \
+    a workspace on the user's screen.\n";
+
 const FOCUS_IS_MOVED: &str = " The window is given the focus for each send, and the window \
     that had it gets it back when your turn ends.\n";
+
+const SHARED_FOCUS_IS_MOVED: &str = " For a send from the user's seat the window is given \
+    their focus, and the window that had it gets it back when your turn ends.\n";
 
 const FOCUS_IS_THE_USERS: &str = " Only the user can give the window the focus here: a send \
     waits a few seconds for it, then fails.\n";
@@ -122,6 +176,20 @@ const TYPE_USAGE: &str = "ui type <n> <text>, with a number from ui tree";
 
 const KEY_USAGE: &str = "ui key <window> <chord>, with an id from ui windows and a chord \
     such as enter or ctrl+a";
+
+const SEAT_USAGE: &str = "--seat own or --seat shared, before the other arguments";
+
+const OPEN_USAGE: &str = "ui open <app|file> [file|url...], with a desktop id such as firefox";
+
+const OPEN_USAGE_BY_OUTPUT: &str = "ui open [--output own|user] <app|file> [file|url...], with \
+    a desktop id such as firefox";
+
+const TO_SHARED_SEAT: &str = "the same command with --seat shared, which sends from the user's \
+    seat once they allow it";
+
+const ON_OWN_OUTPUT: &str = "on the agent's own output, which no monitor shows,";
+
+const ON_FOCUSED_WORKSPACE: &str = "on the focused workspace";
 
 const WAITED_ON_PROMPT: &str = "ui did nothing: it acts only once the user has answered every \
     prompt that is open, and one still was. Run it again after the user has answered.";
@@ -136,21 +204,29 @@ pub struct UiCommand {
     windows: Option<Arc<dyn WindowControl>>,
     /// What `type` and `key` send with; `None` where the compositor has no input ability.
     keys: Option<SeatKeys>,
+    /// What they send with from a seat of the agent's own; `None` where it gets none.
+    own_keys: Option<OwnSeatKeys>,
+    /// What `open` launches through; `None` where the compositor launches nothing.
+    launcher: Option<Arc<dyn Launcher>>,
+    /// What makes the output `open` puts windows on; `None` where the agent gets none.
+    outputs: Option<Arc<dyn HeadlessOutputs>>,
+    launches: Launches,
     room: ReadRoom,
     grants: AppGrants,
     open_prompts: OpenPrompts,
 }
 
 impl UiCommand {
-    /// A `ui` command over `client` and the windows `compositor` lists, typing where it has
-    /// the input ability, with listings that fit one result of `output`. It asks `gate` before
-    /// reading an app `approved_apps` lacks, and acts only while `open_prompts` counts none.
+    /// A `ui` command over `client` and the windows `compositor` lists, typing and launching
+    /// where it has the abilities. It asks `gate` before reading an app `approved_apps` lacks
+    /// and a launch `approved_launches` lacks, and acts only while `open_prompts` counts none.
     pub fn new(
         client: Arc<AccessibilityClient>,
         compositor: &Abilities,
         output: &PresentSpec,
         gate: Arc<dyn ConfirmationGate>,
         approved_apps: Arc<Approvals>,
+        approved_launches: Arc<Approvals>,
         open_prompts: OpenPrompts,
     ) -> Self {
         let keys = SeatKeys::new(
@@ -159,11 +235,23 @@ impl UiCommand {
             Arc::clone(&gate),
             open_prompts.clone(),
         );
+        let own_keys = compositor.own_seat.clone().map(|seat| {
+            OwnSeatKeys::new(
+                seat,
+                Arc::clone(&client),
+                Arc::clone(&gate),
+                open_prompts.clone(),
+            )
+        });
         Self {
             client,
             compositor: compositor.name,
             windows: compositor.windows.clone(),
             keys,
+            own_keys,
+            launcher: compositor.launcher.clone(),
+            outputs: compositor.own_output.clone(),
+            launches: Launches::new(Arc::clone(&gate), approved_launches),
             room: ReadRoom::within(output),
             grants: AppGrants::new(gate, approved_apps),
             open_prompts,
@@ -171,14 +259,82 @@ impl UiCommand {
     }
 
     fn keys(&self, op: &str) -> Result<&SeatKeys, CommandError> {
-        self.keys.as_ref().ok_or_else(|| {
-            CommandError::new(
-                2,
-                format_args!("{op}: {} has no {}", self.compositor, Ability::Input),
-                Hint::Available,
-                SUBCOMMAND_NAMES,
-            )
-        })
+        self.keys
+            .as_ref()
+            .ok_or_else(|| self.lacks(op, Ability::Input))
+    }
+
+    fn lacks(&self, op: &str, ability: Ability) -> CommandError {
+        CommandError::new(
+            2,
+            format_args!("{op}: {} has no {ability}", self.compositor),
+            Hint::Available,
+            self.subcommand_names(),
+        )
+    }
+
+    fn subcommand_names(&self) -> String {
+        let keys = self.keys.as_ref().map_or("", |_| KEYS_SUBCOMMAND_NAMES);
+        let open = self.launcher.as_ref().map_or("", |_| OPEN_SUBCOMMAND_NAME);
+        format!("{SUBCOMMAND_NAMES}{keys}{open}")
+    }
+
+    /// The seat a send of `op` goes out from, with the arguments after a leading
+    /// `--seat <own|shared>`: without one the agent's own, where it has one.
+    fn seat<'a>(
+        &self,
+        op: &str,
+        args: &'a [Word],
+    ) -> Result<(SendSeat<'_>, &'a [Word]), CommandError> {
+        let shared = self.keys(op)?;
+        let (named, rest) = match args {
+            [flag, name, rest @ ..] if flag == "--seat" => (Some(name.as_str()), rest),
+            _ => (None, args),
+        };
+        let seat = match (named, &self.own_keys) {
+            (None | Some("own"), Some(own)) => SendSeat::Own(own),
+            (None | Some("shared"), _) => SendSeat::Shared(shared),
+            (Some("own"), None) => return Err(self.lacks(op, Ability::OwnSeat)),
+            (Some(other), _) => {
+                return Err(CommandError::usage(
+                    format_args!("{op}: '{other}' is not a seat"),
+                    SEAT_USAGE,
+                ));
+            }
+        };
+        Ok((seat, rest))
+    }
+
+    /// Whether `open` puts its window on the agent's own output, with the arguments
+    /// after a leading `--output <own|user>`: without one it does, where there is one.
+    fn output<'a>(
+        &self,
+        args: &'a [Word],
+    ) -> Result<(Option<&dyn HeadlessOutputs>, &'a [Word]), CommandError> {
+        let (named, rest) = match args {
+            [flag, name, rest @ ..] if flag == "--output" => (Some(name.as_str()), rest),
+            _ => (None, args),
+        };
+        let outputs = match (named, self.outputs.as_deref()) {
+            (None | Some("own"), Some(outputs)) => Some(outputs),
+            (None | Some("user"), _) => None,
+            (Some("own"), None) => return Err(self.lacks("open", Ability::OwnOutput)),
+            (Some(other), _) => {
+                return Err(CommandError::usage(
+                    format_args!("open: '{other}' is not an output to open on"),
+                    self.open_usage(),
+                ));
+            }
+        };
+        Ok((outputs, rest))
+    }
+
+    fn open_usage(&self) -> &'static str {
+        if self.outputs.is_some() {
+            OPEN_USAGE_BY_OUTPUT
+        } else {
+            OPEN_USAGE
+        }
     }
 
     /// The compositor's windows, none when it lists none or cannot be asked, and
@@ -485,7 +641,7 @@ impl UiCommand {
         turn: &TurnContext,
         args: &[Word],
     ) -> Result<CommandOutput, CommandError> {
-        let keys = self.keys("type")?;
+        let (seat, args) = self.seat("type", args)?;
         let with_text = args.split_first().filter(|(_, text)| !text.is_empty());
         let Some((number, words)) = with_text else {
             return Err(CommandError::usage(
@@ -510,15 +666,22 @@ impl UiCommand {
             element: Some(&element.shown.reference),
             keys: Keys::Text(&text),
         };
-        match keys.send(turn, sent).await {
-            Ok(()) => Ok(acted("typed into", number, &element)),
-            Err(SendError::Element(error)) => Err(unfocusable(number, &element, &error)),
-            Err(error) => Err(self.send_error("type", &element.window, error)),
-        }
+        let sending = match seat {
+            SendSeat::Shared(keys) => keys.send(turn, sent).await.map_err(|error| match error {
+                SendError::Element(error) => unfocusable(number, &element, &error),
+                error => self.send_error("type", &element.window, error),
+            }),
+            SendSeat::Own(keys) => keys.send(turn, sent).await.map_err(|error| match error {
+                OwnSendError::Element(error) => unfocusable(number, &element, &error),
+                OwnSendError::NotTaken => not_taken(number, &element),
+                error => self.own_send_error("type", &element.window, error),
+            }),
+        };
+        sending.map(|()| acted("typed into", number, &element))
     }
 
     async fn key(&self, turn: &TurnContext, args: &[Word]) -> Result<CommandOutput, CommandError> {
-        let keys = self.keys("key")?;
+        let (seat, args) = self.seat("key", args)?;
         let [id, chord] = args else {
             return Err(CommandError::usage(
                 "key takes a window and one chord",
@@ -540,11 +703,126 @@ impl UiCommand {
             element: None,
             keys: Keys::Chord(chord),
         };
-        keys.send(turn, sent)
-            .await
-            .map_err(|error| self.send_error("key", &window, error))?;
+        match seat {
+            SendSeat::Shared(keys) => keys
+                .send(turn, sent)
+                .await
+                .map_err(|error| self.send_error("key", &window, error))?,
+            SendSeat::Own(keys) => keys
+                .send(turn, sent)
+                .await
+                .map_err(|error| self.own_send_error("key", &window, error))?,
+        }
         let line = format!("sent {chord} to window {target} ({})\n", window.app);
         Ok(CommandOutput::ok(line.into_bytes()).touching([viewed(&window)]))
+    }
+
+    async fn open(&self, turn: &TurnContext, args: &[Word]) -> Result<CommandOutput, CommandError> {
+        let Some(launcher) = &self.launcher else {
+            return Err(self.lacks("open", Ability::Launching));
+        };
+        let (own_outputs, args) = self.output(args)?;
+        let args = OpenArgs::parse(args)
+            .map_err(|what| CommandError::usage(format_args!("open: {what}"), self.open_usage()))?;
+        if args.workspace.is_some() {
+            return Err(CommandError::usage(
+                "open: --workspace is an option of wm open",
+                self.open_usage(),
+            ));
+        }
+        if !launcher.is_connected() {
+            return Err(compositor_error("open", &WmError::Disconnected));
+        }
+        let place = if own_outputs.is_some() {
+            ON_OWN_OUTPUT
+        } else {
+            ON_FOCUSED_WORKSPACE
+        };
+        let site = LaunchSite { tool: NAME, place };
+        let launch = self.launches.confirmed_launch(turn, site, args).await?;
+        let failed = |error: WmError| compositor_error(format_args!("open {}", launch.app), &error);
+        let place = match own_outputs {
+            Some(outputs) => {
+                let output = turn.own_output().exec(outputs, &launch.command).await;
+                format!("on your own output {}", output.map_err(failed)?)
+            }
+            None => {
+                let launched = launcher.exec(None, &launch.command).await;
+                launched.map_err(failed)?;
+                "on the user's focused workspace".to_owned()
+            }
+        };
+        let line = format!(
+            "opened {} {place}; it starts in the background, so run `ui windows` to see its \
+             window once it appears\n",
+            launch.app
+        );
+        Ok(CommandOutput::ok(line.into_bytes()))
+    }
+
+    fn own_send_error(&self, op: &str, window: &ViewedWindow, error: OwnSendError) -> CommandError {
+        let target = window.target;
+        let error = match error {
+            OwnSendError::Declined => return not_granted(op),
+            OwnSendError::Element(error) => return bus_error(op, &error),
+            OwnSendError::Seat(error) => error,
+            OwnSendError::Unlisted | OwnSendError::NotTaken => SeatError::Unfocused,
+        };
+        match error {
+            SeatError::InUse => CommandError::failed(
+                format_args!("{op}: another agent is typing from the seat agents share"),
+                Hint::Try,
+                format_args!("again once it is done, or {TO_SHARED_SEAT}"),
+            ),
+            SeatError::DevicesMoved => CommandError::failed(
+                format_args!(
+                    "{op}: an input device changed seat in {}, which can move your keyboard to \
+                     the user's seat, so nothing more was sent",
+                    self.compositor
+                ),
+                Hint::Use,
+                format_args!(
+                    "{}, then the command again for what is missing",
+                    read_again(window)
+                ),
+            ),
+            SeatError::NoWindow => no_window(op, target),
+            SeatError::Hidden => CommandError::failed(
+                format_args!(
+                    "{op}: window {target} is on a workspace no output shows, where your \
+                     seat's pointer cannot give it the focus, so nothing was sent"
+                ),
+                Hint::Use,
+                TO_SHARED_SEAT,
+            ),
+            SeatError::Unfocused => CommandError::failed(
+                format_args!(
+                    "{op}: window {target} did not take the focus of your seat, so nothing \
+                     was sent"
+                ),
+                Hint::Use,
+                TO_SHARED_SEAT,
+            ),
+            SeatError::LostFocus { typed } => CommandError::failed(
+                format_args!(
+                    "{op}: window {target} lost the focus of your seat after {typed} keys were \
+                     sent, and the rest were not sent"
+                ),
+                Hint::Use,
+                read_again(window),
+            ),
+            SeatError::Untypable(untypable) => untypable_text(untypable),
+            SeatError::NoKey(chord) => CommandError::failed(
+                format_args!("{op}: the keyboard layout has no key for {chord}"),
+                Hint::Try,
+                "another chord",
+            ),
+            SeatError::Compositor(error) => CommandError::failed(
+                format_args!("{op}: the devices on your seat stopped: {error}"),
+                Hint::Use,
+                read_again(window),
+            ),
+        }
     }
 
     fn send_error(&self, op: &str, window: &ViewedWindow, error: SendError) -> CommandError {
@@ -621,26 +899,48 @@ impl Command for UiCommand {
     }
 
     fn usage(&self) -> Usage {
-        let Some(keys) = &self.keys else {
-            return Usage::new(
-                SYNOPSIS,
-                format!("{READS_AND_ACTS}{SENDS_NO_KEY}{SUBCOMMANDS}{NUMBERS}"),
-            );
+        let by_seat = self.own_keys.is_some();
+        let (keys_synopsis, sends, keys_subcommands, seats) = match &self.keys {
+            None => ("", SENDS_NO_KEY, "", String::new()),
+            Some(keys) => {
+                let focus = match (keys.moves_focus(), by_seat) {
+                    (true, true) => SHARED_FOCUS_IS_MOVED,
+                    (true, false) => FOCUS_IS_MOVED,
+                    (false, _) => FOCUS_IS_THE_USERS,
+                };
+                let seats = if by_seat { OWN_SEAT } else { SEAT };
+                (
+                    if by_seat {
+                        KEYS_SYNOPSIS_BY_SEAT
+                    } else {
+                        KEYS_SYNOPSIS
+                    },
+                    if by_seat {
+                        SENDS_KEYS_FROM_OWN_SEAT
+                    } else {
+                        SENDS_KEYS
+                    },
+                    KEYS_SUBCOMMANDS,
+                    format!("{seats}{focus}"),
+                )
+            }
         };
-        let focus = if keys.moves_focus() {
-            FOCUS_IS_MOVED
-        } else {
-            FOCUS_IS_THE_USERS
+        let (open_synopsis, open_subcommand, own_output) = match (&self.launcher, &self.outputs) {
+            (None, _) => ("", "", ""),
+            (Some(_), None) => (OPEN_SYNOPSIS, OPEN_SUBCOMMAND, ""),
+            (Some(_), Some(_)) => (OPEN_SYNOPSIS_BY_OUTPUT, OPEN_SUBCOMMAND, OWN_OUTPUT),
         };
         Usage::new(
-            format!("{SYNOPSIS}{KEYS_SYNOPSIS}"),
+            format!("{SYNOPSIS}{keys_synopsis}{open_synopsis}"),
             format!(
-                "{READS_AND_ACTS}{SENDS_KEYS}{SUBCOMMANDS}{KEYS_SUBCOMMANDS}{NUMBERS}{SEAT}{focus}"
+                "{READS_AND_ACTS}{sends}{SUBCOMMANDS}{keys_subcommands}{open_subcommand}\
+                 {NUMBERS}{seats}{own_output}"
             ),
         )
     }
 
-    /// Window ids, element numbers, chords and the text to set or type never name files.
+    /// Window ids, element numbers, chords and the text to set or type never name files,
+    /// and `open` expands its own `~`.
     fn expands_args(&self) -> bool {
         false
     }
@@ -658,18 +958,21 @@ impl Command for UiCommand {
             "text" => self.text(&input.turn, rest).await,
             "type" => self.type_text(&input.turn, rest).await,
             "key" => self.key(&input.turn, rest).await,
+            "open" => self.open(&input.turn, rest).await,
             unknown => Err(CommandError::new(
                 2,
                 format_args!("unknown subcommand '{unknown}'"),
                 Hint::Available,
-                if self.keys.is_some() {
-                    format!("{SUBCOMMAND_NAMES}{KEYS_SUBCOMMAND_NAMES}")
-                } else {
-                    SUBCOMMAND_NAMES.to_owned()
-                },
+                self.subcommand_names(),
             )),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SendSeat<'a> {
+    Own(&'a OwnSeatKeys),
+    Shared(&'a SeatKeys),
 }
 
 async fn once_no_prompt_is_open(open_prompts: &OpenPrompts, turn: &TurnContext) {
@@ -841,6 +1144,36 @@ fn not_editable(number: u32, element: &Element) -> CommandError {
             element.window.target
         ),
     )
+}
+
+fn not_taken(number: u32, element: &Element) -> CommandError {
+    CommandError::failed(
+        format_args!(
+            "type: {} took no key from your seat: element {number} holds what it held before. \
+             An app takes keys from your seat only if it was started after the seat was made, \
+             and a few apps never do",
+            element.window.app
+        ),
+        Hint::Use,
+        TO_SHARED_SEAT,
+    )
+}
+
+/// `<op> failed: …` for a failure of the compositor, with a hint by its kind.
+fn compositor_error(op: impl Display, error: &WmError) -> CommandError {
+    let (hint, recovery) = match error {
+        WmError::Disconnected => (
+            Hint::Check,
+            "that the compositor is running, and [compositor] in config.toml",
+        ),
+        WmError::Rejected(_) => (Hint::Try, "ui windows to see what is open"),
+        WmError::Timeout(_) => (
+            Hint::Note,
+            "compositor unresponsive; retry once before assuming it crashed",
+        ),
+        WmError::Ipc { .. } => (Hint::Check, "compositor connection (see daemon logs)"),
+    };
+    CommandError::failed(format_args!("{op} failed: {error}"), hint, recovery)
 }
 
 fn unfocusable(number: u32, element: &Element, error: &AccessibilityError) -> CommandError {

@@ -75,18 +75,72 @@ bindsym $mod+Shift+m exec assistd voice-toggle
 bindsym $mod+Shift+s exec assistd voice-skip
 ```
 
+## A seat and an output for the model
+
+With `tools.ui.enabled` the model types from a seat of its own, named
+`assistd`, with a keyboard and a pointer that exist while it types.
+The seat has its own focus, so yours does not move and what you type
+goes where it went before. The daemon makes the seat when it starts.
+Sway has no command that removes a seat: it stays, with no device on
+it, until Sway restarts.
+
+An app takes keys from the seat only if the seat was there when the
+app started. Make it in your Sway config, so that it is there before
+anything else:
+
+```sway
+seat assistd fallback false
+```
+
+Without that line, an app that was running before the daemon first
+started needs a restart before the model can type into it from its own
+seat. Until then, and for the few apps that never look at a second
+seat, the model falls back to a keyboard on your seat, which you are
+asked about first.
+
+Any `seat` command, and so `swaymsg reload` with one in the config,
+has Sway sort every input device again, and it puts virtual devices on
+your seat. The daemon looks before each key: when a device is not
+where it was, the key is not sent and the model is told why. Its next
+send makes new devices.
+
+The seat's pointer gives a window the focus by moving into it. With
+`focus_follows_mouse no` it clicks the window's left border instead,
+and never inside the window; a window with no border, as one that
+draws its own title bar has none, then cannot get the seat's focus.
+
+A window the model launches with `ui open` goes to a headless output
+that it adds for the turn (`HEADLESS-1`, then `HEADLESS-2`, ...), 1280
+by 800, which no monitor shows. The output is unplugged when the turn
+ends, and Sway moves its windows to a workspace on your monitor. A
+`bar` with no `output` line draws on every output, the headless one
+too; name yours to keep the bar off it:
+
+```sway
+bar {
+    output DP-1
+}
+```
+
+The window is placed by two rules that match the launched process:
+an `assign`, and a `for_window` that moves it once it has mapped, which
+wins over an `assign` of your own. A window that an app already
+running opens belongs to that app's process, so it opens beside the
+app's other windows. The rules stay until Sway reloads its config.
+
 ## Stopping the model
 
 With `tools.ui.enabled` the model can type into a window you granted
-it, from a keyboard on your seat. Bind the key that stops it:
+it. Bind the key that stops it:
 
 ```sway
 bindsym $mod+Shift+BackSpace exec assistd interrupt
 ```
 
 The binding works while the model types, because Sway matches it on
-your own keyboard's keys. It ends the turn; the keyboard the model
-typed with is removed and the window that had the focus gets it back.
+your own keyboard's keys. It ends the turn; the devices the model
+typed with are removed, and when it typed from your seat the window
+that had the focus gets it back.
 
 ## Window commands fail
 

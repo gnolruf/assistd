@@ -4,12 +4,13 @@ use assistd_ipc::PermissionMode;
 use assistd_wm::{Abilities, OutputInfo, ResizeDir, Window, WindowId, WorkspaceId};
 
 use super::desktop_entry::{DesktopEntry, Executable};
+use super::open::{PreparedLaunch, Subject};
 use super::*;
 use crate::TurnContext;
 use crate::command::run_rendered;
 use crate::commands::test_support::router_in;
 use crate::commands::{RecordingGate, StubWm, test_wm};
-use crate::policy::IpcConfirmationGate;
+use crate::policy::{IpcConfirmationGate, Risk, Summary, Unattended};
 
 fn id(n: u64) -> WindowId {
     WindowId::new(n).expect("test ids are non-zero")
@@ -31,6 +32,19 @@ async fn run_wm(abilities: Abilities, args: &[&str]) -> CommandOutput {
 fn wm_asking(gate: Arc<dyn ConfirmationGate>, approved: Arc<Approvals>) -> WmCommand {
     WmCommand::new(Arc::<StubWm>::default().abilities(), gate, approved)
         .expect("an ability to offer")
+}
+
+async fn launch_confirmed(
+    cmd: &WmCommand,
+    turn: &TurnContext,
+    args: &OpenArgs,
+    launch: &PreparedLaunch,
+) -> bool {
+    let site = LaunchSite {
+        tool: NAME,
+        place: &workspace_phrase(args.workspace.as_ref()),
+    };
+    cmd.launches.confirmed(turn, site, args, launch).await
 }
 
 #[tokio::test]
@@ -205,7 +219,7 @@ async fn a_file_in_place_of_the_application_always_asks_and_is_named_in_the_prom
     let args = open_args(&["/tmp/report.md"]);
     let launch = PreparedLaunch::new(viewer("viewer %F"), pinned(), &args).expect("launchable");
     assert_eq!(launch.command.as_str(), "exec viewer /tmp/report.md");
-    assert!(cmd.confirmed(&TurnContext::default(), &args, &launch).await);
+    assert!(launch_confirmed(&cmd, &TurnContext::default(), &args, &launch).await);
     let [request] = &gate.requests()[..] else {
         panic!("one prompt expected: {:?}", gate.prompts());
     };
@@ -226,7 +240,7 @@ async fn approved_apps_skip_the_prompt_only_when_launched_without_targets_or_cwd
     let confirmed = async |args: &[&str]| {
         let args = open_args(args);
         let launch = PreparedLaunch::new(viewer("viewer %F"), pinned(), &args).expect("launchable");
-        cmd.confirmed(&TurnContext::default(), &args, &launch).await
+        launch_confirmed(&cmd, &TurnContext::default(), &args, &launch).await
     };
     assert!(confirmed(&["viewer"]).await);
     assert!(gate.prompts().is_empty(), "{:?}", gate.prompts());
@@ -273,7 +287,7 @@ async fn an_approval_holds_only_for_the_program_it_was_given_with() {
     ] {
         let before = gate.requests().len();
         let launch = PreparedLaunch::new(viewer("viewer"), executable, &args).expect("launchable");
-        assert!(!cmd.confirmed(&TurnContext::default(), &args, &launch).await);
+        assert!(!launch_confirmed(&cmd, &TurnContext::default(), &args, &launch).await);
         let requests = gate.requests();
         let [request] = &requests[before..] else {
             panic!("one prompt expected for {:?}", launch.executable);
@@ -310,9 +324,8 @@ async fn a_target_for_an_app_that_takes_urls_asks_even_in_auto_mode() {
         let (router, mut rx) = router_in(PermissionMode::Auto);
         let args = open_args(&["viewer", target]);
         let launch = PreparedLaunch::new(viewer(exec), pinned(), &args).expect("launchable");
-        let confirmed = cmd
-            .confirmed(&TurnContext::answered_by(router), &args, &launch)
-            .await;
+        let confirmed =
+            launch_confirmed(&cmd, &TurnContext::answered_by(router), &args, &launch).await;
         assert_eq!(rx.try_recv().is_ok(), asks, "{exec} {target}");
         assert_eq!(confirmed, !asks, "{exec} {target}");
     }

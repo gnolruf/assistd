@@ -37,8 +37,8 @@ pub(super) enum Subject {
 
 /// `wm open [--workspace <ws>] [--cwd <dir>] <app|file> [target...]`.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct OpenArgs {
-    pub(super) workspace: Option<WorkspaceId>,
+pub(crate) struct OpenArgs {
+    pub(crate) workspace: Option<WorkspaceId>,
     cwd: Option<String>,
     pub(super) subject: Subject,
     /// Every file or URL the application is handed, a [`Subject::File`] first.
@@ -48,7 +48,7 @@ pub(super) struct OpenArgs {
 impl OpenArgs {
     /// # Errors
     /// What could not be understood, for a usage error.
-    pub(super) fn parse(args: &[Word]) -> Result<Self, String> {
+    pub(crate) fn parse(args: &[Word]) -> Result<Self, String> {
         let mut workspace = None;
         let mut cwd = None;
         let mut rest = args;
