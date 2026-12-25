@@ -234,6 +234,9 @@ fn strip_dash_c(args: &[Word]) -> &[Word] {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixListener;
+    use std::path::Path;
+
     use assistd_ipc::{ConfirmSource, PermissionMode, TaskId, TaskRunId};
     use parking_lot::Mutex;
 
@@ -241,10 +244,12 @@ mod tests {
     use crate::chain::{execute, parse_chain};
     use crate::command::CommandRegistry;
     use crate::command::run_rendered;
-    use crate::commands::test_support::RecordingParking;
-    use crate::commands::{RecordingGate, test_sandbox};
+    use crate::commands::test_support::{RecordingParking, test_bash};
+    use crate::commands::{RecordingGate, probed_sandbox, test_sandbox};
     use crate::exec::POLICY_DENIED_EXIT;
-    use crate::policy::{Approval, ConfirmRouter, IpcConfirmationGate, OpenPrompts, WatchedPath};
+    use crate::policy::{
+        Approval, ConfirmRouter, IpcConfirmationGate, OpenPrompts, SharedDirs, WatchedPath,
+    };
     use crate::presentation::{PresentSpec, ReadRoom};
     use crate::test_support::{DenyAllGate, bash_policy};
 
@@ -281,6 +286,40 @@ mod tests {
             panic!("expected exactly one prompt, got {prompts:?}");
         };
         script.clone()
+    }
+
+    /// The accessibility bus listens in the runtime directory, as `at-spi/bus_0`, where
+    /// any process that connects can read and act in every app on it.
+    #[tokio::test]
+    async fn a_script_cannot_reach_a_socket_where_the_accessibility_bus_listens() {
+        const PYTHON: &str = "/usr/bin/python3";
+        let (Some(sandbox), Some(runtime_dir)) = (
+            probed_sandbox(SharedDirs::default()),
+            std::env::var_os("XDG_RUNTIME_DIR"),
+        ) else {
+            return;
+        };
+        let buses = tempfile::Builder::new()
+            .prefix("at-spi")
+            .tempdir_in(runtime_dir)
+            .expect("a runtime directory");
+        let bus = buses.path().join("bus_0");
+        let listener = UnixListener::bind(&bus).expect("host socket");
+        listener.set_nonblocking(true).expect("nonblocking socket");
+        let bash = test_bash(sandbox);
+
+        let seen = run(&bash, &format!("test -e {}", bus.display())).await;
+        assert_eq!(seen.exit_code, 1, "{seen:?}");
+        if Path::new(PYTHON).exists() {
+            let connect = format!(
+                "{PYTHON} -I -c 'import socket; \
+                 socket.socket(socket.AF_UNIX).connect(\"{}\")'",
+                bus.display()
+            );
+            let connected = run(&bash, &connect).await;
+            assert_ne!(connected.exit_code, 0, "{connected:?}");
+        }
+        assert!(listener.accept().is_err(), "the sandbox reached the socket");
     }
 
     #[tokio::test]

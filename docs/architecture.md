@@ -2415,6 +2415,12 @@ what its app's name holds (a polkit agent, a pinentry, the prompter of
 a keyring or a wallet, an askpass). `ui windows` lists such a window as
 not readable and `ui tree` refuses it in one line.
 
+Nothing `ui` does is open to a sandboxed command. The accessibility bus
+is a socket in the user's runtime directory, and whatever connects to it
+can read and press in every app on it; a sandboxed command has an empty
+`/run` of its own and no Unix sockets, and a test pins that it cannot
+reach a socket placed there.
+
 `press`, `focus`, `set`, `type` and `key` do nothing while the user has a prompt of
 the daemon to answer. Every `ConfirmRouter` counts its confirmations,
 plan reviews and questions in one `OpenPrompts` for as long as each
@@ -2431,6 +2437,50 @@ one frame whose name is the window's title. Where it does not (i3,
 whose tree names no process, and every session without window
 control), the list is the frames the apps publish, and an id is
 `<pid>:<index>`.
+
+Whether an app publishes a tree depends on how the session and the app
+were started, and an app that publishes none is simply absent from the
+bus. So the tree column of a window that cannot be read is `no:` and
+the most likely cause, one of five, tried in this order:
+
+- **Never read.** A terminal or a secret prompt, as above.
+- **Started without `--force-renderer-accessibility`.** The process's
+  executable has `chrome_100_percent.pak` beside it, which every
+  Chromium-based app has, its command line in `/proc` lacks the flag,
+  and it has no frame or a frame with next to nothing below it. Such an
+  app registers on the bus with the session's switch on and still
+  publishes no page.
+- **Accessibility is off for the session.** No app of the process is on
+  the bus and `org.a11y.Status IsEnabled` is false.
+- **Started before accessibility was on, or has none.** No app of the
+  process is on the bus though the switch is on. An app reads the
+  switch once, as it starts. A game or another program with no toolkit
+  accessibility looks the same from outside, so the line names both.
+- **Its app lists no window with this title.** The app is on the bus
+  and the window could not be joined to one of its frames.
+
+`ui tree` and `ui key` refuse such a window with the same words. The
+list ends with a line that counts the windows a change of setup would
+make readable and names `ui setup`. Where the list is the frames the
+apps publish, a window that publishes nothing is not in it, and the
+closing line says so when the session's switch is off.
+
+`ui setup` prints the state as a whole: the session's switch, how many
+windows can be read, and the others under their cause, each cause with
+the one change that fixes it and what the change costs. With the
+switch on, what every app shows can be read over the bus by any
+program the user runs, which is the cost it names for it; for an app
+the user has closed it also offers `ui open`, which needs no switch.
+It changes nothing itself, and the daemon never sets the switch. The
+report ends with the holder's part: none of the changes is its to
+make, it says which window, what is missing, the change and the cost
+to whoever set its task, and it never closes or restarts an app. The
+`desktop` prompt has the same rule among the things it stops and asks
+about, and the main agent's prompt has what follows: tell the user in
+plain words, give them the command for the session's switch and do not
+run it (a sandboxed `bash` cannot reach the session bus in any case),
+offer to add a flags-file line with `write` and add it only on a yes,
+and close or restart no app of theirs unless told to.
 
 `ui tree <window>` walks the window's frame, to 6,000 nodes or five
 seconds, and prints one line for each element that is showing and
@@ -2544,7 +2594,11 @@ naming the shared seat, when nothing changed.
 
 `ui open` launches as `wm open` does, behind the same confirmation and
 approvals, and on Sway onto an output of the agent's own unless the
-call says `--output user`. `HeadlessOutputs::create` adds a headless
+call says `--output user`. With `tools.ui.enabled` both put
+`GNOME_ACCESSIBILITY=1` and `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` before
+the `exec` of the launch line (`LaunchEnv::Accessible`), so an app the
+daemon starts publishes its tree whatever the session's switch says,
+and the prompt shows the line as it runs. `HeadlessOutputs::create` adds a headless
 output, reads its name back and sets its size; the launch runs behind
 an `assign` and a `for_window` move that match the shell which becomes
 the program, since a user's own `assign` wins over the first. The

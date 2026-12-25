@@ -41,7 +41,7 @@ pub use search::{SavedSessions, SearchCommand, Searched};
 pub use see::SeeCommand;
 pub use ui::UiCommand;
 pub use web::WebCommand;
-pub use wm::WmCommand;
+pub use wm::{LaunchEnv, WmCommand};
 pub use write::{WriteCommand, WritePolicyCfg};
 
 #[cfg(test)]

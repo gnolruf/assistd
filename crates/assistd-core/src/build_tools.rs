@@ -22,8 +22,8 @@ use assistd_tools::{
     PinnedApprovals, PresentSpec, Protected, RememberTool, RunTool, SandboxError, SandboxInfo,
     SandboxRequest, SharedDirs, StandingApprovals, ToolRegistry, ToolSandbox, VisionGate,
     commands::{
-        BashCommand, BashPolicyCfg, DocsCommand, SavedSessions, ScreenshotCommand, SearchCommand,
-        Searched, SeeCommand, WebCommand, WmCommand, WriteCommand, WritePolicyCfg,
+        BashCommand, BashPolicyCfg, DocsCommand, LaunchEnv, SavedSessions, ScreenshotCommand,
+        SearchCommand, Searched, SeeCommand, WebCommand, WmCommand, WriteCommand, WritePolicyCfg,
         register_readers,
     },
     presentation::is_spill_file_name,
@@ -274,6 +274,7 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         confirmation_gate,
         vision_gate,
         compositor,
+        launch_env: launch_env(config),
         search,
         docs: stored_text.docs_command(),
         stored_search: stored_text.search_command(),
@@ -486,9 +487,20 @@ struct BuiltinCommandDeps {
     confirmation_gate: Arc<dyn ConfirmationGate>,
     vision_gate: Arc<VisionGate>,
     compositor: Abilities,
+    launch_env: LaunchEnv,
     search: Option<SearxngClient>,
     docs: Option<DocsCommand>,
     stored_search: Option<SearchCommand>,
+}
+
+/// What `wm open` tells the app it starts: to publish its windows where `ui` reads them,
+/// with `tools.ui.enabled`.
+fn launch_env(config: &Config) -> LaunchEnv {
+    if config.tools.ui.enabled {
+        LaunchEnv::Accessible
+    } else {
+        LaunchEnv::Inherited
+    }
 }
 
 fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
@@ -501,6 +513,7 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         confirmation_gate,
         vision_gate,
         compositor,
+        launch_env,
         search,
         docs,
         stored_search,
@@ -531,7 +544,7 @@ fn builtin_commands(deps: BuiltinCommandDeps) -> CommandRegistry {
         sandbox.clone(),
         confirmation_gate.clone(),
     ));
-    if let Some(wm) = WmCommand::new(compositor, confirmation_gate, approved_apps) {
+    if let Some(wm) = WmCommand::new(compositor, confirmation_gate, approved_apps, launch_env) {
         commands.register(wm);
     }
     commands

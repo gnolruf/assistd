@@ -19,8 +19,8 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
 use super::{
-    BashCommand, CatCommand, ScreenshotCommand, SeeCommand, WebCommand, WmCommand, WriteCommand,
-    WritePolicyCfg, register_readers,
+    BashCommand, CatCommand, LaunchEnv, ScreenshotCommand, SeeCommand, WebCommand, WmCommand,
+    WriteCommand, WritePolicyCfg, register_readers,
 };
 use crate::TurnContext;
 use crate::command::CommandRegistry;
@@ -225,6 +225,7 @@ pub(crate) fn test_wm(abilities: Abilities) -> WmCommand {
         abilities,
         Arc::new(AlwaysAllowGate),
         Arc::new(Approvals::unsaved()),
+        LaunchEnv::Inherited,
     )
     .expect("an ability to offer")
 }

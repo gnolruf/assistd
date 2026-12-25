@@ -21,6 +21,7 @@ mod launch;
 mod open;
 
 pub(crate) use launch::{LaunchSite, Launches};
+pub use open::LaunchEnv;
 pub(crate) use open::OpenArgs;
 
 use desktop_entry::DesktopEntry;
@@ -186,15 +187,16 @@ pub struct WmCommand {
 impl WmCommand {
     /// A `wm` command offering what `abilities` allow, or `None` when they allow no
     /// subcommand; `wm open` asks `gate` before launching an application `approved_apps`
-    /// lacks.
+    /// lacks, and starts it in `launch_env`.
     pub fn new(
         abilities: Abilities,
         gate: Arc<dyn ConfirmationGate>,
         approved_apps: Arc<Approvals>,
+        launch_env: LaunchEnv,
     ) -> Option<Self> {
         let command = Self {
             abilities,
-            launches: Launches::new(gate, approved_apps),
+            launches: Launches::new(gate, approved_apps, launch_env),
         };
         let offers_a_subcommand = command.offered().next().is_some();
         offers_a_subcommand.then_some(command)

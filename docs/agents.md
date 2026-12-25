@@ -54,6 +54,52 @@ Beside it the agent has the commands that read the files it is handed, and
   machine, so the agent's answer is saved under `relays/` and its report is a
   read for the agent that gets it.
 
+### What a window needs before it can be read
+
+An app puts what its windows show on the accessibility bus only if
+accessibility was on when the app started, for the session or for that app.
+Nothing says so when it was not: the app is simply not there. `ui windows`
+marks each window that cannot be read with the likely cause, `ui setup` lists
+what each needs, and the agent tells you what is missing, the change that
+fixes it and what the change costs. The daemon changes no such setting, and
+the agent closes or restarts none of your apps unless you tell it to.
+
+- **The session's switch.** Most sessions outside GNOME start with it off.
+  This turns it on until you log out:
+
+  ```
+  busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+  ```
+
+  The agent gives you the command and does not run it. While the switch is
+  on, any program you run can read what every app shows over the
+  accessibility bus; a sandboxed `bash` script cannot, it has no way to the
+  bus. To have it on in every session, run the command as the session
+  starts, ahead of your apps (in Sway, an `exec` line in the config). The
+  GSettings key `org.gnome.desktop.interface toolkit-accessibility` does not
+  do it here: at-spi2-core 2.62 writes the key when the switch changes and
+  does not read it, so a Sway session that starts with the key set still has
+  the switch off.
+- **What needs a restart.** An app reads the switch once, as it starts.
+  Turning it on did not bring a running Firefox onto the bus; one started
+  afterwards published its whole tree.
+- **Apps the model opens.** `wm open` and `ui open` start an app with
+  `GNOME_ACCESSIBILITY=1` and `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, so it
+  publishes with the switch off. An app that is already running takes the
+  launch into its running process, so close it first.
+- **Chromium-based apps.** Chrome also needs `--force-renderer-accessibility`:
+  with the switch or the variable alone it registers three empty nodes, and
+  with the flag alone it does not register. On Arch its launcher reads flags
+  from `~/.config/chrome-flags.conf`, one a line. The agent may offer to add
+  the line, and `write` asks you as it always does. The cost is some of the
+  browser's speed and memory, since it then builds the tree of every page.
+- **Nothing to offer.** A terminal is never read, and a game or another
+  program that draws its window without a toolkit publishes nothing whatever
+  is set up.
+
+Tried with Firefox 159, Chrome 157 and GTK 4, which needs none of this. Qt
+and Electron apps were not tried.
+
 ## Your own
 
 Each `<name>.toml` file in `~/.config/assistd/agents/` (the `agents`

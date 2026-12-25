@@ -19,7 +19,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::TurnContext;
 use crate::chain::Word;
 use crate::command::{Command, CommandError, CommandInput, CommandOutput, Hint, Usage};
-use crate::commands::wm::{LaunchSite, Launches, OpenArgs};
+use crate::commands::wm::{LaunchEnv, LaunchSite, Launches, OpenArgs};
 use crate::exec::POLICY_DENIED_EXIT;
 use crate::policy::{Approvals, ConfirmationGate, OpenPrompts};
 use crate::presentation::{PresentSpec, ReadRoom};
@@ -30,6 +30,7 @@ mod lines;
 mod output;
 mod own_seat;
 mod seat;
+mod setup;
 mod texts;
 mod windows;
 
@@ -44,8 +45,11 @@ use grant::{AppGrants, AskedWindow, NeverTarget};
 use lines::{MAX_NAME_CHARS, untrusted_line};
 use own_seat::{OwnSeatKeys, OwnSendError};
 use seat::{Keys, SeatKeys, SendError, Sent};
+use setup::{NoTree, Survey, readable_frame};
 use texts::HeldText;
-use windows::{AppFrames, WindowRow, WindowTarget, app_frames, window_row, window_rows};
+use windows::{
+    AppFrames, WindowRow, WindowTarget, app_frames, names_processes, window_row, window_rows,
+};
 
 const NAME: &str = "ui";
 
@@ -62,7 +66,7 @@ const NAMING_TEXT_CHARS: usize = 2 * MAX_NAME_CHARS;
 const UNNAMED_APP: &str = "-";
 
 const SYNOPSIS: &str =
-    "windows, or ui tree <window>, or ui press|focus|text <n>, or ui set <n> <text>";
+    "windows, or ui setup, or ui tree <window>, or ui press|focus|text <n>, or ui set <n> <text>";
 
 const KEYS_SYNOPSIS: &str = ", or ui type <n> <text>, or ui key <window> <chord>";
 
@@ -73,7 +77,7 @@ const OPEN_SYNOPSIS: &str = ", or ui open <app|file> [file|url...]";
 
 const OPEN_SYNOPSIS_BY_OUTPUT: &str = ", or ui open [--output user] <app|file> [file|url...]";
 
-const SUBCOMMAND_NAMES: &str = "windows, tree, press, focus, set, text";
+const SUBCOMMAND_NAMES: &str = "windows, setup, tree, press, focus, set, text";
 
 const KEYS_SUBCOMMAND_NAMES: &str = ", type, key";
 
@@ -96,7 +100,11 @@ const SUBCOMMANDS: &str = " The user is \
     a password are never read. An action waits while the user has a prompt to answer.\n\
     \n\
     Subcommands:\n  \
-    windows           TSV: id, app, tree (yes when the window can be read), title\n  \
+    windows           TSV: id, app, tree (yes, or no and why the window cannot\n                    \
+    be read), title\n  \
+    setup             whether accessibility is on for the session, and for each\n                    \
+    window that cannot be read the change that would let it\n                    \
+    be, with what that change costs\n  \
     tree <window>     what the window shows, one element a line:\n                    \
     <n> <role> \"<name>\" [<states>]\n                    \
     text with no name of its own is listed by how it starts\n  \
@@ -169,6 +177,13 @@ const FOCUS_IS_THE_USERS: &str = " Only the user can give the window the focus h
     waits a few seconds for it, then fails.\n";
 
 const TREE_USAGE: &str = "ui tree <window>, with an id from ui windows";
+
+const SETUP_USAGE: &str = "ui setup";
+
+const SEE_SETUP: &str = "ui setup, which says what each needs and what it costs";
+
+const UNLISTED_WINDOWS: &str = "accessibility is off for the session, and a window whose app \
+    publishes nothing is not listed here: ui setup says what that needs";
 
 const SET_USAGE: &str = "ui set <n> <text>";
 
@@ -251,7 +266,7 @@ impl UiCommand {
             own_keys,
             launcher: compositor.launcher.clone(),
             outputs: compositor.own_output.clone(),
-            launches: Launches::new(Arc::clone(&gate), approved_launches),
+            launches: Launches::new(Arc::clone(&gate), approved_launches, LaunchEnv::Accessible),
             room: ReadRoom::within(output),
             grants: AppGrants::new(gate, approved_apps),
             open_prompts,
@@ -355,18 +370,35 @@ impl UiCommand {
 
     async fn list_windows(&self) -> Result<CommandOutput, CommandError> {
         let (listed, frames) = self.windows("windows").await?;
+        let rows = window_rows(&listed, &frames);
+        let survey = Survey::of(&self.client, &rows).await;
         let mut out = String::new();
-        for row in window_rows(&listed, &frames) {
+        for (row, no_tree) in rows.iter().zip(&survey.no_trees) {
+            let tree = match no_tree {
+                None => "yes".to_owned(),
+                Some(cause) => format!("no: {cause}"),
+            };
             let _ = writeln!(
                 out,
-                "{}\t{}\t{}\t{}",
+                "{}\t{}\t{tree}\t{}",
                 row.target,
-                app_label(&row),
-                if is_readable(&row) { "yes" } else { "no" },
+                app_label(row),
                 untrusted_line(&row.title, MAX_NAME_CHARS)
             );
         }
+        out.push_str(&setup_note(&survey, names_processes(&listed)));
         Ok(CommandOutput::ok(out.into_bytes()))
+    }
+
+    async fn setup(&self, args: &[Word]) -> Result<CommandOutput, CommandError> {
+        if !args.is_empty() {
+            return Err(CommandError::usage("setup takes no argument", SETUP_USAGE));
+        }
+        let (listed, frames) = self.windows("setup").await?;
+        let rows = window_rows(&listed, &frames);
+        let survey = Survey::of(&self.client, &rows).await;
+        let report = survey.report(&rows, names_processes(&listed), self.launcher.is_some());
+        Ok(CommandOutput::ok(report.into_bytes()))
     }
 
     async fn tree(&self, turn: &TurnContext, args: &[Word]) -> Result<CommandOutput, CommandError> {
@@ -409,9 +441,9 @@ impl UiCommand {
         if let Some(never) = NeverTarget::of_app(&row.app) {
             return Err(never_target(op, target, never));
         }
-        let Some(frame) = &row.frame else {
-            return Err(unreadable_window(op, target));
-        };
+        let frame = readable_frame(&self.client, &row)
+            .await
+            .map_err(|cause| unreadable_window(op, target, cause))?;
         let window = ViewedWindow {
             target,
             frame: frame.reference.clone(),
@@ -951,6 +983,7 @@ impl Command for UiCommand {
         };
         match subcommand.as_str() {
             "windows" => self.list_windows().await,
+            "setup" => self.setup(rest).await,
             "tree" => self.tree(&input.turn, rest).await,
             "press" => self.press(&input.turn, rest).await,
             "focus" => self.focus(&input.turn, rest).await,
@@ -994,8 +1027,18 @@ fn app_label(row: &WindowRow) -> String {
     }
 }
 
-fn is_readable(row: &WindowRow) -> bool {
-    row.frame.is_some() && NeverTarget::of_app(&row.app).is_none()
+/// What follows the rows of `ui windows` when `survey`, made of them, found a window that
+/// setup would make readable. `every_window` says whether the rows hold the windows that
+/// publish nothing too.
+fn setup_note(survey: &Survey, every_window: bool) -> String {
+    match survey.needing_setup() {
+        0 if !every_window && survey.session_is_off() => format!("[{UNLISTED_WINDOWS}]\n"),
+        0 => String::new(),
+        1 => format!("[1 window cannot be read until something is set up: {SEE_SETUP}]\n"),
+        several => {
+            format!("[{several} windows cannot be read until something is set up: {SEE_SETUP}]\n")
+        }
+    }
 }
 
 /// Why a plan cannot count on `ui` in the windows of the app named `app`, if it cannot.
@@ -1116,11 +1159,16 @@ fn not_granted(op: &str) -> CommandError {
     )
 }
 
-fn unreadable_window(op: &str, target: WindowTarget) -> CommandError {
+fn unreadable_window(op: &str, target: WindowTarget, cause: NoTree) -> CommandError {
+    let recovery = if cause.needs_setup() {
+        SEE_SETUP
+    } else {
+        "ui windows to see what can be read"
+    };
     CommandError::failed(
-        format_args!("{op}: window {target} publishes nothing to read"),
-        Hint::Note,
-        "its app is not on the accessibility bus, or lists no such window there",
+        format_args!("{op}: window {target} cannot be read: {cause}"),
+        Hint::Use,
+        recovery,
     )
 }
 

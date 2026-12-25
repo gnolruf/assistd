@@ -8,7 +8,7 @@ use assistd_ipc::{ConfirmSource, PlannedAction};
 use assistd_wm::ExecCommand;
 
 use super::desktop_entry::Executable;
-use super::open::{OpenArgs, OpenError, PreparedLaunch, Subject};
+use super::open::{LaunchEnv, OpenArgs, OpenError, PreparedLaunch, Subject};
 use crate::TurnContext;
 use crate::command::{CommandError, Hint};
 use crate::exec::POLICY_DENIED_EXIT;
@@ -39,13 +39,18 @@ pub(crate) struct Launches {
     gate: Arc<dyn ConfirmationGate>,
     /// Desktop entries, each with the program it runs, that are launched without asking.
     apps: ApprovalGate,
+    env: LaunchEnv,
 }
 
 impl Launches {
-    /// Launches that ask `gate` for an application `approved_apps` lacks.
-    pub(crate) fn new(gate: Arc<dyn ConfirmationGate>, approved_apps: Arc<Approvals>) -> Self {
+    /// Launches in `env` that ask `gate` for an application `approved_apps` lacks.
+    pub(crate) fn new(
+        gate: Arc<dyn ConfirmationGate>,
+        approved_apps: Arc<Approvals>,
+        env: LaunchEnv,
+    ) -> Self {
         let apps = ApprovalGate::new(Arc::clone(&gate), approved_apps);
-        Self { gate, apps }
+        Self { gate, apps, env }
     }
 
     /// The launch `args` name, once it is found and the user has let it run. The error is
@@ -56,8 +61,9 @@ impl Launches {
         site: LaunchSite<'_>,
         args: OpenArgs,
     ) -> Result<ConfirmedLaunch, CommandError> {
+        let env = self.env;
         let (args, prepared) = on_blocking_pool(move || {
-            let prepared = PreparedLaunch::find(&args);
+            let prepared = PreparedLaunch::find(&args, env);
             (args, prepared)
         })
         .await;
