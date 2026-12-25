@@ -78,27 +78,21 @@ the agent closes or restarts none of your apps unless you tell it to.
   starts, ahead of your apps (in Sway, an `exec` line in the config). The
   GSettings key `org.gnome.desktop.interface toolkit-accessibility` does not
   do it here: at-spi2-core 2.62 writes the key when the switch changes and
-  does not read it, so a Sway session that starts with the key set still has
-  the switch off.
-- **What needs a restart.** An app reads the switch once, as it starts.
-  Turning it on did not bring a running Firefox onto the bus; one started
-  afterwards published its whole tree.
+  does not read it.
+- **What needs a restart.** An app reads the switch once, as it starts, so
+  one that was already running has to be closed and started again.
 - **Apps the model opens.** `wm open` and `ui open` start an app with
   `GNOME_ACCESSIBILITY=1` and `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, so it
   publishes with the switch off. An app that is already running takes the
   launch into its running process, so close it first.
-- **Chromium-based apps.** Chrome also needs `--force-renderer-accessibility`:
-  with the switch or the variable alone it registers three empty nodes, and
-  with the flag alone it does not register. On Arch its launcher reads flags
-  from `~/.config/chrome-flags.conf`, one a line. The agent may offer to add
+- **Chromium-based apps.** Chrome needs `--force-renderer-accessibility` as
+  well as the switch or the variable. On Arch its launcher reads flags from
+  `~/.config/chrome-flags.conf`, one a line. The agent may offer to add
   the line, and `write` asks you as it always does. The cost is some of the
   browser's speed and memory, since it then builds the tree of every page.
 - **Nothing to offer.** A terminal is never read, and a game or another
   program that draws its window without a toolkit publishes nothing whatever
   is set up.
-
-Tried with Firefox 159, Chrome 157 and GTK 4, which needs none of this. Qt
-and Electron apps were not tried.
 
 ## Your own
 

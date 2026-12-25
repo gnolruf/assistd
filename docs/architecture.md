@@ -2418,8 +2418,7 @@ not readable and `ui tree` refuses it in one line.
 Nothing `ui` does is open to a sandboxed command. The accessibility bus
 is a socket in the user's runtime directory, and whatever connects to it
 can read and press in every app on it; a sandboxed command has an empty
-`/run` of its own and no Unix sockets, and a test pins that it cannot
-reach a socket placed there.
+`/run` of its own and no Unix sockets.
 
 `press`, `focus`, `set`, `type` and `key` do nothing while the user has a prompt of
 the daemon to answer. Every `ConfirmRouter` counts its confirmations,

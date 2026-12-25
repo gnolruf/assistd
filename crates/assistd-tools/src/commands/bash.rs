@@ -288,8 +288,6 @@ mod tests {
         script.clone()
     }
 
-    /// The accessibility bus listens in the runtime directory, as `at-spi/bus_0`, where
-    /// any process that connects can read and act in every app on it.
     #[tokio::test]
     async fn a_script_cannot_reach_a_socket_where_the_accessibility_bus_listens() {
         const PYTHON: &str = "/usr/bin/python3";

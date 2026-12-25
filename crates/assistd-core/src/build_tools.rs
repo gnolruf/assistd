@@ -493,8 +493,6 @@ struct BuiltinCommandDeps {
     stored_search: Option<SearchCommand>,
 }
 
-/// What `wm open` tells the app it starts: to publish its windows where `ui` reads them,
-/// with `tools.ui.enabled`.
 fn launch_env(config: &Config) -> LaunchEnv {
     if config.tools.ui.enabled {
         LaunchEnv::Accessible
