@@ -33,19 +33,20 @@ windows depends on the compositor, and it is only offered what yours
 can do: `wm` lists the subcommands that work, and is absent where none
 does.
 
-| Session | Window control | Launching | Focus report | Keyboard input | Own seat and output |
-|---|---|---|---|---|---|
-| i3 | yes | yes | yes | no | no |
-| Sway | yes | yes | yes | yes | yes |
-| Hyprland | no | no | yes, through `hyprctl` | yes | no |
-| Another X11 window manager | no | no | yes, with `xdotool` installed | no | no |
-| Another Wayland compositor | no | no | no | where it offers the protocols | no |
+| Session | Window control | Launching | Focus report | Keyboard and pointer input | Own seat and output | Window rectangles |
+|---|---|---|---|---|---|---|
+| i3 | yes | yes | yes | no | no | no |
+| Sway | yes | yes | yes | yes | yes | yes |
+| Hyprland | no | no | yes, through `hyprctl` | yes | no | no |
+| Another X11 window manager | no | no | yes, with `xdotool` installed | no | no | no |
+| Another Wayland compositor | no | no | no | where it offers the protocols | no | no |
 
 The first three are the values of `compositor.type`, which `auto`
 detects. The last two are what a session gets when it finds none of
 them.
 
-Keyboard input is asked of the compositor, not looked up by its name:
+Keyboard and pointer input is asked of the compositor, not looked up by
+its name:
 it is there when the compositor advertises both
 `zwp_virtual_keyboard_manager_v1` and `zwlr_virtual_pointer_manager_v1`,
 as Sway, Hyprland and the other wlroots compositors (river, labwc) do,
@@ -58,11 +59,18 @@ and GNOME and KDE do not.
   puts its detail on screen instead of offering to.
 - **Focus report** is the focused window in each turn's context,
   `wm active`, and `screenshot --focused`.
-- **Keyboard input** is `ui type` and `ui key`.
-- **Own seat and output** is the model typing from a seat whose focus
-  is not yours, and `ui open` putting a window on an output no monitor
-  shows. The [Sway guide](sway.md#a-seat-and-an-output-for-the-model)
-  says what both are.
+- **Keyboard and pointer input** is `ui type` and `ui key`, and with
+  window rectangles `ui click` and `ui scroll`.
+- **Own seat and output** is the model typing and clicking from a seat
+  whose focus and pointer are not yours, and `ui open` putting a window
+  on an output no monitor shows. The
+  [Sway guide](sway.md#a-seat-and-an-output-for-the-model) says what
+  both are.
+- **Window rectangles** is the compositor saying where on the screen a
+  window is and whether another lies over it. With it `ui look` shows
+  the model one window as an image, cut to that window, and `ui click`
+  and `ui scroll` act at a position in the image. Only Sway can cut to
+  a window so far; elsewhere the three are not offered.
 
 `screenshot` of the whole screen or of one monitor needs none of
 these: it runs `maim` on X11 and `grim` on Wayland.
@@ -71,6 +79,17 @@ these: it runs `maim` on X11 and `grim` on Wayland.
 what a window shows: that goes through the accessibility bus. On Sway
 its window ids are the ones `wm list` prints; on every other session it
 lists the windows the apps publish themselves, as `<pid>:<index>`.
+
+`ui look` is for a window that publishes nothing to read, or draws
+what matters on a canvas: a game, or a browser started without
+accessibility. It runs `grim` on the window's rectangle, needs a model
+with a vision encoder, and is behind the same yes for the app as a
+read. A terminal is refused as it is everywhere in `ui`. A window is
+looked at and clicked only while an output shows it and no other
+window lies over it, so no other window's content is attached or
+clicked. The compositor's tree does not list a bar, a launcher or a
+notification: one drawn over the window is in the image. No key
+reaches a window that cannot be read.
 
 With keyboard input, `ui type` and `ui key` send keys from a virtual
 keyboard. On Sway it is on a seat of the model's own, so the keys go to

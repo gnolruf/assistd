@@ -1,31 +1,51 @@
-//! A virtual pointer beside the virtual keyboard, both on a seat the compositor names.
+//! A virtual pointer on a seat of the compositor, alone or beside a virtual keyboard.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
+#[cfg(feature = "sway")]
 use tokio::sync::Mutex;
-use wayland_client::protocol::wl_pointer::ButtonState;
+use wayland_client::protocol::wl_pointer::{Axis, AxisSource, ButtonState};
 use wayland_client::{Connection, delegate_noop};
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 
+#[cfg(feature = "sway")]
 use crate::input::Keyboard;
+use crate::input::{LayoutPoint, Pointer, PointerAction, Scroll, ScrollDirection};
 use crate::{Rect, WmError, WmResult};
 
-use super::{
-    SeatSetup, SeenSeat, Session, VirtualKeyboard, WaylandFailure, flush, on_setup_thread,
-};
+#[cfg(feature = "sway")]
+use super::VirtualKeyboard;
+use super::{SeatSetup, SeenSeat, Session, WaylandFailure, flush, on_setup_thread};
 
 /// The evdev code of the left pointer button.
 const LEFT_BUTTON: u32 = 0x110;
 
+/// What one notch of a wheel is in a pointer's axis units.
+const NOTCH_LENGTH: f64 = 15.0;
+
+/// How long the pointer rests where it was moved before it acts, so that the client
+/// under it has seen it enter.
+const SETTLE: Duration = Duration::from_millis(20);
+
+/// How long a click holds the button, for a client that reads the button's state once
+/// a frame and not its events.
+const HOLD: Duration = Duration::from_millis(40);
+
+/// The wait after each notch, so that a slow client is never sent more than it reads.
+const NOTCH_PAUSE: Duration = Duration::from_millis(4);
+
+const CREATE: &str = "create a virtual pointer";
+#[cfg(feature = "sway")]
 const CREATE_ON_SEAT: &str = "create a virtual keyboard and pointer";
 const POINT: &str = "move the virtual pointer";
 
 delegate_noop!(SeatSetup: ZwlrVirtualPointerManagerV1);
 delegate_noop!(SeatSetup: ZwlrVirtualPointerV1);
 
-/// A virtual pointer on the agent's seat, placed by positions in the compositor's
-/// layout. Dropping it removes it from the seat.
+/// A virtual pointer on a seat, placed by positions in the compositor's layout.
+/// Dropping it removes it from the seat.
 #[derive(Debug)]
 pub(crate) struct VirtualPointer {
     connection: Connection,
@@ -46,10 +66,27 @@ impl VirtualPointer {
 
     /// Press and release the left button where the pointer is.
     pub(crate) fn click(&self) -> WmResult<()> {
-        for state in [ButtonState::Pressed, ButtonState::Released] {
-            self.pointer.button(self.time(), LEFT_BUTTON, state);
-            self.pointer.frame();
-        }
+        self.press(ButtonState::Pressed)?;
+        self.press(ButtonState::Released)
+    }
+
+    fn press(&self, state: ButtonState) -> WmResult<()> {
+        self.pointer.button(self.time(), LEFT_BUTTON, state);
+        self.pointer.frame();
+        self.flushed()
+    }
+
+    fn turn_wheel(&self, direction: ScrollDirection) -> WmResult<()> {
+        let (axis, steps) = match direction {
+            ScrollDirection::Up => (Axis::VerticalScroll, -1),
+            ScrollDirection::Down => (Axis::VerticalScroll, 1),
+            ScrollDirection::Left => (Axis::HorizontalScroll, -1),
+            ScrollDirection::Right => (Axis::HorizontalScroll, 1),
+        };
+        self.pointer.axis_source(AxisSource::Wheel);
+        self.pointer
+            .axis_discrete(self.time(), axis, NOTCH_LENGTH * f64::from(steps), steps);
+        self.pointer.frame();
         self.flushed()
     }
 
@@ -62,6 +99,28 @@ impl VirtualPointer {
     }
 }
 
+#[async_trait]
+impl Pointer for VirtualPointer {
+    async fn act(&self, at: LayoutPoint, action: PointerAction) -> WmResult<()> {
+        self.move_to((at.x, at.y), at.layout)?;
+        tokio::time::sleep(SETTLE).await;
+        match action {
+            PointerAction::Click => {
+                self.press(ButtonState::Pressed)?;
+                tokio::time::sleep(HOLD).await;
+                self.press(ButtonState::Released)
+            }
+            PointerAction::Scroll(Scroll { direction, notches }) => {
+                for _ in 0..notches {
+                    self.turn_wheel(direction)?;
+                    tokio::time::sleep(NOTCH_PAUSE).await;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 impl Drop for VirtualPointer {
     fn drop(&mut self) {
         self.pointer.destroy();
@@ -71,7 +130,18 @@ impl Drop for VirtualPointer {
     }
 }
 
+/// A pointer on the seat the compositor lists first, which is the user's.
+pub(super) async fn on_user_seat() -> WmResult<VirtualPointer> {
+    on_setup_thread(CREATE, || {
+        let mut session = Session::open()?;
+        let seat = session.seat(None)?;
+        pointer(&mut session, &seat)
+    })
+    .await
+}
+
 /// A keyboard and a pointer on the seat the compositor names `seat`.
+#[cfg(feature = "sway")]
 pub(crate) async fn seat_devices(
     seat: &'static str,
 ) -> WmResult<(Box<dyn Keyboard>, VirtualPointer)> {

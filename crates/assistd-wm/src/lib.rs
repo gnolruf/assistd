@@ -22,6 +22,7 @@ mod input;
 #[cfg(any(feature = "i3", feature = "sway"))]
 mod ipc_backend;
 mod own;
+mod placement;
 mod query;
 #[cfg(any(feature = "i3", feature = "sway"))]
 pub(crate) mod snapshot;
@@ -33,8 +34,12 @@ mod x11;
 
 pub use display::DisplayServer;
 pub use error::{TransportError, WmError, WmResult};
-pub use input::{Chord, Input, InputError, Key, Keyboard, NamedKey, ParseChordError, SendCheck};
+pub use input::{
+    Chord, Input, InputError, Key, Keyboard, LayoutPoint, NamedKey, ParseChordError, Pointer,
+    PointerAction, Scroll, ScrollDirection, SendCheck,
+};
 pub use own::{HeadlessOutput, HeadlessOutputs, OwnSeat, SeatDevices, SeatError};
+pub use placement::{Placement, PlacementError, WindowPlacement};
 #[cfg(feature = "wayland")]
 pub use wayland::WaylandFailure;
 
@@ -401,6 +406,7 @@ pub struct Rect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ability {
     WindowControl,
+    WindowPlacement,
     Launching,
     FocusReport,
     Input,
@@ -412,9 +418,10 @@ impl fmt::Display for Ability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Ability::WindowControl => "window control",
+            Ability::WindowPlacement => "window rectangles",
             Ability::Launching => "application launching",
             Ability::FocusReport => "focus report",
-            Ability::Input => "keyboard input",
+            Ability::Input => "keyboard and pointer input",
             Ability::OwnSeat => "seat for the agent alone",
             Ability::OwnOutput => "output for the agent alone",
         })
@@ -488,6 +495,7 @@ pub struct Abilities {
     /// `None` when the session has no display server.
     pub display: Option<DisplayServer>,
     pub windows: Option<Arc<dyn WindowControl>>,
+    pub placement: Option<Arc<dyn WindowPlacement>>,
     pub launcher: Option<Arc<dyn Launcher>>,
     pub focus: Option<Arc<dyn FocusReport>>,
     pub input: Option<Arc<dyn Input>>,
@@ -505,6 +513,7 @@ impl Abilities {
     pub fn has(&self, ability: Ability) -> bool {
         match ability {
             Ability::WindowControl => self.windows.is_some(),
+            Ability::WindowPlacement => self.placement.is_some(),
             Ability::Launching => self.launcher.is_some(),
             Ability::FocusReport => self.focus.is_some(),
             Ability::Input => self.input.is_some(),
@@ -518,6 +527,7 @@ impl Abilities {
             name,
             display,
             windows: None,
+            placement: None,
             launcher: None,
             focus: None,
             input: None,

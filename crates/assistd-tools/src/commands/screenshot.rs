@@ -18,6 +18,8 @@ use capture::capture_target;
 mod capture;
 mod geometry;
 
+pub(crate) use capture::{CaptureError, capture_wayland_rect};
+
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const FOCUSED_USAGE: &str = " Pass --focused to capture only the currently focused window.";

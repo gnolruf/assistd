@@ -1,5 +1,5 @@
-//! A Wayland client that puts a virtual keyboard on a seat of a compositor that
-//! advertises the virtual keyboard and pointer protocols.
+//! A Wayland client that puts a virtual keyboard and a virtual pointer on a seat of a
+//! compositor that advertises both protocols.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -26,11 +26,10 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboar
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 
-use crate::input::{Chord, Input, InputError, Key, Keyboard, SendCheck};
+use crate::input::{Chord, Input, InputError, Key, Keyboard, Pointer, SendCheck};
 use crate::{WM_IPC_TIMEOUT, WmError, WmResult};
 
 mod keymap;
-#[cfg(feature = "sway")]
 mod pointer;
 
 use keymap::{Layout, Stroke};
@@ -240,6 +239,10 @@ impl Input for VirtualDevices {
         Ok(Box::new(VirtualKeyboard {
             device: Mutex::new(device),
         }))
+    }
+
+    async fn pointer(&self) -> WmResult<Box<dyn Pointer>> {
+        Ok(Box::new(pointer::on_user_seat().await?))
     }
 }
 

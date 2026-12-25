@@ -30,6 +30,7 @@ regex = { workspace = true }
 shlex = { workspace = true }
 glob = { workspace = true }
 html2text = { workspace = true }
+image = { workspace = true }
 encoding_rs = { workspace = true }
 reqwest = { workspace = true, features = ["brotli", "gzip"] }
 url = { workspace = true }

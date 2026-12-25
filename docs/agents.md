@@ -45,7 +45,10 @@ Beside it the agent has the commands that read the files it is handed, and
   A yes covers every window of that app until the agent has answered; "always"
   saves the app.
 - **How it works.** Its prompt has it read a window before it acts, act only
-  on what the reading listed, and read again after each action. It stops and
+  on what the reading listed, and read again after each action. On Sway, with
+  a model that takes images, it can also look at one window as an image and
+  click or scroll at a position in it: for a window that cannot be read, and
+  for a canvas or a game that a reading does not list. It stops and
   asks ([below](#questions-from-a-sub-agent)) when the task does not say which
   app, window or value is meant, and before a step that cannot be undone,
   such as sending, paying or deleting, unless the task names that step:
@@ -61,7 +64,9 @@ accessibility was on when the app started, for the session or for that app.
 Nothing says so when it was not: the app is simply not there. `ui windows`
 marks each window that cannot be read with the likely cause, `ui setup` lists
 what each needs, and the agent tells you what is missing, the change that
-fixes it and what the change costs. The daemon changes no such setting, and
+fixes it and what the change costs. Until then the agent can look at such a
+window and click in it where the compositor allows, and no more: it reads no
+text there and no key reaches it. The daemon changes no such setting, and
 the agent closes or restarts none of your apps unless you tell it to.
 
 - **The session's switch.** Most sessions outside GNOME start with it off.

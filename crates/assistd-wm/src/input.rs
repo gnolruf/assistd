@@ -1,12 +1,12 @@
-//! Keyboard input on the session's seat: the ability, the keyboard it makes, and the
-//! chords a keyboard takes.
+//! Keyboard and pointer input on the session's seat: the ability, the devices it makes,
+//! the chords a keyboard takes, and what a pointer does at a position.
 
 use std::fmt;
 use std::str::FromStr;
 
 use async_trait::async_trait;
 
-use crate::{WmError, WmResult};
+use crate::{Rect, WmError, WmResult};
 
 const F1: u32 = 0xffbe;
 const F12: u32 = 0xffc9;
@@ -188,13 +188,49 @@ pub enum InputError {
     Compositor(#[from] WmError),
 }
 
-/// Making keyboards that type on the session's default seat, where keys go to
-/// whichever window has the focus.
+/// Which way a pointer's wheel turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// A turn of a pointer's wheel by `notches` steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scroll {
+    pub direction: ScrollDirection,
+    pub notches: u32,
+}
+
+/// What a pointer does once it is where it was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerAction {
+    /// Press and release the left button.
+    Click,
+    Scroll(Scroll),
+}
+
+/// A position for a pointer, in the coordinates of `layout`, the rectangle that holds
+/// every output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayoutPoint {
+    pub x: i32,
+    pub y: i32,
+    pub layout: Rect,
+}
+
+/// Making keyboards and pointers on the session's default seat, where keys go to
+/// whichever window has the focus and the user's own pointer is the one moved.
 #[async_trait]
 pub trait Input: fmt::Debug + Send + Sync + 'static {
     /// A new keyboard on the seat, in the layout the seat's own keyboard has. Dropping
     /// it removes it from the seat.
     async fn keyboard(&self) -> WmResult<Box<dyn Keyboard>>;
+
+    /// A new pointer on the seat. Dropping it removes it from the seat.
+    async fn pointer(&self) -> WmResult<Box<dyn Pointer>>;
 }
 
 /// Asked before each key of a text whether it may still be sent, as it may not once
@@ -214,6 +250,13 @@ pub trait Keyboard: fmt::Debug + Send + Sync + 'static {
     async fn type_text(&self, text: &str, check: &dyn SendCheck) -> Result<usize, InputError>;
 
     async fn strike(&self, chord: Chord) -> Result<(), InputError>;
+}
+
+/// A pointer on a seat. A button it presses is released before the call returns.
+#[async_trait]
+pub trait Pointer: fmt::Debug + Send + Sync + 'static {
+    /// Move the seat's pointer to `at`, then do `action` there.
+    async fn act(&self, at: LayoutPoint, action: PointerAction) -> WmResult<()>;
 }
 
 #[cfg(test)]

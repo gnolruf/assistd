@@ -75,7 +75,9 @@ impl GrantedApps {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct AskedWindow<'a> {
-    /// The id `ui tree` was given.
+    /// The subcommand that named the window.
+    pub(super) op: &'a str,
+    /// The id it was given.
     pub(super) id: &'a str,
     /// The app as `ui windows` names it; `None` for an app that gives no name.
     pub(super) app: Option<&'a str>,
@@ -116,7 +118,7 @@ impl AppGrants {
 }
 
 fn request(asked: AskedWindow<'_>) -> ConfirmationRequest {
-    let AskedWindow { id, app, title } = asked;
+    let AskedWindow { op, id, app, title } = asked;
     let (reach, what, unattended) = match app {
         Some(app) => (
             format!("every window of {app}, until this turn ends"),
@@ -131,7 +133,7 @@ fn request(asked: AskedWindow<'_>) -> ConfirmationRequest {
     };
     ConfirmationRequest {
         tool: TOOL.to_owned(),
-        script: format!("{TOOL} tree {id}"),
+        script: format!("{TOOL} {op} {id}"),
         matched_pattern: format!(
             "reads \"{title}\" and acts in it as you, outside the sandbox; a yes covers {reach}"
         ),
@@ -150,6 +152,7 @@ mod tests {
 
     fn asked<'a>(app: Option<&'a str>, title: &'a str) -> AskedWindow<'a> {
         AskedWindow {
+            op: "tree",
             id: "6",
             app,
             title,

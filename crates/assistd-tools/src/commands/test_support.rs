@@ -69,6 +69,7 @@ impl StubWm {
             name: "StubWm",
             display: None,
             windows: Some(self.clone()),
+            placement: None,
             launcher: Some(self.clone()),
             focus: Some(self.clone()),
             input: None,

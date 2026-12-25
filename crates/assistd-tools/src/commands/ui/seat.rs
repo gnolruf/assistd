@@ -1,6 +1,6 @@
-//! The keyboard `ui` types with on the user's own seat: the user's yes to it and to each
-//! chord the compositor may have bound, the check that its target has the focus before
-//! every key, and what goes back when the agent's run ends.
+//! The keyboard `ui` types with and the pointer it clicks with on the user's own seat:
+//! the user's yes to each and to each chord the compositor may have bound, the check
+//! that a key's target has the focus, and what goes back when the agent's run ends.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,8 +8,8 @@ use std::time::Duration;
 use assistd_accessibility::{AccessibilityClient, AccessibilityError, NodeRef, State};
 use assistd_ipc::ConfirmSource;
 use assistd_wm::{
-    Abilities, Chord, FocusReport, FocusedWindowContext, Input, InputError, Keyboard, SendCheck,
-    WindowControl, WindowId, WmError,
+    Abilities, Chord, FocusReport, FocusedWindowContext, Input, InputError, Keyboard, LayoutPoint,
+    Pointer, PointerAction, SendCheck, WindowControl, WindowId, WmError,
 };
 use async_trait::async_trait;
 use tokio::sync::Mutex;
@@ -46,30 +46,33 @@ struct TakenFocus {
     from: WindowId,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct SeatUse {
-    keyboard: Box<dyn Keyboard>,
+    /// `None` until the user allows one.
+    keyboard: Option<Box<dyn Keyboard>>,
+    /// `None` until the user allows one.
+    pointer: Option<Box<dyn Pointer>>,
     taken: Option<TakenFocus>,
     /// The shortcuts the user has let the agent strike.
     shortcuts: Vec<Chord>,
 }
 
-/// One agent's use of the user's seat in one turn: none until the user allows it.
+/// One agent's use of the user's seat in one turn: no device until the user allows it.
 /// Clones share it.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct SharedSeat(Arc<Mutex<Option<SeatUse>>>);
+pub(crate) struct SharedSeat(Arc<Mutex<SeatUse>>);
 
 impl SharedSeat {
-    /// Take the agent's keyboard off the seat, then give the focus back to the window
-    /// it was taken from.
+    /// Take the agent's keyboard and pointer off the seat, then give the focus back to
+    /// the window it was taken from.
     pub(crate) async fn give_back(&self) {
-        let Some(SeatUse {
-            keyboard, taken, ..
-        }) = self.0.lock().await.take()
-        else {
-            return;
-        };
-        drop(keyboard);
+        let SeatUse {
+            keyboard,
+            pointer,
+            taken,
+            ..
+        } = std::mem::take(&mut *self.0.lock().await);
+        drop((keyboard, pointer));
         if let Some(TakenFocus { windows, from }) = taken
             && let Err(error) = windows.focus(&from).await
         {
@@ -104,6 +107,24 @@ impl Sent<'_> {
     }
 }
 
+/// A window the agent's pointer is sent into, and the command that sends it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Pointed<'a> {
+    /// The command, as the user is shown it.
+    pub(super) script: &'a str,
+    pub(super) app: &'a str,
+    pub(super) title: &'a str,
+}
+
+/// Why the pointer on the user's seat did not act.
+#[derive(Debug)]
+pub(super) enum PointError {
+    /// The user has not allowed a pointer on their seat.
+    Declined,
+    NoPointer(WmError),
+    Stopped(WmError),
+}
+
 /// Why keys were not sent, or not all of them.
 #[derive(Debug)]
 pub(super) enum SendError {
@@ -126,7 +147,7 @@ pub(super) enum SendError {
 }
 
 struct WhileFocused<'a> {
-    keys: &'a SeatKeys,
+    keys: &'a SeatInput,
     window: &'a ViewedWindow,
 }
 
@@ -150,10 +171,10 @@ fn can_be_focused(target: WindowTarget, focused: Option<&FocusedWindowContext>) 
     }
 }
 
-/// What sends keys for `ui`: the compositor's keyboards, and its ways to tell which
-/// window has the focus and to move it.
+/// What sends keys and clicks for `ui` on the user's seat: the compositor's keyboards
+/// and pointers, and its ways to tell which window has the focus and to move it.
 #[derive(Debug)]
-pub(super) struct SeatKeys {
+pub(super) struct SeatInput {
     input: Arc<dyn Input>,
     windows: Option<Arc<dyn WindowControl>>,
     focus: Option<Arc<dyn FocusReport>>,
@@ -162,7 +183,7 @@ pub(super) struct SeatKeys {
     open_prompts: OpenPrompts,
 }
 
-impl SeatKeys {
+impl SeatInput {
     /// `None` when `compositor` has no input ability.
     pub(super) fn new(
         compositor: &Abilities,
@@ -189,21 +210,80 @@ impl SeatKeys {
     /// asked for the keyboard when the agent has none, and for a shortcut it has not struck in
     /// the turn; nothing is sent while a prompt is open or another window has the focus.
     pub(super) async fn send(&self, turn: &TurnContext, sent: Sent<'_>) -> Result<(), SendError> {
-        let mut seat = turn.shared_seat().0.lock().await;
-        let used = match &mut *seat {
-            Some(used) => used,
-            None => seat.insert(self.allowed(turn, sent).await?),
+        let mut used = turn.shared_seat().0.lock().await;
+        let SeatUse {
+            keyboard,
+            taken,
+            shortcuts,
+            ..
+        } = &mut *used;
+        let keyboard = match keyboard {
+            Some(keyboard) => keyboard,
+            None => {
+                let allowed = self.allowed_keyboard(turn, sent).await?;
+                shortcuts.extend(sent.shortcut());
+                keyboard.insert(allowed)
+            }
         };
-        self.shortcut_allowed(turn, used, sent).await?;
+        self.shortcut_allowed(turn, shortcuts, sent).await?;
         once_no_prompt_is_open(&self.open_prompts, turn).await;
         turn.say_if_cut_off(Some(CUT_OFF_WHILE_SENDING.to_owned()));
-        let outcome = self.send_focused(used, sent).await;
+        let outcome = self.send_focused(keyboard.as_ref(), taken, sent).await;
         turn.say_if_cut_off(None);
         outcome
     }
 
-    async fn send_focused(&self, used: &mut SeatUse, sent: Sent<'_>) -> Result<(), SendError> {
-        self.bring_focus(used, sent.window).await?;
+    /// Have the user allow the agent of `turn` a pointer on their seat, unless they have
+    /// in this turn.
+    pub(super) async fn pointer_allowed(
+        &self,
+        turn: &TurnContext,
+        pointed: Pointed<'_>,
+    ) -> Result<(), PointError> {
+        let mut used = turn.shared_seat().0.lock().await;
+        if used.pointer.is_some() {
+            return Ok(());
+        }
+        let request = pointer_request(pointed, self.windows.is_some());
+        if self.gate.confirm(turn, request).await == Approval::Deny {
+            return Err(PointError::Declined);
+        }
+        let pointer = self.input.pointer().await;
+        used.pointer = Some(pointer.map_err(PointError::NoPointer)?);
+        Ok(())
+    }
+
+    /// Do `action` at `at`, a position in `window`, with the pointer the user allowed
+    /// the agent of `turn`: the user's own pointer goes there.
+    pub(super) async fn point(
+        &self,
+        turn: &TurnContext,
+        window: WindowId,
+        at: LayoutPoint,
+        action: PointerAction,
+    ) -> Result<(), PointError> {
+        let mut used = turn.shared_seat().0.lock().await;
+        let SeatUse { pointer, taken, .. } = &mut *used;
+        let Some(pointer) = pointer else {
+            return Err(PointError::Declined);
+        };
+        if let (None, Some(windows)) = (&taken, &self.windows) {
+            let from = self.focused_window().await.filter(|from| *from != window);
+            *taken = from.map(|from| TakenFocus {
+                windows: Arc::clone(windows),
+                from,
+            });
+        }
+        pointer.act(at, action).await.map_err(PointError::Stopped)
+    }
+
+    async fn send_focused(
+        &self,
+        keyboard: &dyn Keyboard,
+        taken: &mut Option<TakenFocus>,
+        sent: Sent<'_>,
+    ) -> Result<(), SendError> {
+        self.bring_focus(taken, sent.window).await?;
         if let Some(element) = sent.element {
             self.client
                 .grab_focus(element)
@@ -216,12 +296,12 @@ impl SeatKeys {
         };
         let (typed, wanted) = match sent.keys {
             Keys::Text(text) => {
-                let typed = used.keyboard.type_text(text, &while_focused).await;
+                let typed = keyboard.type_text(text, &while_focused).await;
                 (typed.map_err(SendError::Keys)?, text.chars().count())
             }
             Keys::Chord(_) if !while_focused.may_send().await => (0, 1),
             Keys::Chord(chord) => {
-                let struck = used.keyboard.strike(chord).await;
+                let struck = keyboard.strike(chord).await;
                 struck.map_err(SendError::Keys)?;
                 (1, 1)
             }
@@ -233,36 +313,33 @@ impl SeatKeys {
         }
     }
 
-    async fn allowed(&self, turn: &TurnContext, sent: Sent<'_>) -> Result<SeatUse, SendError> {
+    async fn allowed_keyboard(
+        &self,
+        turn: &TurnContext,
+        sent: Sent<'_>,
+    ) -> Result<Box<dyn Keyboard>, SendError> {
         let request = seat_request(sent, self.moves_window(sent.window).is_some());
         if self.gate.confirm(turn, request).await == Approval::Deny {
             return Err(SendError::Declined);
         }
         let keyboard = self.input.keyboard().await;
-        Ok(SeatUse {
-            keyboard: keyboard.map_err(SendError::NoKeyboard)?,
-            taken: None,
-            shortcuts: sent.shortcut().into_iter().collect(),
-        })
+        keyboard.map_err(SendError::NoKeyboard)
     }
 
     async fn shortcut_allowed(
         &self,
         turn: &TurnContext,
-        used: &mut SeatUse,
+        allowed: &mut Vec<Chord>,
         sent: Sent<'_>,
     ) -> Result<(), SendError> {
-        let Some(shortcut) = sent
-            .shortcut()
-            .filter(|chord| !used.shortcuts.contains(chord))
-        else {
+        let Some(shortcut) = sent.shortcut().filter(|chord| !allowed.contains(chord)) else {
             return Ok(());
         };
         let request = shortcut_request(sent, shortcut);
         if self.gate.confirm(turn, request).await == Approval::Deny {
             return Err(SendError::Declined);
         }
-        used.shortcuts.push(shortcut);
+        allowed.push(shortcut);
         Ok(())
     }
 
@@ -278,7 +355,7 @@ impl SeatKeys {
     /// who is waited for, where it cannot.
     async fn bring_focus(
         &self,
-        used: &mut SeatUse,
+        taken: &mut Option<TakenFocus>,
         window: &ViewedWindow,
     ) -> Result<(), SendError> {
         if self.has_focus(window).await {
@@ -288,8 +365,8 @@ impl SeatKeys {
         if let Some((windows, id)) = moved {
             let from = self.focused_window().await.filter(|from| *from != id);
             windows.focus(&id).await.map_err(SendError::FocusRefused)?;
-            if used.taken.is_none() {
-                used.taken = from.map(|from| TakenFocus {
+            if taken.is_none() {
+                *taken = from.map(|from| TakenFocus {
                     windows: Arc::clone(windows),
                     from,
                 });
@@ -361,7 +438,24 @@ fn seat_request(sent: Sent<'_>, compositor_moves_focus: bool) -> ConfirmationReq
          a function key is asked about by itself{shortcut}"
     );
     let what = format!("typing into {app} with a keyboard on your seat");
-    on_the_seat(sent, why, what)
+    on_the_seat(sent.script, why, what)
+}
+
+fn pointer_request(pointed: Pointed<'_>, compositor_moves_focus: bool) -> ConfirmationRequest {
+    let Pointed { script, app, title } = pointed;
+    let focus = if compositor_moves_focus {
+        ", and the window that had the focus gets it back when the agent is done"
+    } else {
+        ""
+    };
+    let why = format!(
+        "clicks and scrolls in \"{title}\" with a pointer on your own seat: your pointer jumps to \
+         where the agent points, and the window under it takes the focus{focus}; nothing is \
+         clicked while another window lies over that one; a yes covers every click and scroll \
+         in the apps you granted until this turn ends, with no prompt for each"
+    );
+    let what = format!("clicking in {app} with a pointer on your seat");
+    on_the_seat(script, why, what)
 }
 
 fn shortcut_request(sent: Sent<'_>, shortcut: Chord) -> ConfirmationRequest {
@@ -370,15 +464,15 @@ fn shortcut_request(sent: Sent<'_>, shortcut: Chord) -> ConfirmationRequest {
          covers {shortcut} until this turn ends"
     );
     let what = format!("striking {shortcut} with a keyboard on your seat");
-    on_the_seat(sent, why, what)
+    on_the_seat(sent.script, why, what)
 }
 
-/// A request to do `what` with `sent`, asked because of `why`. No permission mode
-/// answers it, and no yes to it outlasts the turn.
-pub(super) fn on_the_seat(sent: Sent<'_>, why: String, what: String) -> ConfirmationRequest {
+/// A request to do `what` by running `script`, asked because of `why`. No permission
+/// mode answers it, and no yes to it outlasts the turn.
+pub(super) fn on_the_seat(script: &str, why: String, what: String) -> ConfirmationRequest {
     ConfirmationRequest {
         tool: TOOL.to_owned(),
-        script: sent.script.to_owned(),
+        script: script.to_owned(),
         matched_pattern: why,
         summary: Summary::of(what),
         always_allow: Vec::new(),

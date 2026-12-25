@@ -11,11 +11,13 @@ use swayipc_async::{Node, Seat};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, sleep};
 
-use super::{SwayIpc, is_view, sway_id};
+use super::placement::views;
+use super::{SwayIpc, sway_id};
 use crate::ipc_backend::{IpcBackend, IpcProtocol};
 use crate::wayland::{self, VirtualPointer};
 use crate::{
-    Chord, Keyboard, OwnSeat, Rect, SeatDevices, SeatError, SendCheck, WindowId, WmResult,
+    Chord, Keyboard, LayoutPoint, OwnSeat, Pointer, PointerAction, Rect, SeatDevices, SeatError,
+    SendCheck, WindowId, WmResult,
 };
 
 /// The seat's name in Sway. It stays, empty, until Sway restarts.
@@ -64,26 +66,24 @@ struct Aim {
 
 impl Aim {
     fn at(tree: &Node, window: WindowId) -> Result<Self, SeatError> {
-        let mut views = Vec::new();
-        collect_views(tree, &mut views);
+        let views = views(tree);
         let target = views
             .iter()
-            .copied()
-            .find(|view| sway_id(view.id) == Some(window))
+            .find(|view| sway_id(view.node.id) == Some(window))
             .ok_or(SeatError::NoWindow)?;
-        if target.visible != Some(true) {
+        if !target.is_shown() {
             return Err(SeatError::Hidden);
         }
         let layout = SwayIpc::rect(tree).ok_or(SeatError::NoWindow)?;
-        let (frame, content) = (&target.rect, &target.window_rect);
+        let (frame, content) = (&target.node.rect, &target.node.window_rect);
         let inside = (
             frame.x + content.x + content.width / 2,
             frame.y + content.y + content.height / 2,
         );
         let on_border = (frame.x + content.x / 2, frame.y + frame.height / 2);
-        let is_covered = views.iter().any(|view| {
-            view.id != target.id && view.visible == Some(true) && holds(view, on_border)
-        });
+        let is_covered = views
+            .iter()
+            .any(|view| view.node.id != target.node.id && view.is_shown() && view.holds(on_border));
         Ok(Self {
             layout,
             inside,
@@ -219,6 +219,11 @@ impl SeatDevices for SwayDevices {
         }
         Ok(self.keyboard.strike(chord).await?)
     }
+
+    async fn point(&self, at: LayoutPoint, action: PointerAction) -> Result<(), SeatError> {
+        self.focused().await?;
+        Ok(self.pointer.act(at, action).await?)
+    }
 }
 
 /// Lets a key go while every device is where it was and the window has the seat's
@@ -280,21 +285,6 @@ fn holds_only_a_keyboard_and_a_pointer(seats: &[Seat]) -> bool {
             kinds.sort_unstable();
             kinds == ["keyboard", "pointer"]
         })
-}
-
-fn collect_views<'a>(node: &'a Node, views: &mut Vec<&'a Node>) {
-    if is_view(node) {
-        views.push(node);
-    }
-    for child in SwayIpc::children(node) {
-        collect_views(child, views);
-    }
-}
-
-/// Whether the frame of `view`, borders and all, holds `point`.
-fn holds(view: &Node, (x, y): (i32, i32)) -> bool {
-    let frame = &view.rect;
-    (frame.x..frame.x + frame.width).contains(&x) && (frame.y..frame.y + frame.height).contains(&y)
 }
 
 #[cfg(test)]

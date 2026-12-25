@@ -1,5 +1,6 @@
 //! `ui <subcommand> [args]`: what a window shows as numbered lines, read over the
-//! accessibility bus, and the actions on a numbered element.
+//! accessibility bus, with the actions on a numbered element, or as an image, with
+//! clicks at a position in it.
 
 use std::fmt::{Display, Write};
 use std::sync::Arc;
@@ -8,10 +9,11 @@ use std::time::Duration;
 use assistd_accessibility::{
     AccessibilityClient, AccessibilityError, Node, NodeRef, State, Tree, WalkLimits, WalkStop,
 };
-use assistd_ipc::Access;
+use assistd_ipc::{Access, Attachment, ImageMime};
 use assistd_wm::{
-    Abilities, Ability, Chord, HeadlessOutputs, InputError, Launcher, SeatError, Window,
-    WindowControl, WmError,
+    Abilities, Ability, Chord, HeadlessOutputs, InputError, Launcher, LayoutPoint, Placement,
+    PlacementError, PointerAction, SeatError, Window, WindowControl, WindowId, WindowPlacement,
+    WmError,
 };
 use async_trait::async_trait;
 use tokio::time::{Instant, timeout_at};
@@ -23,10 +25,12 @@ use crate::commands::wm::{LaunchEnv, LaunchSite, Launches, OpenArgs};
 use crate::exec::POLICY_DENIED_EXIT;
 use crate::policy::{Approvals, ConfirmationGate, OpenPrompts};
 use crate::presentation::{PresentSpec, ReadRoom};
+use crate::vision::VisionGate;
 
 mod elements;
 mod grant;
 mod lines;
+mod look;
 mod output;
 mod own_seat;
 mod seat;
@@ -36,6 +40,7 @@ mod windows;
 
 pub(crate) use elements::ListedElements;
 pub(crate) use grant::GrantedApps;
+pub(crate) use look::LookedWindows;
 pub(crate) use output::OwnOutput;
 pub(crate) use own_seat::OwnSeatUse;
 pub(crate) use seat::SharedSeat;
@@ -43,9 +48,10 @@ pub(crate) use seat::SharedSeat;
 use elements::{Element, Numbered, Shown, ViewedWindow};
 use grant::{AppGrants, AskedWindow, NeverTarget};
 use lines::{MAX_NAME_CHARS, Place, SCROLLED_OUT_HEADING, untrusted_line};
-use own_seat::{OwnSeatKeys, OwnSendError};
-use seat::{Keys, SeatKeys, SendError, Sent};
-use setup::{NoTree, Survey, readable_frame};
+use look::{ContentSize, ImagePoint, PointerOp, Pointing};
+use own_seat::{OwnSeatInput, OwnSendError};
+use seat::{Keys, PointError, Pointed, SeatInput, SendError, Sent};
+use setup::{NoTree, Offered, Survey, readable_frame};
 use texts::{HeldText, is_read_for_text};
 use windows::{
     AppFrames, WindowRow, WindowTarget, app_frames, names_processes, window_row, window_rows,
@@ -73,6 +79,14 @@ const KEYS_SYNOPSIS: &str = ", or ui type <n> <text>, or ui key <window> <chord>
 const KEYS_SYNOPSIS_BY_SEAT: &str =
     ", or ui type [--seat shared] <n> <text>, or ui key [--seat shared] <window> <chord>";
 
+const LOOK_SYNOPSIS: &str = ", or ui look <window>";
+
+const POINT_SYNOPSIS: &str = ", or ui click <window> <x> <y>, or ui scroll <window> <x> <y> \
+    <up|down|left|right> [<notches>]";
+
+const POINT_SYNOPSIS_BY_SEAT: &str = ", or ui click [--seat shared] <window> <x> <y>, or ui \
+    scroll [--seat shared] <window> <x> <y> <up|down|left|right> [<notches>]";
+
 const OPEN_SYNOPSIS: &str = ", or ui open <app|file> [file|url...]";
 
 const OPEN_SYNOPSIS_BY_OUTPUT: &str = ", or ui open [--output user] <app|file> [file|url...]";
@@ -81,19 +95,31 @@ const SUBCOMMAND_NAMES: &str = "windows, setup, tree, press, focus, set, text";
 
 const KEYS_SUBCOMMAND_NAMES: &str = ", type, key";
 
+const LOOK_SUBCOMMAND_NAME: &str = ", look";
+
+const POINT_SUBCOMMAND_NAMES: &str = ", click, scroll";
+
 const OPEN_SUBCOMMAND_NAME: &str = ", open";
 
 const READS_AND_ACTS: &str = "Read what a window shows as text, and act on what it shows, \
     through the session's accessibility bus.";
 
-const SENDS_NO_KEY: &str = " Nothing here moves the pointer or sends a key.";
+const SENDS_NO_KEY: &str = " Nothing here sends a key.";
 
 const SENDS_KEYS: &str = " `type` and `key` send keys from a keyboard on the user's own seat; \
-    nothing else here sends a key, and nothing moves the pointer.";
+    nothing else here sends a key.";
 
 const SENDS_KEYS_FROM_OWN_SEAT: &str = " `type` and `key` send keys from a keyboard on a seat \
     of your own, or with `--seat shared` from one on the user's seat; nothing else here sends \
-    a key, and nothing moves the user's pointer.";
+    a key.";
+
+const MOVES_NO_POINTER: &str = " Nothing here moves the user's pointer.";
+
+const POINTS: &str = " `click` and `scroll` move the user's own pointer; nothing else here \
+    does.";
+
+const POINTS_FROM_OWN_SEAT: &str = " `click` and `scroll` use the pointer of your own seat, or \
+    with `--seat shared` the user's own pointer; nothing else here moves the user's pointer.";
 
 const SUBCOMMANDS: &str = " The user is \
     asked before the first read of an app's windows in a turn. Terminals and prompts for \
@@ -127,6 +153,19 @@ const KEYS_SUBCOMMANDS: &str = "  \
     pagedown, left, right, up, down, space, f1 to f12, or one\n                    \
     character, with ctrl, alt and shift held as in ctrl+a\n";
 
+const LOOK_SUBCOMMAND: &str = "  \
+    look <window>     attach what the window shows as an image: for a window\n                    \
+    `ui windows` marks `no`, and for what `tree` does not list\n                    \
+    in one it reads, such as a canvas or a game\n";
+
+const POINT_SUBCOMMANDS: &str = "  \
+    click <window> <x> <y>\n                    \
+    click the left button at a position in the image the last\n                    \
+    `look` at the window attached\n  \
+    scroll <window> <x> <y> <up|down|left|right> [<notches>]\n                    \
+    turn the wheel at such a position, by a few notches or by\n                    \
+    the number you give\n";
+
 const OPEN_SUBCOMMAND: &str = "  \
     open <app|file> [file|url...]\n                    \
     launch an installed application by its desktop id, as in\n                    \
@@ -139,6 +178,31 @@ const NUMBERS: &str = "\n\
     keeps its number for as long as `ui tree` lists it, and a number works only while \
     its element is in the latest `ui tree` of its window in this turn: read the window \
     again after an action to see what it changed.\n";
+
+const LOOKS: &str = "\n\
+    `look` captures a window only while an output shows it and no other window lies over \
+    it, and attaches nothing of any other window.\n";
+
+const POSITIONS: &str = "\n\
+    <x> and <y> are a position in the image `look` attached, which is always 1000 pixels \
+    wide and 1000 high: 0 0 is its top left corner, 1000 1000 its bottom right and 500 500 \
+    its middle, so a position in pixels is also one in thousandths of the image. The window \
+    starts at 0 0 and its longer side fills the image; `look` says where its other side \
+    ends, and the grey past that is no part of it. A position holds only for what the last \
+    `look` showed, so look at a window before you click or scroll in it, and again after, \
+    to see what that changed. Where `tree` lists an element, `press` it instead: a position can miss. No key \
+    reaches a window that `ui windows` marks `no`.\n";
+
+const OWN_POINTER: &str = "\n\
+    `click` and `scroll` go out from the pointer of your own seat, and the user's pointer \
+    stays where it is. An app that takes nothing from your seat shows no change in the next \
+    `look`: then put `--seat shared` after `click` or `scroll` to use the user's own \
+    pointer, which jumps to where you point. The user is asked once in a turn before the \
+    first use of it.\n";
+
+const SHARED_POINTER: &str = "\n\
+    `click` and `scroll` move the user's own pointer, which jumps to where you point, so the \
+    user is asked once in a turn before the first.\n";
 
 const SEAT: &str = "\n\
     Keys from the user's seat go to whichever window has the focus, so the user is asked \
@@ -196,6 +260,19 @@ const KEY_USAGE: &str = "ui key <window> <chord>, with an id from ui windows and
 
 const SEAT_USAGE: &str = "--seat own or --seat shared, before the other arguments";
 
+const LOOK_USAGE: &str = "ui look <window>, with an id from ui windows";
+
+const CLICK_USAGE: &str = "ui click <window> <x> <y>, with an id from ui windows and a \
+    position in the image ui look attached, which is 1000 pixels wide and 1000 high";
+
+const SCROLL_USAGE: &str = "ui scroll <window> <x> <y> <up|down|left|right> [<notches>], with \
+    a position as ui click takes it";
+
+const LOOKED: &str = "attached as an image 1000 pixels wide and 1000 high; the window is the \
+    part of it from 0 0 at the top left to ";
+
+const POSITIONS_IN_IMAGE: &str = ", and a position is its x and y in that image";
+
 const OPEN_USAGE: &str = "ui open <app|file> [file|url...], with a desktop id such as firefox";
 
 const OPEN_USAGE_BY_OUTPUT: &str = "ui open [--output own|user] <app|file> [file|url...], with \
@@ -211,6 +288,25 @@ const ON_FOCUSED_WORKSPACE: &str = "on the focused workspace";
 const WAITED_ON_PROMPT: &str = "ui did nothing: it acts only once the user has answered every \
     prompt that is open, and one still was. Run it again after the user has answered.";
 
+/// The apps `ui` works with unasked.
+#[derive(Debug, Clone)]
+pub struct UiApprovals {
+    /// The apps whose windows are read and acted in without asking.
+    pub windows: Arc<Approvals>,
+    /// The apps launched without asking.
+    pub launches: Arc<Approvals>,
+}
+
+/// The help of the subcommands one ability of the compositor adds.
+#[derive(Debug, Default)]
+struct HelpPart {
+    synopsis: &'static str,
+    /// What the opening paragraph says of them.
+    reach: &'static str,
+    subcommands: &'static str,
+    notes: String,
+}
+
 /// `ui <subcommand> [args]`: reads the user's windows over the accessibility bus and
 /// acts on what they show, from the LLM's `run` tool.
 #[derive(Debug)]
@@ -219,10 +315,14 @@ pub struct UiCommand {
     compositor: &'static str,
     /// The compositor's window list; `None` where it has none.
     windows: Option<Arc<dyn WindowControl>>,
-    /// What `type` and `key` send with; `None` where the compositor has no input ability.
-    keys: Option<SeatKeys>,
+    /// What says where a window is, for `look`, `click` and `scroll`; `None` where the
+    /// compositor does not.
+    placement: Option<Arc<dyn WindowPlacement>>,
+    /// What `type`, `key`, `click` and `scroll` send with on the user's seat; `None`
+    /// where the compositor has no input ability.
+    input: Option<SeatInput>,
     /// What they send with from a seat of the agent's own; `None` where it gets none.
-    own_keys: Option<OwnSeatKeys>,
+    own_input: Option<OwnSeatInput>,
     /// What `open` launches through; `None` where the compositor launches nothing.
     launcher: Option<Arc<dyn Launcher>>,
     /// What makes the output `open` puts windows on; `None` where the agent gets none.
@@ -231,29 +331,31 @@ pub struct UiCommand {
     room: ReadRoom,
     grants: AppGrants,
     open_prompts: OpenPrompts,
+    vision: Arc<VisionGate>,
 }
 
 impl UiCommand {
-    /// A `ui` command over `client` and the windows `compositor` lists, typing and launching
-    /// where it has the abilities. It asks `gate` before reading an app `approved_apps` lacks
-    /// and a launch `approved_launches` lacks, and acts only while `open_prompts` counts none.
+    /// A `ui` command over `client` and the windows `compositor` lists, typing, clicking and
+    /// launching where it has the abilities. It asks `gate` before an app or a launch that
+    /// `approved` lacks, acts only while `open_prompts` counts none, and attaches an image
+    /// only while `vision` says the model takes one.
     pub fn new(
         client: Arc<AccessibilityClient>,
         compositor: &Abilities,
         output: &PresentSpec,
         gate: Arc<dyn ConfirmationGate>,
-        approved_apps: Arc<Approvals>,
-        approved_launches: Arc<Approvals>,
+        approved: UiApprovals,
         open_prompts: OpenPrompts,
+        vision: Arc<VisionGate>,
     ) -> Self {
-        let keys = SeatKeys::new(
+        let input = SeatInput::new(
             compositor,
             Arc::clone(&client),
             Arc::clone(&gate),
             open_prompts.clone(),
         );
-        let own_keys = compositor.own_seat.clone().map(|seat| {
-            OwnSeatKeys::new(
+        let own_input = compositor.own_seat.clone().map(|seat| {
+            OwnSeatInput::new(
                 seat,
                 Arc::clone(&client),
                 Arc::clone(&gate),
@@ -264,21 +366,35 @@ impl UiCommand {
             client,
             compositor: compositor.name,
             windows: compositor.windows.clone(),
-            keys,
-            own_keys,
+            placement: compositor.placement.clone(),
+            input,
+            own_input,
             launcher: compositor.launcher.clone(),
             outputs: compositor.own_output.clone(),
-            launches: Launches::new(Arc::clone(&gate), approved_launches, LaunchEnv::Accessible),
+            launches: Launches::new(Arc::clone(&gate), approved.launches, LaunchEnv::Accessible),
             room: ReadRoom::within(output),
-            grants: AppGrants::new(gate, approved_apps),
+            grants: AppGrants::new(gate, approved.windows),
             open_prompts,
+            vision,
         }
     }
 
-    fn keys(&self, op: &str) -> Result<&SeatKeys, CommandError> {
-        self.keys
+    fn input(&self, op: &str) -> Result<&SeatInput, CommandError> {
+        self.input
             .as_ref()
             .ok_or_else(|| self.lacks(op, Ability::Input))
+    }
+
+    fn placement(&self, op: &str) -> Result<&dyn WindowPlacement, CommandError> {
+        self.placement
+            .as_deref()
+            .ok_or_else(|| self.lacks(op, Ability::WindowPlacement))
+    }
+
+    /// Whether `click` and `scroll` are offered: the compositor says where a window is
+    /// and has a pointer to send there.
+    fn points(&self) -> bool {
+        self.placement.is_some() && self.input.is_some()
     }
 
     fn lacks(&self, op: &str, ability: Ability) -> CommandError {
@@ -291,9 +407,15 @@ impl UiCommand {
     }
 
     fn subcommand_names(&self) -> String {
-        let keys = self.keys.as_ref().map_or("", |_| KEYS_SUBCOMMAND_NAMES);
+        let look = self.placement.as_ref().map_or("", |_| LOOK_SUBCOMMAND_NAME);
+        let keys = self.input.as_ref().map_or("", |_| KEYS_SUBCOMMAND_NAMES);
+        let point = if self.points() {
+            POINT_SUBCOMMAND_NAMES
+        } else {
+            ""
+        };
         let open = self.launcher.as_ref().map_or("", |_| OPEN_SUBCOMMAND_NAME);
-        format!("{SUBCOMMAND_NAMES}{keys}{open}")
+        format!("{SUBCOMMAND_NAMES}{look}{keys}{point}{open}")
     }
 
     /// The seat a send of `op` goes out from, with the arguments after a leading
@@ -303,12 +425,12 @@ impl UiCommand {
         op: &str,
         args: &'a [Word],
     ) -> Result<(SendSeat<'_>, &'a [Word]), CommandError> {
-        let shared = self.keys(op)?;
+        let shared = self.input(op)?;
         let (named, rest) = match args {
             [flag, name, rest @ ..] if flag == "--seat" => (Some(name.as_str()), rest),
             _ => (None, args),
         };
-        let seat = match (named, &self.own_keys) {
+        let seat = match (named, &self.own_input) {
             (None | Some("own"), Some(own)) => SendSeat::Own(own),
             (None | Some("shared"), _) => SendSeat::Shared(shared),
             (Some("own"), None) => return Err(self.lacks(op, Ability::OwnSeat)),
@@ -399,7 +521,11 @@ impl UiCommand {
         let (listed, frames) = self.windows("setup").await?;
         let rows = window_rows(&listed, &frames);
         let survey = Survey::of(&self.client, &rows).await;
-        let report = survey.report(&rows, names_processes(&listed), self.launcher.is_some());
+        let offered = Offered {
+            open: self.launcher.is_some(),
+            look: self.placement.is_some(),
+        };
+        let report = survey.report(&rows, names_processes(&listed), offered);
         Ok(CommandOutput::ok(report.into_bytes()))
     }
 
@@ -448,36 +574,102 @@ impl UiCommand {
         Ok(CommandOutput::ok(out.into_bytes()).touching([viewed(&window)]))
     }
 
+    /// The window `target` names, unless it is one `ui` never reads or acts in.
+    async fn target_row(&self, op: &str, target: WindowTarget) -> Result<WindowRow, CommandError> {
+        let (listed, frames) = self.windows(op).await?;
+        let row = window_row(target, &listed, &frames).ok_or_else(|| no_window(op, target))?;
+        match NeverTarget::of_app(&row.app) {
+            Some(never) => Err(never_target(op, target, never)),
+            None => Ok(row),
+        }
+    }
+
+    /// Have the user grant the app of `row`, as `app` and `title` label it, to the agent
+    /// of `turn`, unless they have.
+    async fn granted(
+        &self,
+        turn: &TurnContext,
+        op: &str,
+        row: &WindowRow,
+        (app, title): (&str, &str),
+    ) -> Result<(), CommandError> {
+        let id = row.target.to_string();
+        let asked = AskedWindow {
+            op,
+            id: &id,
+            app: (!row.app.is_empty()).then_some(app),
+            title,
+        };
+        if self.grants.granted(turn, asked).await {
+            Ok(())
+        } else {
+            Err(not_granted(op))
+        }
+    }
+
     async fn granted_window(
         &self,
         turn: &TurnContext,
         op: &str,
         target: WindowTarget,
     ) -> Result<ViewedWindow, CommandError> {
-        let (listed, frames) = self.windows(op).await?;
-        let row = window_row(target, &listed, &frames).ok_or_else(|| no_window(op, target))?;
-        if let Some(never) = NeverTarget::of_app(&row.app) {
-            return Err(never_target(op, target, never));
-        }
+        let row = self.target_row(op, target).await?;
         let frame = readable_frame(&self.client, &row)
             .await
-            .map_err(|cause| unreadable_window(op, target, cause))?;
+            .map_err(|cause| self.unreadable_window(op, target, cause))?;
         let window = ViewedWindow {
             target,
             frame: frame.reference.clone(),
             app: app_label(&row),
             title: untrusted_line(&row.title, MAX_NAME_CHARS),
         };
-        let id = target.to_string();
-        let asked = AskedWindow {
-            id: &id,
-            app: (!row.app.is_empty()).then_some(window.app.as_str()),
-            title: &window.title,
-        };
-        if !self.grants.granted(turn, asked).await {
-            return Err(not_granted(op));
-        }
+        self.granted(turn, op, &row, (&window.app, &window.title))
+            .await?;
         Ok(window)
+    }
+
+    /// The window `target` names once the user has granted its app, whether or not it
+    /// has a tree: one the compositor lists, which alone has a rectangle.
+    async fn granted_listed_window(
+        &self,
+        turn: &TurnContext,
+        op: &str,
+        target: WindowTarget,
+    ) -> Result<ListedWindow, CommandError> {
+        let WindowTarget::Compositor(id) = target else {
+            return Err(CommandError::failed(
+                format_args!(
+                    "{op}: window {target} is not one {} lists, so it has no rectangle",
+                    self.compositor
+                ),
+                Hint::Use,
+                "ui windows to see the ids",
+            ));
+        };
+        let row = self.target_row(op, target).await?;
+        let window = ListedWindow {
+            id,
+            app: app_label(&row),
+            title: untrusted_line(&row.title, MAX_NAME_CHARS),
+        };
+        self.granted(turn, op, &row, (&window.app, &window.title))
+            .await?;
+        Ok(window)
+    }
+
+    fn unreadable_window(&self, op: &str, target: WindowTarget, cause: NoTree) -> CommandError {
+        let looked_at = matches!(target, WindowTarget::Compositor(_)) && self.placement.is_some();
+        let recovery = match (looked_at, cause.needs_setup()) {
+            (true, true) => format!("ui look {target} to see it as an image, or {SEE_SETUP}"),
+            (true, false) => format!("ui look {target} to see it as an image"),
+            (false, true) => SEE_SETUP.to_owned(),
+            (false, false) => "ui windows to see what can be read".to_owned(),
+        };
+        CommandError::failed(
+            format_args!("{op}: window {target} cannot be read: {cause}"),
+            Hint::Use,
+            recovery,
+        )
     }
 
     async fn read_window(
@@ -772,6 +964,162 @@ impl UiCommand {
         Ok(CommandOutput::ok(line.into_bytes()).touching([viewed(&window)]))
     }
 
+    async fn look(&self, turn: &TurnContext, args: &[Word]) -> Result<CommandOutput, CommandError> {
+        let placement = self.placement("look")?;
+        let [id] = args else {
+            return Err(CommandError::usage("look takes one window", LOOK_USAGE));
+        };
+        let target: WindowTarget = id.as_str().parse().map_err(|_| {
+            CommandError::usage(format_args!("look: '{id}' is not a window id"), LOOK_USAGE)
+        })?;
+        if !self.vision.supported() {
+            return Err(CommandError::failed(
+                "look: the model has no vision encoder, so no window can be shown to it",
+                Hint::Note,
+                "only what ui tree lists can be worked with",
+            ));
+        }
+        let window = self.granted_listed_window(turn, "look", target).await?;
+        let shown = placed(placement, "look", &window).await?;
+        let png = look::captured(shown.content).await?;
+        if placed(placement, "look", &window).await? != shown {
+            return Err(moved_during_capture(&window));
+        }
+        turn.looked_windows()
+            .looked_at(window.id, ContentSize::of(shown));
+        let positions = if self.points() {
+            POSITIONS_IN_IMAGE
+        } else {
+            ""
+        };
+        let end = ContentSize::of(shown).end_in_image();
+        let text = format!("{}\n{LOOKED}{end}{positions}\n", window.heading());
+        let image = Attachment::Image {
+            mime: ImageMime::Png,
+            bytes: png,
+        };
+        Ok(CommandOutput {
+            attachments: vec![image],
+            ..CommandOutput::ok(text.into_bytes()).touching([window.viewed()])
+        })
+    }
+
+    async fn point(
+        &self,
+        turn: &TurnContext,
+        op: PointerOp,
+        args: &[Word],
+    ) -> Result<CommandOutput, CommandError> {
+        let name = op.name();
+        let placement = self.placement(name)?;
+        let (seat, args) = self.seat(name, args)?;
+        let pointing = op.parse(args).map_err(|what| {
+            let usage = match op {
+                PointerOp::Click => CLICK_USAGE,
+                PointerOp::Scroll => SCROLL_USAGE,
+            };
+            CommandError::usage(format_args!("{name}: {what}"), usage)
+        })?;
+        let window = self
+            .pointed_window(name, turn, placement, seat, pointing)
+            .await?;
+        let line = format!(
+            "{} at {} in {}; ui look {} shows what that changed\n",
+            pointing.done(),
+            pointing.at,
+            window.label(),
+            window.id
+        );
+        Ok(CommandOutput::ok(line.into_bytes()).touching([window.viewed()]))
+    }
+
+    /// Do what `pointing` asks from `seat`, in the window it names, once the user has
+    /// granted its app and answered every open prompt: at the position its grid point has
+    /// on screen then, and only if the window is as the agent last looked at it.
+    async fn pointed_window(
+        &self,
+        op: &str,
+        turn: &TurnContext,
+        placement: &dyn WindowPlacement,
+        seat: SendSeat<'_>,
+        pointing: Pointing,
+    ) -> Result<ListedWindow, CommandError> {
+        let window = self
+            .granted_listed_window(turn, op, pointing.target)
+            .await?;
+        let looked = turn
+            .looked_windows()
+            .size_at_look(window.id)
+            .ok_or_else(|| not_looked_at(op, &window))?;
+        if let SendSeat::Shared(shared) = seat {
+            let script = format!("{NAME} {op} {} {}", window.id, pointing.at);
+            let pointed = Pointed {
+                script: &script,
+                app: &window.app,
+                title: &window.title,
+            };
+            let allowed = shared.pointer_allowed(turn, pointed).await;
+            allowed.map_err(|error| shared_point_error(op, &error))?;
+        }
+        once_no_prompt_is_open(&self.open_prompts, turn).await;
+        let shown = placed(placement, op, &window).await?;
+        if ContentSize::of(shown) != looked {
+            return Err(resized_since_look(op, &window));
+        }
+        let at = pointing
+            .at
+            .in_layout(shown)
+            .ok_or_else(|| beside_the_window(op, &window, pointing.at, looked))?;
+        self.send_pointer(op, turn, seat, &window, at, pointing.action)
+            .await?;
+        Ok(window)
+    }
+
+    async fn send_pointer(
+        &self,
+        op: &str,
+        turn: &TurnContext,
+        seat: SendSeat<'_>,
+        window: &ListedWindow,
+        at: LayoutPoint,
+        action: PointerAction,
+    ) -> Result<(), CommandError> {
+        match seat {
+            SendSeat::Own(own) => own
+                .point(turn, at, action)
+                .await
+                .map_err(|error| self.own_point_error(op, window, &error)),
+            SendSeat::Shared(shared) => shared
+                .point(turn, window.id, at, action)
+                .await
+                .map_err(|error| shared_point_error(op, &error)),
+        }
+    }
+
+    fn own_point_error(&self, op: &str, window: &ListedWindow, error: &SeatError) -> CommandError {
+        match error {
+            SeatError::InUse => CommandError::failed(
+                format_args!("{op}: another agent is using the seat agents share"),
+                Hint::Try,
+                format_args!("again once it is done, or {TO_SHARED_SEAT}"),
+            ),
+            SeatError::DevicesMoved => CommandError::failed(
+                format_args!(
+                    "{op}: an input device changed seat in {}, which can move your pointer to \
+                     the user's seat, so nothing was done",
+                    self.compositor
+                ),
+                Hint::Use,
+                format_args!("{}, then the command again", look_again(window)),
+            ),
+            error => CommandError::failed(
+                format_args!("{op}: the pointer on your seat stopped: {error}"),
+                Hint::Use,
+                look_again(window),
+            ),
+        }
+    }
+
     async fn open(&self, turn: &TurnContext, args: &[Word]) -> Result<CommandOutput, CommandError> {
         let Some(launcher) = &self.launcher else {
             return Err(self.lacks("open", Ability::Launching));
@@ -813,6 +1161,78 @@ impl UiCommand {
             launch.app
         );
         Ok(CommandOutput::ok(line.into_bytes()))
+    }
+
+    fn look_help(&self) -> HelpPart {
+        if self.placement.is_none() {
+            return HelpPart::default();
+        }
+        HelpPart {
+            synopsis: LOOK_SYNOPSIS,
+            reach: "",
+            subcommands: LOOK_SUBCOMMAND,
+            notes: LOOKS.to_owned(),
+        }
+    }
+
+    fn keys_help(&self) -> HelpPart {
+        let Some(input) = &self.input else {
+            return HelpPart {
+                reach: SENDS_NO_KEY,
+                ..HelpPart::default()
+            };
+        };
+        let by_seat = self.own_input.is_some();
+        let focus = match (input.moves_focus(), by_seat) {
+            (true, true) => SHARED_FOCUS_IS_MOVED,
+            (true, false) => FOCUS_IS_MOVED,
+            (false, _) => FOCUS_IS_THE_USERS,
+        };
+        let (synopsis, reach, seats) = if by_seat {
+            (KEYS_SYNOPSIS_BY_SEAT, SENDS_KEYS_FROM_OWN_SEAT, OWN_SEAT)
+        } else {
+            (KEYS_SYNOPSIS, SENDS_KEYS, SEAT)
+        };
+        HelpPart {
+            synopsis,
+            reach,
+            subcommands: KEYS_SUBCOMMANDS,
+            notes: format!("{seats}{focus}"),
+        }
+    }
+
+    fn point_help(&self) -> HelpPart {
+        if !self.points() {
+            return HelpPart {
+                reach: MOVES_NO_POINTER,
+                ..HelpPart::default()
+            };
+        }
+        let (synopsis, reach, pointer) = if self.own_input.is_some() {
+            (POINT_SYNOPSIS_BY_SEAT, POINTS_FROM_OWN_SEAT, OWN_POINTER)
+        } else {
+            (POINT_SYNOPSIS, POINTS, SHARED_POINTER)
+        };
+        HelpPart {
+            synopsis,
+            reach,
+            subcommands: POINT_SUBCOMMANDS,
+            notes: format!("{POSITIONS}{pointer}"),
+        }
+    }
+
+    fn open_help(&self) -> HelpPart {
+        let (synopsis, own_output) = match (&self.launcher, &self.outputs) {
+            (None, _) => return HelpPart::default(),
+            (Some(_), None) => (OPEN_SYNOPSIS, ""),
+            (Some(_), Some(_)) => (OPEN_SYNOPSIS_BY_OUTPUT, OWN_OUTPUT),
+        };
+        HelpPart {
+            synopsis,
+            reach: "",
+            subcommands: OPEN_SUBCOMMAND,
+            notes: own_output.to_owned(),
+        }
     }
 
     fn own_send_error(&self, op: &str, window: &ViewedWindow, error: OwnSendError) -> CommandError {
@@ -946,50 +1366,40 @@ impl Command for UiCommand {
     }
 
     fn summary(&self) -> &'static str {
-        if self.keys.is_some() {
-            "read what a window shows as text, press what it shows, and type into it"
-        } else {
-            "read what a window shows as text, and press what it shows"
+        match (self.input.is_some(), self.points()) {
+            (true, true) => {
+                "read what a window shows, as text or as an image, act on what it shows, \
+                 and type into it"
+            }
+            (true, false) => {
+                "read what a window shows as text, press what it shows, and type into it"
+            }
+            (false, _) => "read what a window shows as text, and press what it shows",
         }
     }
 
     fn usage(&self) -> Usage {
-        let by_seat = self.own_keys.is_some();
-        let (keys_synopsis, sends, keys_subcommands, seats) = match &self.keys {
-            None => ("", SENDS_NO_KEY, "", String::new()),
-            Some(keys) => {
-                let focus = match (keys.moves_focus(), by_seat) {
-                    (true, true) => SHARED_FOCUS_IS_MOVED,
-                    (true, false) => FOCUS_IS_MOVED,
-                    (false, _) => FOCUS_IS_THE_USERS,
-                };
-                let seats = if by_seat { OWN_SEAT } else { SEAT };
-                (
-                    if by_seat {
-                        KEYS_SYNOPSIS_BY_SEAT
-                    } else {
-                        KEYS_SYNOPSIS
-                    },
-                    if by_seat {
-                        SENDS_KEYS_FROM_OWN_SEAT
-                    } else {
-                        SENDS_KEYS
-                    },
-                    KEYS_SUBCOMMANDS,
-                    format!("{seats}{focus}"),
-                )
-            }
-        };
-        let (open_synopsis, open_subcommand, own_output) = match (&self.launcher, &self.outputs) {
-            (None, _) => ("", "", ""),
-            (Some(_), None) => (OPEN_SYNOPSIS, OPEN_SUBCOMMAND, ""),
-            (Some(_), Some(_)) => (OPEN_SYNOPSIS_BY_OUTPUT, OPEN_SUBCOMMAND, OWN_OUTPUT),
-        };
+        let look = self.look_help();
+        let keys = self.keys_help();
+        let point = self.point_help();
+        let open = self.open_help();
         Usage::new(
-            format!("{SYNOPSIS}{keys_synopsis}{open_synopsis}"),
             format!(
-                "{READS_AND_ACTS}{sends}{SUBCOMMANDS}{keys_subcommands}{open_subcommand}\
-                 {NUMBERS}{seats}{own_output}"
+                "{SYNOPSIS}{}{}{}{}",
+                look.synopsis, keys.synopsis, point.synopsis, open.synopsis
+            ),
+            format!(
+                "{READS_AND_ACTS}{}{}{SUBCOMMANDS}{}{}{}{}{NUMBERS}{}{}{}{}",
+                keys.reach,
+                point.reach,
+                look.subcommands,
+                keys.subcommands,
+                point.subcommands,
+                open.subcommands,
+                look.notes,
+                point.notes,
+                keys.notes,
+                open.notes
             ),
         )
     }
@@ -1014,6 +1424,9 @@ impl Command for UiCommand {
             "text" => self.text(&input.turn, rest).await,
             "type" => self.type_text(&input.turn, rest).await,
             "key" => self.key(&input.turn, rest).await,
+            "look" => self.look(&input.turn, rest).await,
+            "click" => self.point(&input.turn, PointerOp::Click, rest).await,
+            "scroll" => self.point(&input.turn, PointerOp::Scroll, rest).await,
             "open" => self.open(&input.turn, rest).await,
             unknown => Err(CommandError::new(
                 2,
@@ -1027,8 +1440,30 @@ impl Command for UiCommand {
 
 #[derive(Debug, Clone, Copy)]
 enum SendSeat<'a> {
-    Own(&'a OwnSeatKeys),
-    Shared(&'a SeatKeys),
+    Own(&'a OwnSeatInput),
+    Shared(&'a SeatInput),
+}
+
+/// A window the compositor lists, as `look`, `click` and `scroll` name it.
+#[derive(Debug)]
+struct ListedWindow {
+    id: WindowId,
+    app: String,
+    title: String,
+}
+
+impl ListedWindow {
+    fn label(&self) -> String {
+        format!("window {} ({})", self.id, self.app)
+    }
+
+    fn heading(&self) -> String {
+        format!("{}: {}", self.label(), self.title)
+    }
+
+    fn viewed(&self) -> Access {
+        Access::viewed(&self.app, Some(&self.title))
+    }
 }
 
 async fn once_no_prompt_is_open(open_prompts: &OpenPrompts, turn: &TurnContext) {
@@ -1182,17 +1617,104 @@ fn not_granted(op: &str) -> CommandError {
     )
 }
 
-fn unreadable_window(op: &str, target: WindowTarget, cause: NoTree) -> CommandError {
-    let recovery = if cause.needs_setup() {
-        SEE_SETUP
-    } else {
-        "ui windows to see what can be read"
-    };
+/// Where `window` is on screen, when all of it shows.
+async fn placed(
+    placement: &dyn WindowPlacement,
+    op: &str,
+    window: &ListedWindow,
+) -> Result<Placement, CommandError> {
+    let id = window.id;
+    placement.placement(id).await.map_err(|error| match error {
+        PlacementError::NoWindow => no_window(op, WindowTarget::Compositor(id)),
+        PlacementError::Hidden => CommandError::failed(
+            format_args!("{op}: no output shows window {id}, so there is nothing of it to see"),
+            Hint::Try,
+            "asking the user to bring the window into view",
+        ),
+        PlacementError::Covered(over) => CommandError::failed(
+            format_args!(
+                "{op}: window {over} lies over window {id}, and ui does not capture or click \
+                 where another window may be"
+            ),
+            Hint::Try,
+            "asking the user to move one of the two",
+        ),
+        PlacementError::Compositor(error) => compositor_error(op, &error),
+    })
+}
+
+fn look_again(window: &ListedWindow) -> String {
+    format!("ui look {} to see the window as it is now", window.id)
+}
+
+fn moved_during_capture(window: &ListedWindow) -> CommandError {
     CommandError::failed(
-        format_args!("{op}: window {target} cannot be read: {cause}"),
-        Hint::Use,
-        recovery,
+        format_args!(
+            "look: window {} moved or was covered while it was captured, so the image was \
+             dropped",
+            window.id
+        ),
+        Hint::Try,
+        "ui look again",
     )
+}
+
+fn not_looked_at(op: &str, window: &ListedWindow) -> CommandError {
+    CommandError::failed(
+        format_args!(
+            "{op}: window {} has not been looked at in this turn, so there is no image the \
+             position could be in",
+            window.id
+        ),
+        Hint::Use,
+        format_args!("ui look {} first", window.id),
+    )
+}
+
+fn beside_the_window(
+    op: &str,
+    window: &ListedWindow,
+    at: ImagePoint,
+    size: ContentSize,
+) -> CommandError {
+    CommandError::failed(
+        format_args!(
+            "{op}: {at} is in the grey part of the image, past where window {} ends at {}, \
+             so nothing was done",
+            window.id,
+            size.end_in_image()
+        ),
+        Hint::Use,
+        "a position inside the window",
+    )
+}
+
+fn resized_since_look(op: &str, window: &ListedWindow) -> CommandError {
+    CommandError::failed(
+        format_args!(
+            "{op}: window {} has changed size since ui look showed it, so the position may \
+             now be of something else and nothing was done",
+            window.id
+        ),
+        Hint::Use,
+        look_again(window),
+    )
+}
+
+fn shared_point_error(op: &str, error: &PointError) -> CommandError {
+    match error {
+        PointError::Declined => not_granted(op),
+        PointError::NoPointer(error) => CommandError::failed(
+            format_args!("{op}: no pointer could be put on the user's seat: {error}"),
+            Hint::Check,
+            "the compositor connection (see daemon logs)",
+        ),
+        PointError::Stopped(error) => CommandError::failed(
+            format_args!("{op}: the pointer stopped part-way: {error}"),
+            Hint::Try,
+            "ui look to see the window as it is now",
+        ),
+    }
 }
 
 fn untypable_text(untypable: char) -> CommandError {

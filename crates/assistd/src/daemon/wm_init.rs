@@ -49,6 +49,7 @@ pub(super) async fn init(config: &Config, shutdown_tx: &watch::Sender<bool>) -> 
         keyboard_input = abilities.input.is_some(),
         own_seat = abilities.own_seat.is_some(),
         own_output = abilities.own_output.is_some(),
+        window_placement = abilities.placement.is_some(),
         "abilities of {}",
         abilities.name
     );

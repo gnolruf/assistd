@@ -4,7 +4,9 @@ use std::fmt;
 
 use async_trait::async_trait;
 
-use crate::{Chord, ExecCommand, InputError, WindowId, WmError, WmResult};
+use crate::{
+    Chord, ExecCommand, InputError, LayoutPoint, PointerAction, WindowId, WmError, WmResult,
+};
 
 /// Why the agent's seat did not send what it was given.
 #[derive(Debug, thiserror::Error)]
@@ -73,6 +75,9 @@ pub trait SeatDevices: fmt::Debug + Send + Sync + 'static {
 
     /// Strike `chord` if `window` has the seat's focus.
     async fn strike(&self, window: WindowId, chord: Chord) -> Result<(), SeatError>;
+
+    /// Move the seat's pointer to `at`, then do `action` there.
+    async fn point(&self, at: LayoutPoint, action: PointerAction) -> Result<(), SeatError>;
 }
 
 /// Adding outputs that no monitor shows.

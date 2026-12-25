@@ -76,7 +76,7 @@ flowchart TB
 | `assistd-tools`  | `Tool` and `Command` traits, registries, `RunTool`, all built-in commands, policy gates.             | `accessibility`, `config`, `embed`, `memory`, `ipc`, `search`, `wm`, `utils`     |
 | `assistd-utils`  | Shared helpers: backoff + `RestartPolicy`, the `backlog` loop that drains stored rows lacking their result, the allowlist of environment variables a child may inherit, tilde expansion, `human_size`, Hugging Face file IDs, binary-content sniffing, non-blocking regular-file open, size-capped HTTP body reads, public-address classification and the `FilteredResolver` that drops non-public DNS answers, `find_program` (a `PATH` lookup that says why a program cannot be run), the chat-template token list and its neutraliser for text and JSON, terminal-safe escaping of daemon-supplied text, child-output line forwarding, `/proc` listener ownership, `ProcessGroup`, `ReadinessCell` for subsystems that start in the background, the `ChildServer` supervisor, and the `pipe_worker` supervisor and pending-reply map the extraction and voice workers run under. | none                                                                             |
 | `assistd-voice`  | `VoiceInput` (Parakeet STT, Silero VAD and wake-phrase keyword spotting through sherpa-onnx) + `VoiceOutput` (sherpa-onnx TTS, played through rodio) + per-sentence `SpeakDecision` + the Hugging Face downloader that caches their models, run in a supervised `voice-worker` child behind daemon-side proxies. | `config`, `ipc`, `utils`                                                         |
-| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Input`, `OwnSeat`, `HeadlessOutputs`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, a virtual keyboard from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`), and on Sway a seat and a headless output for the agent alone. | `config`, `utils`                                                                |
+| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Input`, `OwnSeat`, `HeadlessOutputs`, `WindowPlacement`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, a virtual keyboard from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`), and on Sway a seat and a headless output for the agent alone. | `config`, `utils`                                                                |
 
 `utils` sits at the bottom with no internal dependencies; `config`
 and `ipc` build only on it, and most other crates build on those
@@ -2271,8 +2271,9 @@ ended, and the next sentence reopens the device. Tunables live in
 What a compositor can do differs from one to the next, so each ability
 is a trait of its own: `WindowControl` (list, focus, move, resize,
 layout), `Launcher` (start a program through the compositor),
-`FocusReport` (which window has focus, and where it is) and `Input`
-(a keyboard on the user's seat). `start`
+`FocusReport` (which window has focus, and where it is), `Input`
+(a keyboard and a pointer on the user's seat) and `WindowPlacement`
+(where a window's content is, while nothing covers it). `start`
 returns an `Abilities` value holding one `Option<Arc<dyn …>>` per
 ability, with the compositor's name and the display server. Code that
 holds an object can call it; code that got `None` has nothing to call,
@@ -2604,6 +2605,38 @@ not know the seat (one started before the seat was made, as a rule)
 gets the focus and no key, and no report says so: `type` reads the
 element's text back after the first stretch of plain text, and fails,
 naming the shared seat, when nothing changed.
+
+`ui look <window>` attaches a capture of one window, for a window with
+no tree and for what a tree does not list. It is offered where the
+compositor has `WindowPlacement`, which gives the rectangle of a
+window's content and the extent of the layout, and only for a window
+that an output shows with no other window over any of it: the capture
+holds nothing of another window, whose app the user may not have
+granted. The gates are those of `ui tree`: never a terminal or a
+secret prompt, the app's grant, and a refusal in one line when the
+model has no vision encoder. `grim` captures the rectangle, and the
+rectangle is read again after the capture and must not have changed.
+
+The image is always 1000 pixels square: the capture is scaled so that
+its longer side is 1000, put at the top left, and the rest filled with
+grey. The model gives a position now in pixels of the image and now in
+thousandths of a side, sometimes one on each axis; in a square of 1000
+the two are the same number. With the capture as it came, 1276 by 796,
+14 of 39 first clicks by the `desktop` agent hit their target, and
+every miss was the right spot in the other unit; with the square, 39
+of 39. `ui click <window> <x> <y>` and `ui scroll` take such a
+position, and one in the grey is refused. The result of `look` says
+where the window ends in the image. A position holds only for what the
+agent saw: the window must have been looked at in the turn
+(`LookedWindows` on the `TurnContext`) and be the size it then was. Both wait on an open prompt as `press`
+does. The pointer is the one on the agent's seat where there is one,
+and Sway checks that the seat's devices have not moved before each
+use. With `--seat shared`, and where there is no such seat, it is a
+virtual pointer on the user's seat, which moves the user's pointer and
+focus: the user is asked once in a turn, in a request that is
+`Unattended::Never`, and the window focused before the first use has
+the focus back when the run ends. No key reaches a window with no
+tree, since `type` and `key` check the focus against the tree.
 
 `ui open` launches as `wm open` does, behind the same confirmation and
 approvals, and on Sway onto an output of the agent's own unless the

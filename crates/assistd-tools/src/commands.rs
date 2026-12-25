@@ -39,7 +39,7 @@ pub use program::ProgramCommand;
 pub use screenshot::ScreenshotCommand;
 pub use search::{SavedSessions, SearchCommand, Searched};
 pub use see::SeeCommand;
-pub use ui::UiCommand;
+pub use ui::{UiApprovals, UiCommand};
 pub use web::WebCommand;
 pub use wm::{LaunchEnv, WmCommand};
 pub use write::{WriteCommand, WritePolicyCfg};
