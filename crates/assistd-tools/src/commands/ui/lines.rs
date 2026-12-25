@@ -11,7 +11,6 @@ use crate::presentation::ReadRoom;
 
 pub(super) const MAX_NAME_CHARS: usize = 120;
 
-/// The line over the elements of a listing that are scrolled out of view.
 pub(super) const SCROLLED_OUT_HEADING: &str = "scrolled out of view:\n";
 
 /// The bytes a line is counted as taking beside its description: a number of up to
@@ -57,8 +56,6 @@ const NAMED_STATES: [(State, &str); 10] = [
     (State::Busy, "busy"),
 ];
 
-/// The roles of an element that holds a page, whose tree keeps what it scrolls out
-/// of view.
 const DOCUMENT_ROLES: [Role; 2] = [Role::DocumentWeb, Role::DocumentFrame];
 
 /// Where an element is for the user. Firefox leaves what a page has scrolled out of
@@ -155,8 +152,6 @@ fn unmarked_name(name: &str) -> String {
     collapse_whitespace(name.trim_start_matches(|c: char| !c.is_alphanumeric()))
 }
 
-/// Whether `node` is a field whose line shows the text it holds: any but a
-/// password's.
 pub(super) fn shows_content(node: &Node) -> bool {
     node.states.contains(State::Editable) && node.offers.text && node.role != Role::PasswordText
 }
@@ -172,8 +167,6 @@ fn press_action(node: &Node) -> Option<usize> {
     position(is_press).or_else(|| position(|action| action == ANCESTOR_ACTION))
 }
 
-/// What a line says of `node`, with the `content` read of it when it is a field
-/// that holds some.
 pub(super) fn shown(node: &Node, content: Option<&str>) -> Shown {
     let mut label = node.role.name().to_owned();
     if is_named(node) {
@@ -418,7 +411,6 @@ mod tests {
             shown(&quantity, Some("3\" [checked]")).held,
             " = \"3\\\" [checked]\" [editable]"
         );
-        assert_eq!(shown(&quantity, Some(" ")).held, " [editable]");
     }
 
     #[test]

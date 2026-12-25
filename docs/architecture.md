@@ -2500,9 +2500,9 @@ An element is in the window when it is `showing`, or when it is only
 `visible`, inside a document that is showing and in no menu: Firefox
 leaves what a page has scrolled out of view `visible`, as it does its
 own closed menus, which no document holds, and the options of a closed
-drop-down, which take no press. The elements out of view are listed after the
-rest, under their heading, so they are the first to go when the
-listing does not fit; `press` acts on one as on any other, with no
+drop-down, which take no press. The elements out of view are listed
+after the rest, under their heading, so they are the first to go when
+the listing does not fit; `press` acts on one as on any other, with no
 scrolling. A field's line holds the text read of it, up to 120
 characters; a password field's does not. An unnamed container whose
 only action passes the click to the element around it gets no line,
@@ -2510,11 +2510,10 @@ and neither does an element with no action of its own that has the
 name of an acting element around it, inside it or beside it: the label
 GTK puts inside each button, the list item a web page puts around each
 link of a list. A web form's labels stay, since a click on one acts.
-Firefox names no paragraph: a page's prose is
-the text of unnamed elements, in which each link or other element
-inside stands as one placeholder character. So an element that is in
-the window, has no name and holds text that is not a field's content is
-named by that text, read for all such elements within three seconds,
+Firefox names no paragraph: a page's prose is the text of unnamed
+elements, in which each link or other element inside stands as one
+placeholder character. So an element that is in the window, has no
+name and holds text that is not a field's content is named by that text, read for all such elements within three seconds,
 each placeholder replaced by the text or the name of the element it
 stands for. Which element that is comes from the app, through
 `embedded`, and not from the order of the elements inside: Chrome lists
