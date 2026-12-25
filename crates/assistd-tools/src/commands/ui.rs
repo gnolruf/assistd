@@ -42,11 +42,11 @@ pub(crate) use seat::SharedSeat;
 
 use elements::{Element, Numbered, Shown, ViewedWindow};
 use grant::{AppGrants, AskedWindow, NeverTarget};
-use lines::{MAX_NAME_CHARS, untrusted_line};
+use lines::{MAX_NAME_CHARS, Place, SCROLLED_OUT_HEADING, untrusted_line};
 use own_seat::{OwnSeatKeys, OwnSendError};
 use seat::{Keys, SeatKeys, SendError, Sent};
 use setup::{NoTree, Survey, readable_frame};
-use texts::HeldText;
+use texts::{HeldText, is_read_for_text};
 use windows::{
     AppFrames, WindowRow, WindowTarget, app_frames, names_processes, window_row, window_rows,
 };
@@ -106,8 +106,10 @@ const SUBCOMMANDS: &str = " The user is \
     window that cannot be read the change that would let it\n                    \
     be, with what that change costs\n  \
     tree <window>     what the window shows, one element a line:\n                    \
-    <n> <role> \"<name>\" [<states>]\n                    \
-    text with no name of its own is listed by how it starts\n  \
+    <n> <role> \"<name>\" = \"<content>\" [<states>]\n                    \
+    the content is what a field holds; text with no name of its\n                    \
+    own is listed by how it starts; what a page has scrolled\n                    \
+    out of view comes last, and is acted on like the rest\n  \
     press <n>         do the element's action: press a button, follow a link,\n                    \
     toggle a check box\n  \
     focus <n>         give the element the keyboard focus\n  \
@@ -409,12 +411,25 @@ impl UiCommand {
             CommandError::usage(format_args!("tree: '{id}' is not a window id"), TREE_USAGE)
         })?;
         let (window, mut tree) = self.read_window(turn, target).await?;
+        let places = lines::places(&tree);
+        let is_in_window = |index: usize| places[index] != Place::Hidden;
+        let named_by_text = |index, node: &Node| is_in_window(index) && is_read_for_text(node);
         let held = self
-            .held_texts(&tree, texts::is_named_by_text, NAMING_TEXT_CHARS)
+            .held_texts(&tree, named_by_text, NAMING_TEXT_CHARS)
             .await;
         texts::name_by_text(&mut tree, &held);
-        let listed: Vec<Shown> = lines::listed(&tree).map(lines::shown).collect();
-        let fitting = lines::fitting(&listed, self.room);
+        let listing = lines::listed(&tree, &places);
+        let shows_content = |index, node: &Node| is_in_window(index) && lines::shows_content(node);
+        let contents = self.held_texts(&tree, shows_content, MAX_NAME_CHARS).await;
+        let listed: Vec<Shown> = listing
+            .elements
+            .iter()
+            .map(|&index| {
+                let content = contents[index].as_ref().map(|held| held.text.as_str());
+                lines::shown(&tree.nodes[index].node, content)
+            })
+            .collect();
+        let fitting = lines::fitting(&listed, listing.on_screen, self.room);
         let left_out = listed.len() - fitting;
         let shown: Vec<Shown> = listed.into_iter().take(fitting).collect();
         let numbers = turn.listed_elements().relist(&window, shown.clone());
@@ -423,8 +438,11 @@ impl UiCommand {
             "window {} ({}): {}\n",
             window.target, window.app, window.title
         );
-        for (number, element) in numbers.iter().zip(&shown) {
-            let _ = writeln!(out, "{number} {}{}", element.label, element.states);
+        for (position, (number, element)) in numbers.iter().zip(&shown).enumerate() {
+            if position == listing.on_screen {
+                out.push_str(SCROLLED_OUT_HEADING);
+            }
+            let _ = writeln!(out, "{number} {}{}", element.label, element.held);
         }
         out.push_str(&listing_notes(fitting, left_out, tree.stopped));
         Ok(CommandOutput::ok(out.into_bytes()).touching([viewed(&window)]))
@@ -484,13 +502,18 @@ impl UiCommand {
     async fn held_texts(
         &self,
         tree: &Tree,
-        wanted: fn(&Node) -> bool,
+        wanted: impl Fn(usize, &Node) -> bool,
         max_chars: usize,
     ) -> Vec<Option<HeldText>> {
         let deadline = Instant::now() + TEXT_DEADLINE;
         let mut held = vec![None; tree.nodes.len()];
         let nodes = tree.nodes.iter().map(|element| &element.node);
-        for (text, node) in held.iter_mut().zip(nodes).filter(|(_, node)| wanted(node)) {
+        let wanted_nodes = held
+            .iter_mut()
+            .zip(nodes)
+            .enumerate()
+            .filter(|(index, (_, node))| wanted(*index, node));
+        for (_, (text, node)) in wanted_nodes {
             let read = self.held_text(&node.reference, max_chars);
             match timeout_at(deadline, read).await {
                 Ok(Ok(read)) => *text = Some(read),
@@ -550,7 +573,7 @@ impl UiCommand {
         let of_element = self.with_embedded(reference, text).await?;
         let inside = self.client.tree(reference, TREE_LIMITS).await?;
         let mut held = self
-            .held_texts(&inside, texts::is_read_for_text, self.room.bytes)
+            .held_texts(&inside, |_, node| is_read_for_text(node), self.room.bytes)
             .await;
         if let Some(first) = held.first_mut() {
             *first = Some(of_element);
