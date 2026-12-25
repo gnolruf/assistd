@@ -2482,24 +2482,38 @@ offer to add a flags-file line with `write` and add it only on a yes,
 and close or restart no app of theirs unless told to.
 
 `ui tree <window>` walks the window's frame, to 6,000 nodes or five
-seconds, and prints one line for each element that is showing and
-either has a name, has a pressing action of its own, or is editable:
+seconds, and prints one line for each element that is in the window
+and either has a name, has a pressing action of its own, or is editable:
 
 ```
 window 6 (firefox): Order form — Mozilla Firefox
-29 entry "Name" [editable, focused]
+29 entry "Name" = "Dana Whitlock" [editable, focused]
 33 check box "Gift wrap" [checked]
 37 button "Send"
 38 button "Cancel order" [disabled]
 42 paragraph "Nothing sent yet"
+scrolled out of view:
+47 link "Terms of sale"
 ```
 
-An unnamed container whose only action passes the click to the element
-around it gets no line. Firefox names no paragraph: a page's prose is
-the text of unnamed elements, in which each link or other element
-inside stands as one placeholder character. So an element that is
-showing, has no name and holds text that is not a field's content is
-named by that text, read for all such elements within three seconds,
+An element is in the window when it is `showing`, or when it is only
+`visible`, inside a document that is showing and in no menu: Firefox
+leaves what a page has scrolled out of view `visible`, as it does its
+own closed menus, which no document holds, and the options of a closed
+drop-down, which take no press. The elements out of view are listed
+after the rest, under their heading, so they are the first to go when
+the listing does not fit; `press` acts on one as on any other, with no
+scrolling. A field's line holds the text read of it, up to 120
+characters; a password field's does not. An unnamed container whose
+only action passes the click to the element around it gets no line,
+and neither does an element with no action of its own that has the
+name of an acting element around it, inside it or beside it: the label
+GTK puts inside each button, the list item a web page puts around each
+link of a list. A web form's labels stay, since a click on one acts.
+Firefox names no paragraph: a page's prose is the text of unnamed
+elements, in which each link or other element inside stands as one
+placeholder character. So an element that is in the window, has no
+name and holds text that is not a field's content is named by that text, read for all such elements within three seconds,
 each placeholder replaced by the text or the name of the element it
 stands for. Which element that is comes from the app, through
 `embedded`, and not from the order of the elements inside: Chrome lists

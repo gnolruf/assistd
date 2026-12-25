@@ -30,10 +30,6 @@ pub(super) fn is_read_for_text(node: &Node) -> bool {
     !is_named(node) && node.offers.text && !node.states.contains(State::Editable)
 }
 
-pub(super) fn is_named_by_text(node: &Node) -> bool {
-    node.states.contains(State::Showing) && is_read_for_text(node)
-}
-
 /// The text of each element of `tree` that `held` has the text of, on one line, with
 /// the text of each element embedded in it, or else that element's name, in place
 /// of its placeholder.
@@ -84,7 +80,7 @@ pub(super) fn name_by_text(tree: &mut Tree, held: &[Option<HeldText>]) {
 }
 
 /// The elements directly inside each element of `tree`, in document order.
-fn embedded_elements(tree: &Tree) -> Vec<Vec<usize>> {
+pub(super) fn embedded_elements(tree: &Tree) -> Vec<Vec<usize>> {
     let mut embedded = vec![Vec::new(); tree.nodes.len()];
     for (index, element) in tree.nodes.iter().enumerate() {
         if let Some(parent) = element.parent {

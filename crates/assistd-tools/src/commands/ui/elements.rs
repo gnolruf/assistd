@@ -22,9 +22,9 @@ pub(crate) struct Shown {
     pub(crate) reference: NodeRef,
     /// Its role, and its name in quotes when it has one.
     pub(crate) label: String,
-    /// The states that held when it was listed, in brackets after a space; empty
-    /// when none did.
-    pub(crate) states: String,
+    /// What its line said after the label: the text it held when it is a field,
+    /// after ` = ` and in quotes, then the states that held, in brackets.
+    pub(crate) held: String,
     /// The index of the action that presses it; `None` when it has none.
     pub(crate) press: Option<usize>,
 }
@@ -126,7 +126,7 @@ mod tests {
         Shown {
             reference: node_ref(":1.7", path),
             label: format!("button \"{path}\""),
-            states: String::new(),
+            held: String::new(),
             press: Some(0),
         }
     }
