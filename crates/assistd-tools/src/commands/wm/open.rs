@@ -27,6 +27,28 @@ const TERMINALS: &[(&str, &[&str])] = &[
     ("xterm", &["-e"]),
 ];
 
+/// What makes GTK 3, Firefox, Chromium-based and Qt apps publish their windows on the
+/// accessibility bus whatever the session's switch says, as a shell sets it for `exec`.
+const ACCESSIBILITY_ASSIGNMENTS: &str = "GNOME_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 ";
+
+/// What the application a launch starts is told through its environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchEnv {
+    /// Nothing but what the compositor's shell holds.
+    Inherited,
+    /// To publish its windows on the accessibility bus, with the session's switch on or off.
+    Accessible,
+}
+
+impl LaunchEnv {
+    fn assignments(self) -> &'static str {
+        match self {
+            Self::Inherited => "",
+            Self::Accessible => ACCESSIBILITY_ASSIGNMENTS,
+        }
+    }
+}
+
 /// What a launch names first: an application by desktop id, or a file for
 /// its default application.
 #[derive(Debug, PartialEq, Eq)]
@@ -182,23 +204,24 @@ pub(super) struct PreparedLaunch {
 
 impl PreparedLaunch {
     /// Find the entry `args` names, or the default one for its file, and
-    /// prepare it; reads the filesystem, so it blocks.
-    pub(super) fn find(args: &OpenArgs) -> Result<Self, OpenError> {
+    /// prepare it to start in `env`; reads the filesystem, so it blocks.
+    pub(super) fn find(args: &OpenArgs, env: LaunchEnv) -> Result<Self, OpenError> {
         let entry = match &args.subject {
             Subject::App(id) => DesktopEntry::find(id)?,
             Subject::File(file) => default_app(&expand_tilde_from_env(file))?,
         };
         let path_env = std::env::var_os("PATH").unwrap_or_default();
         let executable = entry.executable(&path_env);
-        Self::new(entry, executable, args)
+        Self::new(entry, executable, args, env)
     }
 
     /// The shell command line that runs `entry`, whose `Exec` runs `executable`, as `args`
-    /// asks.
+    /// asks and in `env`.
     pub(super) fn new(
         entry: DesktopEntry,
         mut executable: Executable,
         args: &OpenArgs,
+        env: LaunchEnv,
     ) -> Result<Self, OpenError> {
         let targets = resolve_targets(&entry, &args.targets)?;
         let opens_url = !targets.is_empty() && matches!(entry.targets(), Targets::Urls { .. });
@@ -210,7 +233,7 @@ impl PreparedLaunch {
             }
             argv.splice(0..0, terminal);
         }
-        let exec = format!("exec {}", shell_words(&argv));
+        let exec = format!("{}exec {}", env.assignments(), shell_words(&argv));
         let line = match &args.cwd {
             Some(cwd) => format!("cd {} && {exec}", quote_word(&resolve_cwd(cwd)?)),
             None => exec,

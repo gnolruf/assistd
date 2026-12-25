@@ -54,6 +54,10 @@ pub(super) struct WindowRow {
     pub(super) target: WindowTarget,
     pub(super) app: String,
     pub(super) title: String,
+    /// The process it belongs to, where the compositor or its app says.
+    pub(super) pid: Option<u32>,
+    /// Whether an app of that process is on the accessibility bus.
+    pub(super) on_bus: bool,
     /// The root of its tree; `None` when it has none that can be read.
     pub(super) frame: Option<Node>,
 }
@@ -112,6 +116,8 @@ impl AppFrames {
                 },
                 app: self.app.clone(),
                 title: frame.name.clone(),
+                pid: Some(self.pid),
+                on_bus: true,
                 frame: Some(frame.clone()),
             })
     }
@@ -121,11 +127,17 @@ impl AppFrames {
 /// of its process that is its own, or every frame when the compositor lists no
 /// window with a process.
 pub(super) fn window_rows(listed: &[Window], frames: &[AppFrames]) -> Vec<WindowRow> {
-    if listed.iter().all(|window| window.pid.is_none()) {
-        frames.iter().flat_map(AppFrames::rows).collect()
-    } else {
+    if names_processes(listed) {
         compositor_rows(listed, frames).collect()
+    } else {
+        frames.iter().flat_map(AppFrames::rows).collect()
     }
+}
+
+/// Whether `listed`, the compositor's windows, says which process any of them belongs
+/// to, so that a window can be joined to its app.
+pub(super) fn names_processes(listed: &[Window]) -> bool {
+    listed.iter().any(|window| window.pid.is_some())
 }
 
 /// The window `target` names, whichever kind of row it is; `None` when there is none.
@@ -157,6 +169,8 @@ fn compositor_rows<'a>(
             target: WindowTarget::Compositor(window.id),
             app: app.unwrap_or_default(),
             title: window.title.clone().unwrap_or_default(),
+            pid: window.pid,
+            on_bus: process.is_some(),
             frame: process.and_then(|process| frame_of(window, listed, &process.frames).cloned()),
         }
     })

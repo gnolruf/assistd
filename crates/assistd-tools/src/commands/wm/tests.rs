@@ -30,8 +30,8 @@ async fn run_wm(abilities: Abilities, args: &[&str]) -> CommandOutput {
 }
 
 fn wm_asking(gate: Arc<dyn ConfirmationGate>, approved: Arc<Approvals>) -> WmCommand {
-    WmCommand::new(Arc::<StubWm>::default().abilities(), gate, approved)
-        .expect("an ability to offer")
+    let abilities = Arc::<StubWm>::default().abilities();
+    WmCommand::new(abilities, gate, approved, LaunchEnv::Inherited).expect("an ability to offer")
 }
 
 async fn launch_confirmed(
@@ -75,6 +75,7 @@ async fn only_the_subcommands_the_compositor_has_abilities_for_are_offered() {
         Abilities::none(),
         RecordingGate::new(true),
         Arc::new(Approvals::unsaved()),
+        LaunchEnv::Inherited,
     );
     assert!(unoffered.is_none());
     assert_eq!(
@@ -152,8 +153,13 @@ fn open_args(args: &[&str]) -> OpenArgs {
 #[test]
 fn launch_lines_keep_each_target_one_word_and_refuse_option_like_ones() {
     let launch = |exec: &str, args: &[&str]| {
-        PreparedLaunch::new(viewer(exec), pinned(), &open_args(args))
-            .map(|launch| launch.command.as_str().to_string())
+        PreparedLaunch::new(
+            viewer(exec),
+            pinned(),
+            &open_args(args),
+            LaunchEnv::Inherited,
+        )
+        .map(|launch| launch.command.as_str().to_string())
     };
     assert_eq!(
         launch(
@@ -169,6 +175,17 @@ fn launch_lines_keep_each_target_one_word_and_refuse_option_like_ones() {
         )
         .expect("launchable"),
         "cd / && exec viewer --url -- '/tmp/a b;c' '/tmp/it'\\''s' 'https://x.org/?q=1&r=$HOME'"
+    );
+    let accessible = PreparedLaunch::new(
+        viewer("viewer"),
+        pinned(),
+        &open_args(&["--cwd", "/", "viewer"]),
+        LaunchEnv::Accessible,
+    )
+    .expect("launchable");
+    assert_eq!(
+        accessible.command.as_str(),
+        "cd / && GNOME_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 exec viewer"
     );
     for (exec, args) in [
         ("viewer %U", &["viewer", "--help"][..]),
@@ -217,7 +234,8 @@ async fn a_file_in_place_of_the_application_always_asks_and_is_named_in_the_prom
     }
 
     let args = open_args(&["/tmp/report.md"]);
-    let launch = PreparedLaunch::new(viewer("viewer %F"), pinned(), &args).expect("launchable");
+    let launch = PreparedLaunch::new(viewer("viewer %F"), pinned(), &args, LaunchEnv::Inherited)
+        .expect("launchable");
     assert_eq!(launch.command.as_str(), "exec viewer /tmp/report.md");
     assert!(launch_confirmed(&cmd, &TurnContext::default(), &args, &launch).await);
     let [request] = &gate.requests()[..] else {
@@ -239,7 +257,9 @@ async fn approved_apps_skip_the_prompt_only_when_launched_without_targets_or_cwd
     let cmd = wm_asking(gate.clone(), approved);
     let confirmed = async |args: &[&str]| {
         let args = open_args(args);
-        let launch = PreparedLaunch::new(viewer("viewer %F"), pinned(), &args).expect("launchable");
+        let launch =
+            PreparedLaunch::new(viewer("viewer %F"), pinned(), &args, LaunchEnv::Inherited)
+                .expect("launchable");
         launch_confirmed(&cmd, &TurnContext::default(), &args, &launch).await
     };
     assert!(confirmed(&["viewer"]).await);
@@ -286,7 +306,8 @@ async fn an_approval_holds_only_for_the_program_it_was_given_with() {
         ),
     ] {
         let before = gate.requests().len();
-        let launch = PreparedLaunch::new(viewer("viewer"), executable, &args).expect("launchable");
+        let launch = PreparedLaunch::new(viewer("viewer"), executable, &args, LaunchEnv::Inherited)
+            .expect("launchable");
         assert!(!launch_confirmed(&cmd, &TurnContext::default(), &args, &launch).await);
         let requests = gate.requests();
         let [request] = &requests[before..] else {
@@ -323,7 +344,8 @@ async fn a_target_for_an_app_that_takes_urls_asks_even_in_auto_mode() {
     ] {
         let (router, mut rx) = router_in(PermissionMode::Auto);
         let args = open_args(&["viewer", target]);
-        let launch = PreparedLaunch::new(viewer(exec), pinned(), &args).expect("launchable");
+        let launch = PreparedLaunch::new(viewer(exec), pinned(), &args, LaunchEnv::Inherited)
+            .expect("launchable");
         let confirmed =
             launch_confirmed(&cmd, &TurnContext::answered_by(router), &args, &launch).await;
         assert_eq!(rx.try_recv().is_ok(), asks, "{exec} {target}");

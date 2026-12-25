@@ -294,6 +294,8 @@ pub struct ToolsUiConfig {
     /// accessibility bus and presses what it shows as the user, outside the
     /// sandbox, once the user has granted the window's app. Where the compositor
     /// offers a virtual keyboard it also types on the user's seat, asking first.
+    /// While it is on, `wm open` starts an app with `GNOME_ACCESSIBILITY=1` and
+    /// `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` set, so that its windows can be read.
     pub enabled: bool,
 }
 
