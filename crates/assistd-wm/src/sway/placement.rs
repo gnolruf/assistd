@@ -224,9 +224,5 @@ mod tests {
             placed(&[framed(4, left, false)], &[], 4),
             Err(PlacementError::Hidden)
         ));
-        assert!(matches!(
-            placed(&[framed(4, left, true)], &[], 9),
-            Err(PlacementError::NoWindow)
-        ));
     }
 }

@@ -335,10 +335,9 @@ pub struct UiCommand {
 }
 
 impl UiCommand {
-    /// A `ui` command over `client` and the windows `compositor` lists, typing, clicking and
-    /// launching where it has the abilities. It asks `gate` before an app or a launch that
-    /// `approved` lacks, acts only while `open_prompts` counts none, and attaches an image
-    /// only while `vision` says the model takes one.
+    /// A `ui` command over `client` and the windows of `compositor`, with what its abilities add.
+    /// It asks `gate` before an app or a launch `approved` lacks, acts only while `open_prompts`
+    /// counts none, and attaches an image only while `vision` says the model takes one.
     pub fn new(
         client: Arc<AccessibilityClient>,
         compositor: &Abilities,
@@ -1617,7 +1616,6 @@ fn not_granted(op: &str) -> CommandError {
     )
 }
 
-/// Where `window` is on screen, when all of it shows.
 async fn placed(
     placement: &dyn WindowPlacement,
     op: &str,

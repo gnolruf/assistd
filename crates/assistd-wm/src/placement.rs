@@ -23,7 +23,6 @@ pub enum PlacementError {
     NoWindow,
     #[error("the window is not shown on any output")]
     Hidden,
-    /// Another window that is shown lies over part of it.
     #[error("window {0} lies over it")]
     Covered(WindowId),
     #[error(transparent)]

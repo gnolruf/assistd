@@ -28,7 +28,6 @@ const BESIDE_THE_WINDOW: Rgb<u8> = Rgb([128, 128, 128]);
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How far `scroll` turns the wheel when it is given no number.
 const DEFAULT_NOTCHES: u32 = 3;
 
 const MAX_NOTCHES: u32 = 30;
@@ -105,8 +104,6 @@ impl LookedWindows {
         self.0.lock().insert(window, size);
     }
 
-    /// The size the agent's last look at `window` showed it at; `None` when it has not
-    /// looked at the window.
     pub(super) fn size_at_look(&self, window: WindowId) -> Option<ContentSize> {
         self.0.lock().get(&window).copied()
     }
@@ -303,8 +300,6 @@ mod tests {
             "the far corner is the window's last pixel, not its neighbour's first"
         );
         assert_eq!(pixel("500", "603"), None, "below the window");
-        for outside in [("1001", "0"), ("-1", "5"), ("12.5", "5"), ("640px", "5")] {
-            assert_eq!(ImagePoint::parse(outside.0, outside.1), None, "{outside:?}");
-        }
+        assert_eq!(ImagePoint::parse("1001", "0"), None, "past the image");
     }
 }

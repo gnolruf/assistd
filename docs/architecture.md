@@ -2621,11 +2621,9 @@ The image is always 1000 pixels square: the capture is scaled so that
 its longer side is 1000, put at the top left, and the rest filled with
 grey. The model gives a position now in pixels of the image and now in
 thousandths of a side, sometimes one on each axis; in a square of 1000
-the two are the same number. With the capture as it came, 1276 by 796,
-14 of 39 first clicks by the `desktop` agent hit their target, and
-every miss was the right spot in the other unit; with the square, 39
-of 39. `ui click <window> <x> <y>` and `ui scroll` take such a
-position, and one in the grey is refused. The result of `look` says
+the two are the same number. `ui click <window> <x> <y>` and
+`ui scroll` take such a position, and one in the grey is refused. The
+result of `look` says
 where the window ends in the image. A position holds only for what the
 agent saw: the window must have been looked at in the turn
 (`LookedWindows` on the `TurnContext`) and be the size it then was. Both wait on an open prompt as `press`
