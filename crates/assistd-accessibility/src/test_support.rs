@@ -1,6 +1,6 @@
 //! Fixtures for tests of what is built on this crate's types.
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use crate::node::NodeRef;
 

@@ -99,11 +99,9 @@ mod tests {
 
     fn error_reply(name: &str) -> zbus::Error {
         let call = Message::method_call("/org/a11y/atspi/accessible/7", "GetRole")
-            .expect("a valid call")
             .build(&())
             .expect("a call with no body");
         Message::error(&call.header(), name)
-            .expect("a valid error name")
             .build(&"no such thing")
             .expect("an error with a message")
             .into()

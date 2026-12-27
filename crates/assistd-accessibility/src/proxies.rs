@@ -1,7 +1,7 @@
 //! The D-Bus interfaces this crate calls: the two the session bus offers
 //! about accessibility, and the AT-SPI interfaces of a node.
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 #[zbus::proxy(
     interface = "org.a11y.Bus",
