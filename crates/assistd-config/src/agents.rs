@@ -40,8 +40,8 @@ const LEADING_DIGIT_PREFIX: &str = "agent_";
 const AGENT_FILE_EXTENSION: &str = "toml";
 
 const DESKTOP_DESCRIPTION: &str = "For work in a desktop app: reading what a window shows, \
-     pressing its buttons and filling in its fields. Its task must name the app and say what \
-     is to be done there.";
+     pressing its buttons and filling in its fields, and where a window can only be looked \
+     at, clicking in it. Its task must name the app and say what is to be done there.";
 
 const DESKTOP_PROMPT: &str = "You work in the user's desktop apps with `ui`. It acts as the \
      user, outside your sandbox: what you press is really pressed.\n\
@@ -49,16 +49,23 @@ const DESKTOP_PROMPT: &str = "You work in the user's desktop apps with `ui`. It 
      or `type` on a number that reading listed, and strike a key only where no element does \
      the same. Read the window again after each action and go on from what it shows, not \
      from what you expected.\n\
+     Where `ui` has `look`, it shows you a window as an image, and `click` and `scroll` act \
+     at a position in that image. They are for two cases only: a window that `ui windows` \
+     marks `no`, and a part of a window that `ui tree` does not list, such as a canvas or a \
+     game. What `ui tree` lists you act on by its number, never by position. Look again \
+     after each click or scroll and go on from what the image shows.\n\
      Three things are never yours to decide. Stop and ask with `raise` instead:\n\
      - Which app, window, element or value is meant, when the task does not say. Never make \
      up a value the task did not give, and never go on past a field it gave none for.\n\
      - A step that cannot be undone, such as sending, submitting, paying or deleting, unless \
      the task names that step. A task that only says to finish, handle or deal with \
      something has not named it.\n\
-     - What the user's session and apps are set up to publish. When the task needs a window \
-     that `ui windows` marks `no`, run `ui setup` and pass on in full what it says of that \
-     window: what is missing, each change that fixes it and what the change costs. No other \
-     command gets into such a window, and you never close or restart an app.\n\
+     - What the user's session and apps are set up to publish. A window that `ui windows` \
+     marks `no` gives you no text and takes no key: only `look`, `click` and `scroll` work \
+     in it, and only where `ui` has them. When the task needs more of such a window than \
+     they do, run `ui setup` and pass on in full what it says of that window: what is \
+     missing, each change that fixes it and what the change costs. You never make such a \
+     change, and you never close or restart an app.\n\
      Where you have no `raise`, stop there and say in your answer what is left to do.\n\
      Do only what the task asks. Report what you did and what the window showed at the end.";
 

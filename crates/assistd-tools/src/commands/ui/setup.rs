@@ -56,13 +56,21 @@ const UNLISTED_NOTE: &str = "  No setup changes this: the app has several window
 
 const NEVER_NOTE: &str = "  No setup changes this.\n";
 
-const AGENTS_PART: &str = "\nNone of these changes is yours to make or to offer to make, and \
-    no other command gets into a window that cannot be read. Stop working in such a window, \
-    read no other in its place, and tell whoever set your task which window it is and, as \
-    the lines above say them, what is missing, every change that fixes it and what each \
-    change costs. A question is too short to hold that: write it out as plain text before \
-    you call `raise`, or as your answer. The user decides. Never close or restart an app of \
-    the user's.\n";
+const NOT_THE_AGENTS: &str = "\nNone of these changes is yours to make or to offer to make";
+
+const NO_WAY_IN: &str = ", and no other command gets into a window that cannot be read. Stop \
+    working in such a window";
+
+const ONLY_BY_SIGHT: &str = ". Until one is made, `ui look` shows such a window as an image, \
+    and `ui click` and `ui scroll`, where `ui` has them, act at a position in it; nothing \
+    reads its text and no key reaches it. When the task needs more than that, stop working \
+    in the window";
+
+const HAND_OVER: &str = ", read no other in its place, and tell whoever set your task which \
+    window it is and, as the lines above say them, what is missing, every change that fixes \
+    it and what each change costs. A question is too short to hold that: write it out as \
+    plain text before you call `raise`, or as your answer. The user decides. Never close or \
+    restart an app of the user's.\n";
 
 /// Why a window has no tree that can be read, by the most likely cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +128,15 @@ impl fmt::Display for NoTree {
     }
 }
 
+/// The subcommands of `ui` that a setup report may point the agent to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Offered {
+    /// Whether the agent can launch an app itself.
+    pub(super) open: bool,
+    /// Whether the agent can look at a window that has no tree.
+    pub(super) look: bool,
+}
+
 /// What the session tells apps to publish, and what each of some windows lacks.
 #[derive(Debug)]
 pub(super) struct Survey {
@@ -155,9 +172,14 @@ impl Survey {
     }
 
     /// What `ui setup` prints of `rows`, the windows this survey is of. `every_window`
-    /// says whether the rows hold the windows that publish nothing too, and `open`
-    /// whether the agent can launch an app.
-    pub(super) fn report(&self, rows: &[WindowRow], every_window: bool, open: bool) -> String {
+    /// says whether the rows hold the windows that publish nothing too.
+    pub(super) fn report(
+        &self,
+        rows: &[WindowRow],
+        every_window: bool,
+        offered: Offered,
+    ) -> String {
+        let Offered { open, look } = offered;
         let readable = self.no_trees.iter().filter(|cause| cause.is_none()).count();
         let mut out = format!(
             "accessibility for the session: {}\nwindows that can be read: {readable} of {}\n\
@@ -185,7 +207,8 @@ impl Survey {
             out.push_str(&self.unlisted_windows(open));
         }
         if self.needing_setup() > 0 || !every_window {
-            out.push_str(AGENTS_PART);
+            let way_in = if look { ONLY_BY_SIGHT } else { NO_WAY_IN };
+            let _ = write!(out, "{NOT_THE_AGENTS}{way_in}{HAND_OVER}");
         }
         out
     }

@@ -400,6 +400,7 @@ pub(crate) async fn start_or_disconnected<P: IpcProtocol>(
         name: P::NAME,
         display: Some(P::DISPLAY),
         windows: Some(backend.clone()),
+        placement: None,
         launcher: Some(backend.clone()),
         focus: Some(backend.clone()),
         input: None,

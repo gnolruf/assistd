@@ -23,8 +23,8 @@ use assistd_tools::{
     SandboxRequest, SharedDirs, StandingApprovals, ToolRegistry, ToolSandbox, VisionGate,
     commands::{
         BashCommand, BashPolicyCfg, DocsCommand, LaunchEnv, SavedSessions, ScreenshotCommand,
-        SearchCommand, Searched, SeeCommand, WebCommand, WmCommand, WriteCommand, WritePolicyCfg,
-        register_readers,
+        SearchCommand, Searched, SeeCommand, UiApprovals, WebCommand, WmCommand, WriteCommand,
+        WritePolicyCfg, register_readers,
     },
     presentation::is_spill_file_name,
     probe_sandbox,
@@ -257,8 +257,7 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
             ui: accessibility.map(|client| UiParts {
                 client,
                 compositor: compositor.clone(),
-                approved_apps: approved.app_windows,
-                approved_launches: Arc::clone(&approved.apps),
+                approved: ui_approvals(&approved),
                 open_prompts,
             }),
         },
@@ -287,6 +286,13 @@ pub fn build_tools(deps: BuildToolsDeps<'_>) -> Result<BuiltTools, BuildToolsErr
         planning,
         sub_agents,
     })
+}
+
+fn ui_approvals(approved: &StandingApprovals) -> UiApprovals {
+    UiApprovals {
+        windows: Arc::clone(&approved.app_windows),
+        launches: Arc::clone(&approved.apps),
+    }
 }
 
 fn main_registry(

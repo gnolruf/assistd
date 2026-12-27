@@ -217,7 +217,8 @@ impl Orchestrator {
             commands.register(stored_search.clone());
         }
         if let Some(ui) = &self.policy.ui {
-            commands.register(ui.command(output_cap.spec(), Arc::clone(&gate)));
+            let vision = Arc::clone(&self.policy.vision);
+            commands.register(ui.command(output_cap.spec(), Arc::clone(&gate), vision));
         }
         commands.retain(|command| spec.tools.iter().any(|tool| tool.as_str() == command));
         let run = RunTool::new(Arc::new(commands), Arc::clone(&output_cap))

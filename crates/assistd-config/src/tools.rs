@@ -293,7 +293,9 @@ pub struct ToolsUiConfig {
     /// then, and to an agent file that lists it. It reads a window through the session's
     /// accessibility bus and presses what it shows as the user, outside the
     /// sandbox, once the user has granted the window's app. Where the compositor
-    /// offers a virtual keyboard it also types on the user's seat, asking first.
+    /// offers a virtual keyboard it also types on the user's seat, asking first, and
+    /// where it also reports where each window is, shows the model a window as an image
+    /// and clicks in it.
     /// While it is on, `wm open` starts an app with `GNOME_ACCESSIBILITY=1` and
     /// `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` set, so that its windows can be read.
     pub enabled: bool,

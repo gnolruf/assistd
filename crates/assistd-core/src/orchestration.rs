@@ -17,10 +17,10 @@ use assistd_ipc::Access;
 use assistd_llm::SlotStash;
 use assistd_memory::SessionId;
 use assistd_search::SearxngClient;
-use assistd_tools::commands::{BashPolicyCfg, DocsCommand, SearchCommand, UiCommand};
+use assistd_tools::commands::{BashPolicyCfg, DocsCommand, SearchCommand, UiApprovals, UiCommand};
 use assistd_tools::{
-    ApprovalGate, Approvals, ConfirmationGate, FileScope, OpenPrompts, PresentSpec, SandboxInfo,
-    ToolError, ToolOutput, ToolRegistry, TurnContext, VisionGate,
+    ApprovalGate, ConfirmationGate, FileScope, OpenPrompts, PresentSpec, SandboxInfo, ToolError,
+    ToolOutput, ToolRegistry, TurnContext, VisionGate,
 };
 use assistd_wm::Abilities;
 
@@ -158,34 +158,37 @@ pub(crate) struct RelayPolicy {
     /// `search` over stored text, for the same sub-agents; `None` while nothing is searched.
     pub stored_search: Option<SearchCommand>,
     pub output: ToolsOutputConfig,
-    /// Whether the model sees the images a brief carries.
+    /// Whether the model sees the images a brief carries and `ui look` attaches.
     pub vision: Arc<VisionGate>,
     /// `ui`, for a sub-agent whose definition lists it; `None` while `ui` is off.
     pub ui: Option<UiParts>,
 }
 
-/// What each sub-agent's `ui` is built from, beside the gate that sub-agent asks through.
+/// What each sub-agent's `ui` is built from, beside the gate that sub-agent asks through
+/// and the policy's vision gate.
 #[derive(Debug)]
 pub(crate) struct UiParts {
     pub client: Arc<AccessibilityClient>,
     pub compositor: Abilities,
-    /// The apps whose windows are read without asking.
-    pub approved_apps: Arc<Approvals>,
-    /// The apps launched without asking.
-    pub approved_launches: Arc<Approvals>,
+    pub approved: UiApprovals,
     pub open_prompts: OpenPrompts,
 }
 
 impl UiParts {
-    fn command(&self, output: &PresentSpec, gate: Arc<dyn ConfirmationGate>) -> UiCommand {
+    fn command(
+        &self,
+        output: &PresentSpec,
+        gate: Arc<dyn ConfirmationGate>,
+        vision: Arc<VisionGate>,
+    ) -> UiCommand {
         UiCommand::new(
             Arc::clone(&self.client),
             &self.compositor,
             output,
             gate,
-            Arc::clone(&self.approved_apps),
-            Arc::clone(&self.approved_launches),
+            self.approved.clone(),
             self.open_prompts.clone(),
+            vision,
         )
     }
 }

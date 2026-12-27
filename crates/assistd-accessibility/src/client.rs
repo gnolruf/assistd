@@ -116,8 +116,7 @@ impl AccessibilityClient {
         let bus = self.bus()?;
         let registry = AccessibleProxy::builder(&bus)
             .destination(REGISTRY)
-            .and_then(|builder| builder.path(ROOT_PATH))
-            .map_err(bus_error(OP))?
+            .path(ROOT_PATH)
             .build()
             .await
             .map_err(bus_error(OP))?;
@@ -320,12 +319,12 @@ async fn next_link(link: Option<Link>, attempt: u32) -> AccessibilityResult<Opti
 async fn connect() -> AccessibilityResult<Link> {
     const OP: &str = "connecting";
     let attempt = async {
-        let session = Builder::session()?
+        let session = Builder::session()
             .method_timeout(CALL_TIMEOUT)
             .build()
             .await?;
         let address = BusProxy::new(&session).await?.get_address().await?;
-        let accessibility = Builder::address(address.as_str())?
+        let accessibility = Builder::address(address.as_str())
             .method_timeout(CALL_TIMEOUT)
             .build()
             .await?;

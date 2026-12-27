@@ -77,10 +77,10 @@ bindsym $mod+Shift+s exec assistd voice-skip
 
 ## A seat and an output for the model
 
-With `tools.ui.enabled` the model types from a seat of its own, named
-`assistd`, with a keyboard and a pointer that exist while it types.
-The seat has its own focus, so yours does not move and what you type
-goes where it went before. The daemon makes the seat when it starts.
+With `tools.ui.enabled` the model types and clicks from a seat of its
+own, named `assistd`, with a keyboard and a pointer that exist while
+it works. The seat has its own focus and its own pointer, so yours do
+not move and what you type goes where it went before. The daemon makes the seat when it starts.
 Sway has no command that removes a seat: it stays, with no device on
 it, until Sway restarts.
 
@@ -96,7 +96,9 @@ Without that line, an app that was running before the daemon first
 started needs a restart before the model can type into it from its own
 seat. Until then, and for the few apps that never look at a second
 seat, the model falls back to a keyboard on your seat, which you are
-asked about first.
+asked about first. A click falls back the same way: the model asks
+once in a turn for your own pointer, which then jumps to where it
+clicks.
 
 Any `seat` command, and so `swaymsg reload` with one in the config,
 has Sway sort every input device again, and it puts virtual devices on

@@ -16,7 +16,7 @@ use crate::exec::{SPAWN_FAILED_EXIT, TIMEOUT_EXIT, WaitOutcome, capture, exit_co
 const STDERR_TAIL_LINES: usize = 20;
 
 #[derive(Debug)]
-pub(super) enum CaptureError {
+pub(crate) enum CaptureError {
     BinaryMissing {
         binary: String,
     },
@@ -157,13 +157,20 @@ pub(super) async fn capture_target(
         (DisplayServer::X11, Target::Monitor(name)) => capture_x11_monitor(name, deadline).await,
         (DisplayServer::Wayland, Target::Full) => run_capture("grim", &["-"], deadline).await,
         (DisplayServer::Wayland, Target::Focused) => {
-            let region = grim_region(focused_rect(abilities).await?);
-            run_capture("grim", &["-g", &region, "-"], deadline).await
+            capture_wayland_rect(focused_rect(abilities).await?, deadline).await
         }
         (DisplayServer::Wayland, Target::Monitor(name)) => {
             run_capture("grim", &["-o", name, "-"], deadline).await
         }
     }
+}
+
+/// Capture `rect` of a Wayland session's layout as PNG bytes.
+pub(crate) async fn capture_wayland_rect(
+    rect: Rect,
+    deadline: Duration,
+) -> Result<Vec<u8>, CaptureError> {
+    run_capture("grim", &["-g", &grim_region(rect), "-"], deadline).await
 }
 
 async fn capture_x11_monitor(monitor: &str, deadline: Duration) -> Result<Vec<u8>, CaptureError> {

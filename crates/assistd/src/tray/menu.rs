@@ -80,7 +80,7 @@ impl Tray for TrayItem {
         Status::Active
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         if let Some(cb) = self.on_activate.as_ref() {
             cb();
         }
@@ -107,7 +107,7 @@ impl Tray for TrayItem {
             StandardItem {
                 label: toggle_label,
                 enabled: toggle_enabled,
-                activate: Box::new(|item: &mut Self| {
+                activate: Box::new(|item: &mut Self, _| {
                     let target = toggle_target(item.tracker.presence());
                     let _ = item.actions.send(MenuAction::SetPresence(target));
                 }),
@@ -119,7 +119,7 @@ impl Tray for TrayItem {
             MenuItem::Separator,
             StandardItem {
                 label: "Quit tray".into(),
-                activate: Box::new(|item: &mut Self| {
+                activate: Box::new(|item: &mut Self, _| {
                     let _ = item.actions.send(MenuAction::Quit);
                 }),
                 ..Default::default()
@@ -143,7 +143,7 @@ impl TrayItem {
         StandardItem {
             label: label.into(),
             enabled,
-            activate: Box::new(move |item: &mut Self| {
+            activate: Box::new(move |item: &mut Self, _| {
                 let _ = item.actions.send(MenuAction::ChangeTaskQueue(op.clone()));
             }),
             ..Default::default()

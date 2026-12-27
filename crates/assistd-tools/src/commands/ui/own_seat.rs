@@ -1,12 +1,13 @@
-//! The keyboard `ui` types with on a seat of the agent's own: the seat's devices for one
-//! agent in one turn, the user's yes to each chord the compositor may have bound, and
-//! the read of a field after typing, which shows whether its app took the keys.
+//! The keyboard `ui` types with and the pointer it clicks with on a seat of the agent's
+//! own: the seat's devices for one agent in one turn, the user's yes to each chord the
+//! compositor may have bound, and the read of a field after typing, which shows whether
+//! its app took the keys.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use assistd_accessibility::{AccessibilityClient, AccessibilityError, NodeRef, NodeText};
-use assistd_wm::{Chord, OwnSeat, SeatDevices, SeatError, WindowId};
+use assistd_wm::{Chord, LayoutPoint, OwnSeat, PointerAction, SeatDevices, SeatError, WindowId};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
 
@@ -65,16 +66,16 @@ impl From<SeatError> for OwnSendError {
     }
 }
 
-/// What sends keys for `ui` from the agent's own seat.
+/// What sends keys and clicks for `ui` from the agent's own seat.
 #[derive(Debug)]
-pub(super) struct OwnSeatKeys {
+pub(super) struct OwnSeatInput {
     seat: Arc<dyn OwnSeat>,
     client: Arc<AccessibilityClient>,
     gate: Arc<dyn ConfirmationGate>,
     open_prompts: OpenPrompts,
 }
 
-impl OwnSeatKeys {
+impl OwnSeatInput {
     pub(super) fn new(
         seat: Arc<dyn OwnSeat>,
         client: Arc<AccessibilityClient>,
@@ -101,13 +102,7 @@ impl OwnSeatKeys {
             return Err(OwnSendError::Unlisted);
         };
         let mut held = turn.own_seat().0.lock().await;
-        let used = match &mut *held {
-            Some(used) => used,
-            None => held.insert(OwnUse {
-                devices: self.seat.devices().await?,
-                shortcuts: Vec::new(),
-            }),
-        };
+        let used = self.used(&mut held).await?;
         self.shortcut_allowed(turn, used, sent).await?;
         once_no_prompt_is_open(&self.open_prompts, turn).await;
         turn.say_if_cut_off(Some(CUT_OFF_WHILE_SENDING.to_owned()));
@@ -117,6 +112,35 @@ impl OwnSeatKeys {
             *held = None;
         }
         outcome
+    }
+
+    /// Do `action` at `at` with the pointer on the seat of `turn`'s agent, which the
+    /// user's own pointer does not follow. Devices the compositor moved are given up.
+    pub(super) async fn point(
+        &self,
+        turn: &TurnContext,
+        at: LayoutPoint,
+        action: PointerAction,
+    ) -> Result<(), SeatError> {
+        let mut held = turn.own_seat().0.lock().await;
+        let used = self.used(&mut held).await?;
+        let outcome = used.devices.point(at, action).await;
+        if matches!(outcome, Err(SeatError::DevicesMoved)) {
+            *held = None;
+        }
+        outcome
+    }
+
+    /// The agent's use of the seat in `held`, begun with the seat's devices when it has
+    /// none yet.
+    async fn used<'a>(&self, held: &'a mut Option<OwnUse>) -> Result<&'a mut OwnUse, SeatError> {
+        match held {
+            Some(used) => Ok(used),
+            None => Ok(held.insert(OwnUse {
+                devices: self.seat.devices().await?,
+                shortcuts: Vec::new(),
+            })),
+        }
     }
 
     async fn shortcut_allowed(
@@ -209,5 +233,5 @@ fn shortcut_request(sent: Sent<'_>, shortcut: Chord) -> ConfirmationRequest {
          covers {shortcut} until this turn ends"
     );
     let what = format!("striking {shortcut} with a keyboard on the agent's seat");
-    on_the_seat(sent, why, what)
+    on_the_seat(sent.script, why, what)
 }

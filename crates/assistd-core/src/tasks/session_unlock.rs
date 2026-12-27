@@ -7,8 +7,7 @@ use futures_util::StreamExt;
 use thiserror::Error;
 use tracing::{info, warn};
 use zbus::fdo::{PropertiesChanged, PropertiesChangedStream, PropertiesProxy};
-use zbus::zvariant::OwnedObjectPath;
-use zbus::{Connection, Proxy};
+use zbus::{Connection, OwnedObjectPath, Proxy};
 
 use super::TaskService;
 use super::event_triggers::Occurrence;
@@ -58,8 +57,8 @@ async fn session_property_changes() -> Result<PropertiesChangedStream, UnlockWat
         return Err(UnlockWatchError::NoGraphicalSession);
     }
     let properties = PropertiesProxy::builder(&connection)
-        .destination(LOGIN1)?
-        .path(session)?
+        .destination(LOGIN1)
+        .path(session)
         .build()
         .await?;
     Ok(properties.receive_properties_changed().await?)

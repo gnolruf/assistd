@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use futures_util::StreamExt;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use zbus::message::Message;
-use zbus::zvariant::Value;
-use zbus::{Connection, Proxy};
+use zbus::{Connection, Proxy, Variant};
 
 use super::driver::{DriverInput, NotifierCommand};
 use super::render::{
@@ -110,8 +109,8 @@ impl NotificationService {
     /// The service's id for the notification, `None` when `Notify` failed.
     async fn notify(&mut self, replaces: u32, rendered: &Rendered, stack_tag: &str) -> Option<u32> {
         let hints = HashMap::from([
-            ("urgency", Value::U8(rendered.urgency)),
-            ("x-dunst-stack-tag", Value::from(stack_tag)),
+            ("urgency", Variant::U8(rendered.urgency)),
+            ("x-dunst-stack-tag", Variant::from(stack_tag)),
         ]);
         let args = (
             APP_NAME,

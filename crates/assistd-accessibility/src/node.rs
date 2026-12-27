@@ -2,10 +2,9 @@
 //! one read of it returns.
 
 use futures_util::future::try_join_all;
-use zbus::Connection;
 use zbus::names::{BusName, OwnedUniqueName};
 use zbus::proxy::{Builder, CacheProperties, Defaults};
-use zbus::zvariant::OwnedObjectPath;
+use zbus::{Connection, OwnedObjectPath};
 
 use crate::error::{AccessibilityError, AccessibilityResult, Failure};
 use crate::proxies::{AccessibleProxy, ActionProxy};
@@ -49,8 +48,8 @@ impl NodeRef {
         P: From<zbus::Proxy<'a>> + Defaults,
     {
         Builder::new(bus)
-            .destination(self.bus_name())?
-            .path(&self.path)?
+            .destination(self.bus_name())
+            .path(&self.path)
             .cache_properties(CacheProperties::No)
             .build()
             .await
