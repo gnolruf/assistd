@@ -31,7 +31,6 @@ pub enum PortalFailure {
     Bus(#[from] zbus::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// The portal's answer lacks the field named, which every answer of its kind holds.
     #[error("the portal's answer holds no {0}")]
     Answer(&'static str),
     #[error("the portal could not do what it was asked")]
@@ -101,8 +100,6 @@ struct PortalKeyboard {
 
 #[async_trait]
 impl Keyboard for PortalKeyboard {
-    /// A character goes through the session's text device where it has one, which types
-    /// it whatever the layout and the locks, and by a key of the layout otherwise.
     async fn type_text(&self, text: &str, check: &dyn SendCheck) -> Result<usize, InputError> {
         let keysyms = text_keysyms(text).map_err(InputError::Untypable)?;
         let mut link = self.link.lock().await;

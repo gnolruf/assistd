@@ -21,7 +21,6 @@ const WITH_INPUT_SOCKET: u32 = 2;
 /// The bit for a keyboard in the portal's sets of device types.
 const KEYBOARD: u32 = 1;
 
-/// The grant lasts until the user takes it back.
 const PERSIST_UNTIL_REVOKED: u32 = 2;
 
 /// How long the user has to answer the desktop's dialog.
@@ -90,7 +89,6 @@ trait Request {
 pub(super) struct Session {
     /// The connection the session was opened on. The portal ends the session when it closes.
     pub(super) bus: Connection,
-    /// The libei socket the session's keys are sent over.
     pub(super) socket: OwnedFd,
     /// What opens the next session without the dialog; `None` when the user allowed this
     /// one alone.

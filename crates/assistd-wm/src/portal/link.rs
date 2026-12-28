@@ -21,7 +21,6 @@ use super::PortalFailure;
 use crate::strokes::{self, Settled, Stroke};
 use crate::{WM_IPC_TIMEOUT, WmError, WmResult};
 
-/// The name the compositor knows the connection by.
 const CLIENT_NAME: &str = "assistd";
 
 const KEYBOARD_INTERFACE: &str = "ei_keyboard";
@@ -72,7 +71,6 @@ struct Device {
     device: ei::Device,
     keyboard: Option<ei::Keyboard>,
     text: Option<ei::Text>,
-    /// The text of the keyboard's XKB keymap.
     keymap: Option<String>,
     /// Whether the compositor takes events from the device now.
     resumed: bool,
@@ -109,7 +107,6 @@ pub(super) struct Link {
     serial: u32,
     /// The capabilities to bind on the seat being announced.
     wanted: u64,
-    /// Whether a seat has announced a text device.
     seat_has_text: bool,
     devices: Vec<Device>,
     modifiers: Modifiers,
@@ -182,7 +179,6 @@ impl Link {
             && (!self.seat_has_text || self.devices.iter().any(Device::takes_text))
     }
 
-    /// The process at the other end of the socket.
     pub(super) fn peer_process(&self) -> Option<u32> {
         u32::try_from(self.socket.peer_cred().ok()?.pid()?).ok()
     }

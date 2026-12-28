@@ -12,7 +12,6 @@ use assistd_utils::fs::replace_private_file;
 
 const FILE_NAME: &str = "remote-desktop-token";
 
-/// Mode of the directory the token file is created in.
 const TOKEN_DIR_MODE: u32 = 0o700;
 
 #[derive(Debug)]
