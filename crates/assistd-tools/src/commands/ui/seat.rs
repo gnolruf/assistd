@@ -8,8 +8,8 @@ use std::time::Duration;
 use assistd_accessibility::{AccessibilityClient, AccessibilityError, NodeRef, State};
 use assistd_ipc::ConfirmSource;
 use assistd_wm::{
-    Abilities, Chord, FocusReport, FocusedWindowContext, Input, InputError, Keyboard, LayoutPoint,
-    Pointer, PointerAction, SendCheck, WindowControl, WindowId, WmError,
+    Abilities, Chord, FocusReport, FocusedWindowContext, InputError, Keyboard, Keyboards,
+    LayoutPoint, Pointer, PointerAction, Pointers, SendCheck, WindowControl, WindowId, WmError,
 };
 use async_trait::async_trait;
 use tokio::sync::Mutex;
@@ -171,11 +171,11 @@ fn can_be_focused(target: WindowTarget, focused: Option<&FocusedWindowContext>) 
     }
 }
 
-/// What sends keys and clicks for `ui` on the user's seat: the compositor's keyboards
-/// and pointers, and its ways to tell which window has the focus and to move it.
+/// What sends keys and clicks for `ui` on the user's seat: the compositor's keyboards,
+/// and its ways to tell which window has the focus and to move it.
 #[derive(Debug)]
 pub(super) struct SeatInput {
-    input: Arc<dyn Input>,
+    keyboards: Arc<dyn Keyboards>,
     windows: Option<Arc<dyn WindowControl>>,
     focus: Option<Arc<dyn FocusReport>>,
     client: Arc<AccessibilityClient>,
@@ -184,7 +184,7 @@ pub(super) struct SeatInput {
 }
 
 impl SeatInput {
-    /// `None` when `compositor` has no input ability.
+    /// `None` when `compositor` makes no keyboards.
     pub(super) fn new(
         compositor: &Abilities,
         client: Arc<AccessibilityClient>,
@@ -192,7 +192,7 @@ impl SeatInput {
         open_prompts: OpenPrompts,
     ) -> Option<Self> {
         Some(Self {
-            input: compositor.input.clone()?,
+            keyboards: compositor.keyboards.clone()?,
             windows: compositor.windows.clone(),
             focus: compositor.focus.clone(),
             client,
@@ -233,11 +233,12 @@ impl SeatInput {
         outcome
     }
 
-    /// Have the user allow the agent of `turn` a pointer on their seat, unless they have
-    /// in this turn.
+    /// Have the user allow the agent of `turn` a pointer on their seat, which `pointers`
+    /// then makes, unless they have in this turn.
     pub(super) async fn pointer_allowed(
         &self,
         turn: &TurnContext,
+        pointers: &dyn Pointers,
         pointed: Pointed<'_>,
     ) -> Result<(), PointError> {
         let mut used = turn.shared_seat().0.lock().await;
@@ -248,7 +249,7 @@ impl SeatInput {
         if self.gate.confirm(turn, request).await == Approval::Deny {
             return Err(PointError::Declined);
         }
-        let pointer = self.input.pointer().await;
+        let pointer = pointers.pointer().await;
         used.pointer = Some(pointer.map_err(PointError::NoPointer)?);
         Ok(())
     }
@@ -322,7 +323,7 @@ impl SeatInput {
         if self.gate.confirm(turn, request).await == Approval::Deny {
             return Err(SendError::Declined);
         }
-        let keyboard = self.input.keyboard().await;
+        let keyboard = self.keyboards.keyboard().await;
         keyboard.map_err(SendError::NoKeyboard)
     }
 

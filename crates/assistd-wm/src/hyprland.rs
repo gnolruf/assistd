@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::{
-    Abilities, DisplayServer, FocusReport, FocusedWindowContext, Rect, WindowId, WmError, WmResult,
-    query,
+    Abilities, Ability, DisplayServer, FocusReport, FocusedWindowContext, Rect, WindowId, WmError,
+    WmResult, query,
 };
 
 const HYPRCTL: &str = "hyprctl";
@@ -38,7 +38,7 @@ struct ActiveWindow {
 
 pub(crate) fn abilities() -> Abilities {
     let focus: Option<Arc<dyn FocusReport>> =
-        query::installed(HYPRCTL).then(|| Arc::new(HyprctlFocus) as _);
+        query::installed(HYPRCTL, Ability::FocusReport).then(|| Arc::new(HyprctlFocus) as _);
     Abilities {
         focus,
         ..Abilities::bare("Hyprland", Some(DisplayServer::Wayland))

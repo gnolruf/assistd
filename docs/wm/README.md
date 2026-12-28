@@ -33,25 +33,37 @@ windows depends on the compositor, and it is only offered what yours
 can do: `wm` lists the subcommands that work, and is absent where none
 does.
 
-| Session | Window control | Launching | Focus report | Keyboard and pointer input | Own seat and output | Window rectangles |
-|---|---|---|---|---|---|---|
-| i3 | yes | yes | yes | no | no | no |
-| Sway | yes | yes | yes | yes | yes | yes |
-| Hyprland | no | no | yes, through `hyprctl` | yes | no | no |
-| Another X11 window manager | no | no | yes, with `xdotool` installed | no | no | no |
-| Another Wayland compositor | no | no | no | where it offers the protocols | no | no |
+| Session | Window control | Launching | Focus report | Keyboard input | Pointer input | Own seat and output | Window rectangles |
+|---|---|---|---|---|---|---|---|
+| i3 | yes | yes | yes | yes, through XTEST | no | no | no |
+| Sway | yes | yes | yes | yes | yes | yes | yes |
+| Hyprland | no | no | yes, through `hyprctl` | yes | yes | no | no |
+| Another X11 window manager | no | no | yes, with `xdotool` installed | yes, through XTEST | no | no | no |
+| Another Wayland compositor | no | no | no | where it offers the protocols | where it offers the protocols | no | no |
 
 The first three are the values of `compositor.type`, which `auto`
 detects. The last two are what a session gets when it finds none of
 them.
 
-Keyboard and pointer input is asked of the compositor, not looked up by
-its name:
-it is there when the compositor advertises both
+Keyboard and pointer input is asked of the display server, not looked
+up by the compositor's name. On Wayland
+both are there when the compositor advertises both
 `zwp_virtual_keyboard_manager_v1` and `zwlr_virtual_pointer_manager_v1`,
 as Sway, Hyprland and the other wlroots compositors (river, labwc) do,
 and GNOME and KDE do not.
 `wayland-info | grep virtual` shows what yours advertises.
+On X11 the keyboard is there when the server has the XTEST and XKB
+extensions, as Xorg has, and `xkbcomp` is installed, which every X
+server package brings. There is no pointer on X11 yet.
+
+A keyboard on X11 is your own keyboard as far as the server can tell:
+it has no modifiers, locks or layout but yours. So the model types only
+what your active layout has a key for, with Caps Lock allowed for, and
+never switches the layout. It sends nothing while you hold a key down,
+since a letter sent while you hold `$mod` would run your i3 binding,
+and gives up after two seconds of that. A launcher or a screen locker
+that takes the keyboard stops it too: the window it was typing into is
+no longer the active one.
 
 - **Window control** is `wm list`, `focus`, `move`, `resize`,
   `workspaces`, `outputs` and `layout`.
@@ -59,8 +71,9 @@ and GNOME and KDE do not.
   puts its detail on screen instead of offering to.
 - **Focus report** is the focused window in each turn's context,
   `wm active`, and `screenshot --focused`.
-- **Keyboard and pointer input** is `ui type` and `ui key`, and with
-  window rectangles `ui click` and `ui scroll`.
+- **Keyboard input** is `ui type` and `ui key`.
+- **Pointer input** is, with window rectangles, `ui click` and
+  `ui scroll`.
 - **Own seat and output** is the model typing and clicking from a seat
   whose focus and pointer are not yours, and `ui open` putting a window
   on an output no monitor shows. The
@@ -77,8 +90,9 @@ these: it runs `maim` on X11 and `grim` on Wayland.
 
 `ui` (with `tools.ui.enabled`) needs none of them to read and press
 what a window shows: that goes through the accessibility bus. On Sway
-its window ids are the ones `wm list` prints; on every other session it
-lists the windows the apps publish themselves, as `<pid>:<index>`.
+and i3 its window ids are the ones `wm list` prints; on every other
+session it lists the windows the apps publish themselves, as
+`<pid>:<index>`.
 
 `ui look` is for a window that publishes nothing to read, or draws
 what matters on a canvas: a game, or a browser started without

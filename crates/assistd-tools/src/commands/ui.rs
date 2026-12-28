@@ -12,8 +12,8 @@ use assistd_accessibility::{
 use assistd_ipc::{Access, Attachment, ImageMime};
 use assistd_wm::{
     Abilities, Ability, Chord, HeadlessOutputs, InputError, Launcher, LayoutPoint, Placement,
-    PlacementError, PointerAction, SeatError, Window, WindowControl, WindowId, WindowPlacement,
-    WmError,
+    PlacementError, PointerAction, Pointers, SeatError, Window, WindowControl, WindowId,
+    WindowPlacement, WmError,
 };
 use async_trait::async_trait;
 use tokio::time::{Instant, timeout_at};
@@ -319,8 +319,11 @@ pub struct UiCommand {
     /// compositor does not.
     placement: Option<Arc<dyn WindowPlacement>>,
     /// What `type`, `key`, `click` and `scroll` send with on the user's seat; `None`
-    /// where the compositor has no input ability.
+    /// where the compositor makes no keyboards.
     input: Option<SeatInput>,
+    /// What makes the pointer `click` and `scroll` use on the user's seat; `None` where
+    /// the compositor makes none.
+    pointers: Option<Arc<dyn Pointers>>,
     /// What they send with from a seat of the agent's own; `None` where it gets none.
     own_input: Option<OwnSeatInput>,
     /// What `open` launches through; `None` where the compositor launches nothing.
@@ -367,6 +370,7 @@ impl UiCommand {
             windows: compositor.windows.clone(),
             placement: compositor.placement.clone(),
             input,
+            pointers: compositor.pointers.clone(),
             own_input,
             launcher: compositor.launcher.clone(),
             outputs: compositor.own_output.clone(),
@@ -381,7 +385,13 @@ impl UiCommand {
     fn input(&self, op: &str) -> Result<&SeatInput, CommandError> {
         self.input
             .as_ref()
-            .ok_or_else(|| self.lacks(op, Ability::Input))
+            .ok_or_else(|| self.lacks(op, Ability::Keyboards))
+    }
+
+    fn pointers(&self, op: &str) -> Result<&dyn Pointers, CommandError> {
+        self.pointers
+            .as_deref()
+            .ok_or_else(|| self.lacks(op, Ability::Pointers))
     }
 
     fn placement(&self, op: &str) -> Result<&dyn WindowPlacement, CommandError> {
@@ -393,7 +403,7 @@ impl UiCommand {
     /// Whether `click` and `scroll` are offered: the compositor says where a window is
     /// and has a pointer to send there.
     fn points(&self) -> bool {
-        self.placement.is_some() && self.input.is_some()
+        self.placement.is_some() && self.input.is_some() && self.pointers.is_some()
     }
 
     fn lacks(&self, op: &str, ability: Ability) -> CommandError {
@@ -1010,7 +1020,10 @@ impl UiCommand {
         args: &[Word],
     ) -> Result<CommandOutput, CommandError> {
         let name = op.name();
-        let placement = self.placement(name)?;
+        let abilities = PointerAbilities {
+            placement: self.placement(name)?,
+            pointers: self.pointers(name)?,
+        };
         let (seat, args) = self.seat(name, args)?;
         let pointing = op.parse(args).map_err(|what| {
             let usage = match op {
@@ -1020,7 +1033,7 @@ impl UiCommand {
             CommandError::usage(format_args!("{name}: {what}"), usage)
         })?;
         let window = self
-            .pointed_window(name, turn, placement, seat, pointing)
+            .pointed_window(name, turn, abilities, seat, pointing)
             .await?;
         let line = format!(
             "{} at {} in {}; ui look {} shows what that changed\n",
@@ -1039,7 +1052,7 @@ impl UiCommand {
         &self,
         op: &str,
         turn: &TurnContext,
-        placement: &dyn WindowPlacement,
+        abilities: PointerAbilities<'_>,
         seat: SendSeat<'_>,
         pointing: Pointing,
     ) -> Result<ListedWindow, CommandError> {
@@ -1057,17 +1070,19 @@ impl UiCommand {
                 app: &window.app,
                 title: &window.title,
             };
-            let allowed = shared.pointer_allowed(turn, pointed).await;
+            let allowed = shared
+                .pointer_allowed(turn, abilities.pointers, pointed)
+                .await;
             allowed.map_err(|error| shared_point_error(op, &error))?;
         }
         once_no_prompt_is_open(&self.open_prompts, turn).await;
-        let shown = placed(placement, op, &window).await?;
-        if ContentSize::of(shown) != looked {
+        let content = placed(abilities.placement, op, &window).await?;
+        if ContentSize::of(content) != looked {
             return Err(resized_since_look(op, &window));
         }
         let at = pointing
             .at
-            .in_layout(shown)
+            .in_layout(content)
             .ok_or_else(|| beside_the_window(op, &window, pointing.at, looked))?;
         self.send_pointer(op, turn, seat, &window, at, pointing.action)
             .await?;
@@ -1349,6 +1364,20 @@ impl UiCommand {
                 Hint::Try,
                 "another chord",
             ),
+            SendError::Keys(InputError::Compositor(WmError::KeyboardInUse)) => {
+                CommandError::failed(
+                    format_args!(
+                        "{op}: the user's own keyboard was in use (a key held down, or a lock or \
+                     its layout changed), where a key sent would be struck with theirs, so not \
+                     every key was sent"
+                    ),
+                    Hint::Use,
+                    format_args!(
+                        "{}, then the command again for what is missing",
+                        read_again(window)
+                    ),
+                )
+            }
             SendError::Keys(InputError::Compositor(error)) => CommandError::failed(
                 format_args!("{op}: the keyboard stopped part-way: {error}"),
                 Hint::Use,
@@ -1435,6 +1464,12 @@ impl Command for UiCommand {
             )),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PointerAbilities<'a> {
+    placement: &'a dyn WindowPlacement,
+    pointers: &'a dyn Pointers,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1762,6 +1797,7 @@ fn compositor_error(op: impl Display, error: &WmError) -> CommandError {
             Hint::Note,
             "compositor unresponsive; retry once before assuming it crashed",
         ),
+        WmError::KeyboardInUse => (Hint::Try, "again once the user has let go of their keys"),
         WmError::Ipc { .. } => (Hint::Check, "compositor connection (see daemon logs)"),
     };
     CommandError::failed(format_args!("{op} failed: {error}"), hint, recovery)

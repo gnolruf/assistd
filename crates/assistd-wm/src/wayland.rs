@@ -26,7 +26,8 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboar
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 
-use crate::input::{Chord, Input, InputError, Key, Keyboard, Pointer, SendCheck};
+use crate::input::{Chord, InputError, Keyboard, Keyboards, Pointer, Pointers, SendCheck};
+use crate::keysym::{key_keysym, text_keysyms};
 use crate::{WM_IPC_TIMEOUT, WmError, WmResult};
 
 mod keymap;
@@ -233,14 +234,17 @@ impl Session {
 struct VirtualDevices;
 
 #[async_trait]
-impl Input for VirtualDevices {
+impl Keyboards for VirtualDevices {
     async fn keyboard(&self) -> WmResult<Box<dyn Keyboard>> {
         let device = on_setup_thread(CREATE, Device::on_user_seat).await?;
         Ok(Box::new(VirtualKeyboard {
             device: Mutex::new(device),
         }))
     }
+}
 
+#[async_trait]
+impl Pointers for VirtualDevices {
     async fn pointer(&self) -> WmResult<Box<dyn Pointer>> {
         Ok(Box::new(pointer::on_user_seat().await?))
     }
@@ -354,16 +358,12 @@ impl Device {
     /// The key press for `chord` in the seat's layout: the chord's own modifiers with
     /// those its key needs.
     fn chord_stroke(&self, chord: Chord) -> Option<Stroke> {
-        let keysym = match chord.key {
-            Key::Character(character) => keymap::character_keysym(character),
-            Key::Named(key) => key.keysym(),
-        };
         let held = [
             (chord.ctrl, self.layout.ctrl),
             (chord.alt, self.layout.alt),
             (chord.shift, self.layout.shift),
         ];
-        let stroke = self.layout.stroke(keysym)?;
+        let stroke = self.layout.stroke(key_keysym(chord.key))?;
         Some(Stroke {
             modifiers: held
                 .into_iter()
@@ -392,7 +392,7 @@ struct VirtualKeyboard {
 #[async_trait]
 impl Keyboard for VirtualKeyboard {
     async fn type_text(&self, text: &str, check: &dyn SendCheck) -> Result<usize, InputError> {
-        let keysyms = keymap::text_keysyms(text).map_err(InputError::Untypable)?;
+        let keysyms = text_keysyms(text).map_err(InputError::Untypable)?;
         let mut device = self.device.lock().await;
         let typed = match device.seat_strokes(&keysyms) {
             Some(strokes) => device.strike_while(&strokes, check).await,
@@ -430,11 +430,11 @@ async fn type_in_private_keymaps(
     Ok(typed)
 }
 
-/// The input ability, when the compositor the environment names advertises a virtual
-/// keyboard and a virtual pointer.
-pub(crate) async fn input() -> Option<Arc<dyn Input>> {
+/// What makes keyboards and what makes pointers, when the compositor the environment
+/// names advertises a virtual keyboard and a virtual pointer.
+pub(crate) async fn input() -> Option<(Arc<dyn Keyboards>, Arc<dyn Pointers>)> {
     match on_setup_thread(PROBE, advertises_both_devices).await {
-        Ok(true) => Some(Arc::new(VirtualDevices)),
+        Ok(true) => Some((Arc::new(VirtualDevices), Arc::new(VirtualDevices))),
         Ok(false) => None,
         Err(error) => {
             tracing::warn!(target: "assistd::wm", "no input devices: {error}");

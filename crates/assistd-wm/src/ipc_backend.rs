@@ -51,7 +51,7 @@ pub(crate) enum IpcEvent {
 pub(crate) trait IpcProtocol: Send + Sync + Sized + 'static {
     type Cmd: Send + 'static;
     type Events: Send + 'static;
-    type Node: Send;
+    type Node: Send + Sync;
 
     /// The compositor as log lines and messages name it.
     const NAME: &'static str;
@@ -101,7 +101,8 @@ pub(crate) trait IpcProtocol: Send + Sync + Sized + 'static {
     /// Where `node` is on screen; `None` when its geometry is not a rectangle.
     fn rect(node: &Self::Node) -> Option<Rect>;
 
-    fn collect_windows(tree: &Self::Node) -> Vec<Window>;
+    /// Every window of `tree`, each with its process where one can be found.
+    fn windows(tree: &Self::Node) -> impl Future<Output = Vec<Window>> + Send;
 }
 
 /// State shared between a backend's IPC calls and its supervisor task.
@@ -283,7 +284,7 @@ impl<P: IpcProtocol> WindowControl for IpcBackend<P> {
         let tree = self
             .with_conn(P::OPS.get_tree, async |conn| P::get_tree(conn).await)
             .await?;
-        Ok(P::collect_windows(&tree))
+        Ok(P::windows(&tree).await)
     }
 
     async fn list_workspaces(&self) -> WmResult<Vec<WorkspaceInfo>> {
@@ -403,7 +404,8 @@ pub(crate) async fn start_or_disconnected<P: IpcProtocol>(
         placement: None,
         launcher: Some(backend.clone()),
         focus: Some(backend.clone()),
-        input: None,
+        keyboards: None,
+        pointers: None,
         own_seat: None,
         own_output: None,
     };
@@ -637,7 +639,7 @@ mod tests {
             None
         }
 
-        fn collect_windows((): &()) -> Vec<Window> {
+        async fn windows((): &()) -> Vec<Window> {
             Vec::new()
         }
     }

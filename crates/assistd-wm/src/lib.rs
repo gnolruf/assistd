@@ -21,6 +21,8 @@ mod i3;
 mod input;
 #[cfg(any(feature = "i3", feature = "sway"))]
 mod ipc_backend;
+#[cfg(any(feature = "wayland", feature = "x11"))]
+mod keysym;
 mod own;
 mod placement;
 mod query;
@@ -35,13 +37,15 @@ mod x11;
 pub use display::DisplayServer;
 pub use error::{TransportError, WmError, WmResult};
 pub use input::{
-    Chord, Input, InputError, Key, Keyboard, LayoutPoint, NamedKey, ParseChordError, Pointer,
-    PointerAction, Scroll, ScrollDirection, SendCheck,
+    Chord, InputError, Key, Keyboard, Keyboards, LayoutPoint, NamedKey, ParseChordError, Pointer,
+    PointerAction, Pointers, Scroll, ScrollDirection, SendCheck,
 };
 pub use own::{HeadlessOutput, HeadlessOutputs, OwnSeat, SeatDevices, SeatError};
 pub use placement::{Placement, PlacementError, WindowPlacement};
 #[cfg(feature = "wayland")]
 pub use wayland::WaylandFailure;
+#[cfg(feature = "x11")]
+pub use x11::X11Failure;
 
 /// Per-call timeout, so a wedged compositor cannot block a request
 /// indefinitely.
@@ -254,7 +258,8 @@ pub struct Window {
     pub title: Option<String>,
     /// `None` for scratchpad or otherwise un-anchored windows.
     pub workspace: Option<String>,
-    /// The process that owns the window; `None` on i3, which reports none.
+    /// The process that owns the window; `None` where neither the compositor nor its
+    /// display server names one.
     pub pid: Option<u32>,
 }
 
@@ -409,7 +414,8 @@ pub enum Ability {
     WindowPlacement,
     Launching,
     FocusReport,
-    Input,
+    Keyboards,
+    Pointers,
     OwnSeat,
     OwnOutput,
 }
@@ -421,7 +427,8 @@ impl fmt::Display for Ability {
             Ability::WindowPlacement => "window rectangles",
             Ability::Launching => "application launching",
             Ability::FocusReport => "focus report",
-            Ability::Input => "keyboard and pointer input",
+            Ability::Keyboards => "keyboard input",
+            Ability::Pointers => "pointer input",
             Ability::OwnSeat => "seat for the agent alone",
             Ability::OwnOutput => "output for the agent alone",
         })
@@ -498,8 +505,9 @@ pub struct Abilities {
     pub placement: Option<Arc<dyn WindowPlacement>>,
     pub launcher: Option<Arc<dyn Launcher>>,
     pub focus: Option<Arc<dyn FocusReport>>,
-    pub input: Option<Arc<dyn Input>>,
-    /// Present only with `input`, whose devices the seat is given.
+    pub keyboards: Option<Arc<dyn Keyboards>>,
+    pub pointers: Option<Arc<dyn Pointers>>,
+    /// Present only with `keyboards` and `pointers`, whose devices the seat is given.
     pub own_seat: Option<Arc<dyn OwnSeat>>,
     pub own_output: Option<Arc<dyn HeadlessOutputs>>,
 }
@@ -516,7 +524,8 @@ impl Abilities {
             Ability::WindowPlacement => self.placement.is_some(),
             Ability::Launching => self.launcher.is_some(),
             Ability::FocusReport => self.focus.is_some(),
-            Ability::Input => self.input.is_some(),
+            Ability::Keyboards => self.keyboards.is_some(),
+            Ability::Pointers => self.pointers.is_some(),
             Ability::OwnSeat => self.own_seat.is_some(),
             Ability::OwnOutput => self.own_output.is_some(),
         }
@@ -530,7 +539,8 @@ impl Abilities {
             placement: None,
             launcher: None,
             focus: None,
-            input: None,
+            keyboards: None,
+            pointers: None,
             own_seat: None,
             own_output: None,
         }
@@ -558,18 +568,26 @@ pub async fn start(
     (with_input(abilities).await, handle)
 }
 
-#[cfg(feature = "wayland")]
+#[cfg(any(feature = "wayland", feature = "x11"))]
 async fn with_input(mut abilities: Abilities) -> Abilities {
-    if abilities.display == Some(DisplayServer::Wayland) {
-        abilities.input = wayland::input().await;
+    #[cfg(feature = "wayland")]
+    if abilities.display == Some(DisplayServer::Wayland)
+        && let Some((keyboards, pointers)) = wayland::input().await
+    {
+        abilities.keyboards = Some(keyboards);
+        abilities.pointers = Some(pointers);
     }
-    if abilities.input.is_none() {
+    #[cfg(feature = "x11")]
+    if abilities.display == Some(DisplayServer::X11) {
+        abilities.keyboards = x11::keyboards().await;
+    }
+    if abilities.keyboards.is_none() || abilities.pointers.is_none() {
         abilities.own_seat = None;
     }
     abilities
 }
 
-#[cfg(not(feature = "wayland"))]
+#[cfg(not(any(feature = "wayland", feature = "x11")))]
 fn with_input(abilities: Abilities) -> std::future::Ready<Abilities> {
     std::future::ready(abilities)
 }

@@ -18,9 +18,6 @@ const PRIVATE_KEY_CODES: [u32; 47] = [
 /// An XKB keycode is the key's evdev code plus this.
 const EVDEV_OFFSET: u32 = 8;
 
-const RETURN: u32 = 0xff0d;
-const TAB: u32 = 0xff09;
-
 /// How many of the modifier masks that reach one level of a key are looked at.
 const MASKS_PER_LEVEL: usize = 16;
 
@@ -142,26 +139,6 @@ pub(super) fn default_keymap() -> Option<String> {
     Some(keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1))
 }
 
-/// The keysym each character of `text` is typed as: Enter for a line feed, Tab for a tab.
-/// Fails with the first character no key types, as any other control character is.
-pub(super) fn text_keysyms(text: &str) -> Result<Vec<u32>, char> {
-    text.chars()
-        .map(|character| match character {
-            '\n' => Ok(RETURN),
-            '\t' => Ok(TAB),
-            control if control.is_control() => Err(control),
-            character => Some(character_keysym(character))
-                .filter(|keysym| *keysym != 0)
-                .ok_or(character),
-        })
-        .collect()
-}
-
-/// The keysym that types `character`; zero when there is none.
-pub(super) fn character_keysym(character: char) -> u32 {
-    xkb::utf32_to_keysym(u32::from(character)).raw()
-}
-
 /// A stretch of text typed through one private keymap: the keysyms its keys produce, in
 /// key order, and the key pressed for each character in turn.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -223,6 +200,7 @@ pub(super) fn private_keymap(keysyms: &[u32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keysym::{character_keysym, text_keysyms};
 
     const TWO_KEYS: &str = r#"xkb_keymap {
         xkb_keycodes { minimum = 8; maximum = 255; <AE01> = 10; <AC01> = 38; <AC02> = 39; };
@@ -285,7 +263,7 @@ mod tests {
             assert_eq!(layout.stroke(*keysym), Some(*stroke), "{keysym:#x}");
             assert_eq!(stroke.modifiers, 0);
         }
-        assert_eq!(layout.stroke(RETURN).map(|stroke| stroke.key), Some(4));
+        assert_eq!(layout.stroke(keysyms[2]).map(|stroke| stroke.key), Some(4));
         assert_eq!(text_keysyms("a\u{7}b"), Err('\u{7}'));
     }
 

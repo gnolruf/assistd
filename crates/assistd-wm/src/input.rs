@@ -1,5 +1,5 @@
-//! Keyboard and pointer input on the session's seat: the ability, the devices it makes,
-//! the chords a keyboard takes, and what a pointer does at a position.
+//! Keyboard and pointer input on the session's seat: the two abilities, the devices they
+//! make, the chords a keyboard takes, and what a pointer does at a position.
 
 use std::fmt;
 use std::str::FromStr;
@@ -221,14 +221,19 @@ pub struct LayoutPoint {
     pub layout: Rect,
 }
 
-/// Making keyboards and pointers on the session's default seat, where keys go to
-/// whichever window has the focus and the user's own pointer is the one moved.
+/// Making keyboards on the session's default seat, where keys go to whichever window
+/// has the focus.
 #[async_trait]
-pub trait Input: fmt::Debug + Send + Sync + 'static {
+pub trait Keyboards: fmt::Debug + Send + Sync + 'static {
     /// A new keyboard on the seat, in the layout the seat's own keyboard has. Dropping
     /// it removes it from the seat.
     async fn keyboard(&self) -> WmResult<Box<dyn Keyboard>>;
+}
 
+/// Making pointers on the session's default seat, where the user's own pointer is the
+/// one moved.
+#[async_trait]
+pub trait Pointers: fmt::Debug + Send + Sync + 'static {
     /// A new pointer on the seat. Dropping it removes it from the seat.
     async fn pointer(&self) -> WmResult<Box<dyn Pointer>>;
 }
