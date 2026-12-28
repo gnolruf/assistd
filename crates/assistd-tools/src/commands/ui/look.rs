@@ -7,7 +7,9 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistd_wm::{LayoutPoint, Placement, PointerAction, Rect, Scroll, ScrollDirection, WindowId};
+use assistd_wm::{
+    DisplayServer, LayoutPoint, Placement, PointerAction, Rect, Scroll, ScrollDirection, WindowId,
+};
 use image::imageops::{self, FilterType};
 use image::{ImageError, ImageFormat, Rgb, RgbImage};
 use parking_lot::Mutex;
@@ -15,7 +17,7 @@ use parking_lot::Mutex;
 use super::windows::WindowTarget;
 use crate::chain::Word;
 use crate::command::{CommandError, Hint};
-use crate::commands::screenshot::{CaptureError, capture_wayland_rect};
+use crate::commands::screenshot::{CaptureError, capture_rect};
 use crate::policy::on_blocking_pool;
 
 /// Each side of the image the model is shown, in pixels, and the end of the positions
@@ -173,10 +175,13 @@ impl Pointing {
     }
 }
 
-/// A capture of `content` as a square PNG, the window from its top left corner and
-/// its longer side the image's.
-pub(super) async fn captured(content: Rect) -> Result<Vec<u8>, CommandError> {
-    let png = capture_wayland_rect(content, CAPTURE_TIMEOUT)
+/// A capture of `content`, a rectangle of the layout of `display`, as a square PNG: the
+/// window from its top left corner and its longer side the image's.
+pub(super) async fn captured(
+    display: DisplayServer,
+    content: Rect,
+) -> Result<Vec<u8>, CommandError> {
+    let png = capture_rect(display, content, CAPTURE_TIMEOUT)
         .await
         .map_err(capture_failed)?;
     on_blocking_pool(move || squared_for_model(&png))

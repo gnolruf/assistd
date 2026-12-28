@@ -2,20 +2,25 @@
 //! second feeds the event stream that keeps the focus snapshot current.
 //! The X server names the process of each window, which i3 does not.
 
+use std::sync::Arc;
+
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
+use tokio::sync::watch;
 use tokio_i3ipc::{
     I3,
     event::{Event, Subscribe, WindowChange, WindowData, WorkspaceChange},
     reply,
 };
 
-use crate::ipc_backend::{IpcEvent, IpcProtocol, NodeIdentity, OpLabels};
+use crate::ipc_backend::{self, IpcEvent, IpcProtocol, NodeIdentity, OpLabels};
 use crate::snapshot::WindowChangeKind;
 use crate::{
-    DisplayServer, OutputInfo, Rect, TransportError, Window, WindowId, WmError, WmResult,
-    WorkspaceInfo, x11,
+    Abilities, DisplayServer, OutputInfo, Rect, TransportError, Window, WindowId, WmError,
+    WmHandle, WmResult, WorkspaceInfo, x11,
 };
+
+mod placement;
 
 pub(crate) struct I3Ipc;
 
@@ -153,6 +158,14 @@ impl IpcProtocol for I3Ipc {
         }
         windows
     }
+}
+
+/// Start the i3 backend, and hand out its abilities.
+pub(crate) async fn start(shutdown: watch::Receiver<bool>) -> (Abilities, Option<WmHandle>) {
+    let (backend, mut abilities, handle) =
+        ipc_backend::start_or_disconnected(I3Ipc, shutdown).await;
+    abilities.placement = Some(Arc::new(placement::I3Placement::new(backend)));
+    (abilities, Some(handle))
 }
 
 fn ipc_event(event: Event) -> IpcEvent {

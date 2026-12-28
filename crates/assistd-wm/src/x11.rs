@@ -1,6 +1,6 @@
 //! Any X11 session: the focus report `xdotool` reads from the active window every window
-//! manager publishes, and with the `x11` feature a keyboard over XTEST and the process
-//! behind a window.
+//! manager publishes, and with the `x11` feature a keyboard and a pointer over XTEST, the
+//! process behind a window, and what the server stacks over one.
 
 use std::sync::Arc;
 
@@ -18,14 +18,22 @@ mod keys;
 #[cfg(feature = "i3")]
 mod owners;
 #[cfg(feature = "x11")]
+mod pointer;
+#[cfg(feature = "x11")]
 mod server;
+#[cfg(feature = "i3")]
+mod stacking;
 
 #[cfg(feature = "x11")]
 pub(crate) use keyboard::keyboards;
 #[cfg(feature = "i3")]
 pub(crate) use owners::window_owners;
 #[cfg(feature = "x11")]
+pub(crate) use pointer::pointers;
+#[cfg(feature = "x11")]
 pub use server::X11Failure;
+#[cfg(feature = "i3")]
+pub(crate) use stacking::{Shown, shown};
 
 const XDOTOOL: &str = "xdotool";
 

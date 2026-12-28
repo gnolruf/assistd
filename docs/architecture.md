@@ -76,7 +76,7 @@ flowchart TB
 | `assistd-tools`  | `Tool` and `Command` traits, registries, `RunTool`, all built-in commands, policy gates.             | `accessibility`, `config`, `embed`, `memory`, `ipc`, `search`, `wm`, `utils`     |
 | `assistd-utils`  | Shared helpers: backoff + `RestartPolicy`, the `backlog` loop that drains stored rows lacking their result, the allowlist of environment variables a child may inherit, tilde expansion, `human_size`, Hugging Face file IDs, binary-content sniffing, non-blocking regular-file open, size-capped HTTP body reads, public-address classification and the `FilteredResolver` that drops non-public DNS answers, `find_program` (a `PATH` lookup that says why a program cannot be run), the chat-template token list and its neutraliser for text and JSON, terminal-safe escaping of daemon-supplied text, child-output line forwarding, `/proc` listener ownership, `ProcessGroup`, `ReadinessCell` for subsystems that start in the background, the `ChildServer` supervisor, and the `pipe_worker` supervisor and pending-reply map the extraction and voice workers run under. | none                                                                             |
 | `assistd-voice`  | `VoiceInput` (Parakeet STT, Silero VAD and wake-phrase keyword spotting through sherpa-onnx) + `VoiceOutput` (sherpa-onnx TTS, played through rodio) + per-sentence `SpeakDecision` + the Hugging Face downloader that caches their models, run in a supervised `voice-worker` child behind daemon-side proxies. | `config`, `ipc`, `utils`                                                         |
-| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Keyboards`, `Pointers`, `OwnSeat`, `HeadlessOutputs`, `WindowPlacement`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, a virtual keyboard and pointer from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`), a keyboard over XTEST from an X server (`x11rb`), and on Sway a seat and a headless output for the agent alone. | `config`, `utils`                                                                |
+| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Keyboards`, `Pointers`, `OwnSeat`, `HeadlessOutputs`, `WindowPlacement`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, a virtual keyboard and pointer from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`), a keyboard and a pointer over XTEST from an X server (`x11rb`), and on Sway a seat and a headless output for the agent alone. | `config`, `utils`                                                                |
 
 `utils` sits at the bottom with no internal dependencies; `config`
 and `ipc` build only on it, and most other crates build on those
@@ -2318,10 +2318,10 @@ for: `start` asks the display server. On Wayland both are present when
 the registry advertises both `zwp_virtual_keyboard_manager_v1` and
 `zwlr_virtual_pointer_manager_v1`, and neither when it advertises one
 alone. The Wayland client is behind the `wayland` feature, which links
-`libxkbcommon`. On X11 `Keyboards` is present when the server has the
-XTEST and XKB extensions and `xkbcomp` is installed; there is no
-pointer there. The X11 client is `x11rb`, behind the `x11` feature,
-which the `i3` feature takes.
+`libxkbcommon`. On X11 `Pointers` is present when the server has the
+XTEST and XKB extensions, and `Keyboards` when `xkbcomp` is installed
+as well. The X11 client is `x11rb`, behind the `x11` feature, which
+the `i3` feature takes.
 
 On Wayland `Keyboards::keyboard` opens a connection of its own and makes one
 `zwp_virtual_keyboard_v1` on the first seat the compositor lists,
@@ -2368,6 +2368,40 @@ letter sent while the user holds a modifier would be struck with it,
 and run the binding their window manager has on the two. A call that
 finds the keyboard in use for two seconds fails with
 `WmError::KeyboardInUse`.
+
+A pointer on X11 is a connection too, and the pointer it moves is the
+server's core pointer, the user's. A click is a motion to the position
+on the root window, a press and a release, sent in one write with no
+wait between them, so the button is never down when a call is cut off
+or the daemon stops; Firefox and GTK 4 both take such a click. A notch
+of the wheel is a press and release of button 4 to 7, each press
+delayed four milliseconds by the server itself (XTEST's own delay),
+since an app reads notches with no time between them as fewer. Before
+a write the server is asked for the buttons and modifiers held: a
+click sent while the user holds a button releases it for them, and one
+sent while they hold a modifier arrives with it. A call that finds the
+pointer in use for two seconds fails with `WmError::PointerInUse`,
+with nothing sent. A grab of the pointer is not looked for. GTK 3 and
+GTK 4 hold one for as long as a menu of theirs is open, so a pointer
+that waited for none could never choose from a menu it opened, and
+the server does not say whose a grab is. Under another program's grab
+the click goes to that program, at a position outside its windows,
+which closes its menu as the user's own click there would.
+
+`WindowPlacement` on i3 takes the rectangle of a window's content from
+i3's tree, which matches the X server's geometry in every layout, and
+asks the X server whether the window shows whole. The tree cannot
+say: it lists no menu, launcher or notification, and in a tabbed or
+stacked container the tab behind has the rectangle of the one in
+front and is mapped like it. The server's children of the root window
+are its stacking order, bottom to top, and a compositing manager
+leaves the list as it is. A window is covered when a mapped child of
+the root above its own frame shares a pixel with its content and was
+made by another client; one its own client made, a menu it opened, is
+part of what the app shows. The cover is reported as the i3 window
+its frame holds, or as an unlisted one. A window that is unmapped has
+no placement, and neither has one that reaches past the screen, where
+a capture would be cut and a click would land on the edge.
 
 ### Accessibility (`assistd-accessibility`)
 
@@ -2649,7 +2683,8 @@ that an output shows with no other window over any of it: the capture
 holds nothing of another window, whose app the user may not have
 granted. The gates are those of `ui tree`: never a terminal or a
 secret prompt, the app's grant, and a refusal in one line when the
-model has no vision encoder. `grim` captures the rectangle, and the
+model has no vision encoder. `grim` captures the rectangle, or
+`maim -u` on X11, which leaves the pointer out as `grim` does, and the
 rectangle is read again after the capture and must not have changed.
 
 The image is always 1000 pixels square: the capture is scaled so that

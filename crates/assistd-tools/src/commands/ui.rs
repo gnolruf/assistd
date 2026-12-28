@@ -11,8 +11,8 @@ use assistd_accessibility::{
 };
 use assistd_ipc::{Access, Attachment, ImageMime};
 use assistd_wm::{
-    Abilities, Ability, Chord, HeadlessOutputs, InputError, Launcher, LayoutPoint, Placement,
-    PlacementError, PointerAction, Pointers, SeatError, Window, WindowControl, WindowId,
+    Abilities, Ability, Chord, DisplayServer, HeadlessOutputs, InputError, Launcher, LayoutPoint,
+    Placement, PlacementError, PointerAction, Pointers, SeatError, Window, WindowControl, WindowId,
     WindowPlacement, WmError,
 };
 use async_trait::async_trait;
@@ -268,6 +268,8 @@ const CLICK_USAGE: &str = "ui click <window> <x> <y>, with an id from ui windows
 const SCROLL_USAGE: &str = "ui scroll <window> <x> <y> <up|down|left|right> [<notches>], with \
     a position as ui click takes it";
 
+const AFTER_POINTER_IN_USE: &str = "again once the user has let go of their pointer";
+
 const LOOKED: &str = "attached as an image 1000 pixels wide and 1000 high; the window is the \
     part of it from 0 0 at the top left to ";
 
@@ -315,9 +317,9 @@ pub struct UiCommand {
     compositor: &'static str,
     /// The compositor's window list; `None` where it has none.
     windows: Option<Arc<dyn WindowControl>>,
-    /// What says where a window is, for `look`, `click` and `scroll`; `None` where the
-    /// compositor does not.
-    placement: Option<Arc<dyn WindowPlacement>>,
+    /// What `look`, `click` and `scroll` find a window with; `None` where the compositor
+    /// does not say where a window is.
+    sight: Option<Sight>,
     /// What `type`, `key`, `click` and `scroll` send with on the user's seat; `None`
     /// where the compositor makes no keyboards.
     input: Option<SeatInput>,
@@ -368,7 +370,7 @@ impl UiCommand {
             client,
             compositor: compositor.name,
             windows: compositor.windows.clone(),
-            placement: compositor.placement.clone(),
+            sight: Sight::of(compositor),
             input,
             pointers: compositor.pointers.clone(),
             own_input,
@@ -394,16 +396,16 @@ impl UiCommand {
             .ok_or_else(|| self.lacks(op, Ability::Pointers))
     }
 
-    fn placement(&self, op: &str) -> Result<&dyn WindowPlacement, CommandError> {
-        self.placement
-            .as_deref()
+    fn sight(&self, op: &str) -> Result<&Sight, CommandError> {
+        self.sight
+            .as_ref()
             .ok_or_else(|| self.lacks(op, Ability::WindowPlacement))
     }
 
     /// Whether `click` and `scroll` are offered: the compositor says where a window is
     /// and has a pointer to send there.
     fn points(&self) -> bool {
-        self.placement.is_some() && self.input.is_some() && self.pointers.is_some()
+        self.sight.is_some() && self.input.is_some() && self.pointers.is_some()
     }
 
     fn lacks(&self, op: &str, ability: Ability) -> CommandError {
@@ -416,7 +418,7 @@ impl UiCommand {
     }
 
     fn subcommand_names(&self) -> String {
-        let look = self.placement.as_ref().map_or("", |_| LOOK_SUBCOMMAND_NAME);
+        let look = self.sight.as_ref().map_or("", |_| LOOK_SUBCOMMAND_NAME);
         let keys = self.input.as_ref().map_or("", |_| KEYS_SUBCOMMAND_NAMES);
         let point = if self.points() {
             POINT_SUBCOMMAND_NAMES
@@ -532,7 +534,7 @@ impl UiCommand {
         let survey = Survey::of(&self.client, &rows).await;
         let offered = Offered {
             open: self.launcher.is_some(),
-            look: self.placement.is_some(),
+            look: self.sight.is_some(),
         };
         let report = survey.report(&rows, names_processes(&listed), offered);
         Ok(CommandOutput::ok(report.into_bytes()))
@@ -667,7 +669,7 @@ impl UiCommand {
     }
 
     fn unreadable_window(&self, op: &str, target: WindowTarget, cause: NoTree) -> CommandError {
-        let looked_at = matches!(target, WindowTarget::Compositor(_)) && self.placement.is_some();
+        let looked_at = matches!(target, WindowTarget::Compositor(_)) && self.sight.is_some();
         let recovery = match (looked_at, cause.needs_setup()) {
             (true, true) => format!("ui look {target} to see it as an image, or {SEE_SETUP}"),
             (true, false) => format!("ui look {target} to see it as an image"),
@@ -974,7 +976,7 @@ impl UiCommand {
     }
 
     async fn look(&self, turn: &TurnContext, args: &[Word]) -> Result<CommandOutput, CommandError> {
-        let placement = self.placement("look")?;
+        let sight = self.sight("look")?;
         let [id] = args else {
             return Err(CommandError::usage("look takes one window", LOOK_USAGE));
         };
@@ -989,8 +991,9 @@ impl UiCommand {
             ));
         }
         let window = self.granted_listed_window(turn, "look", target).await?;
+        let placement = sight.placement.as_ref();
         let shown = placed(placement, "look", &window).await?;
-        let png = look::captured(shown.content).await?;
+        let png = look::captured(sight.display, shown.content).await?;
         if placed(placement, "look", &window).await? != shown {
             return Err(moved_during_capture(&window));
         }
@@ -1021,7 +1024,7 @@ impl UiCommand {
     ) -> Result<CommandOutput, CommandError> {
         let name = op.name();
         let abilities = PointerAbilities {
-            placement: self.placement(name)?,
+            placement: self.sight(name)?.placement.as_ref(),
             pointers: self.pointers(name)?,
         };
         let (seat, args) = self.seat(name, args)?;
@@ -1178,7 +1181,7 @@ impl UiCommand {
     }
 
     fn look_help(&self) -> HelpPart {
-        if self.placement.is_none() {
+        if self.sight.is_none() {
             return HelpPart::default();
         }
         HelpPart {
@@ -1466,6 +1469,24 @@ impl Command for UiCommand {
     }
 }
 
+/// Where the compositor says a window is, and the display server that shows it there.
+#[derive(Debug)]
+struct Sight {
+    placement: Arc<dyn WindowPlacement>,
+    display: DisplayServer,
+}
+
+impl Sight {
+    /// `None` when `compositor` does not say where a window is.
+    fn of(compositor: &Abilities) -> Option<Self> {
+        let placement = compositor.placement.clone()?;
+        Some(Self {
+            placement,
+            display: compositor.display?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PointerAbilities<'a> {
     placement: &'a dyn WindowPlacement,
@@ -1672,6 +1693,23 @@ async fn placed(
             Hint::Try,
             "asking the user to move one of the two",
         ),
+        PlacementError::CoveredByUnlisted => CommandError::failed(
+            format_args!(
+                "{op}: a window that ui windows does not list, such as another app's menu or a \
+                 notification, lies over window {id}, and ui does not capture or click where \
+                 it may be"
+            ),
+            Hint::Try,
+            "again once it has gone, or asking the user to close it",
+        ),
+        PlacementError::OffScreen => CommandError::failed(
+            format_args!(
+                "{op}: part of window {id} is outside the screen, and ui captures and clicks \
+                 only a window that shows whole"
+            ),
+            Hint::Try,
+            "asking the user to move the window back onto the screen",
+        ),
         PlacementError::Compositor(error) => compositor_error(op, &error),
     })
 }
@@ -1742,6 +1780,14 @@ fn shared_point_error(op: &str, error: &PointError) -> CommandError {
             Hint::Check,
             "the compositor connection (see daemon logs)",
         ),
+        PointError::Stopped(WmError::PointerInUse) => CommandError::failed(
+            format_args!(
+                "{op}: the user's own pointer was in use (a button or a modifier key held \
+                 down), where a click sent would be theirs too, so nothing was done"
+            ),
+            Hint::Try,
+            AFTER_POINTER_IN_USE,
+        ),
         PointError::Stopped(error) => CommandError::failed(
             format_args!("{op}: the pointer stopped part-way: {error}"),
             Hint::Try,
@@ -1798,6 +1844,7 @@ fn compositor_error(op: impl Display, error: &WmError) -> CommandError {
             "compositor unresponsive; retry once before assuming it crashed",
         ),
         WmError::KeyboardInUse => (Hint::Try, "again once the user has let go of their keys"),
+        WmError::PointerInUse => (Hint::Try, AFTER_POINTER_IN_USE),
         WmError::Ipc { .. } => (Hint::Check, "compositor connection (see daemon logs)"),
     };
     CommandError::failed(format_args!("{op} failed: {error}"), hint, recovery)

@@ -24,6 +24,11 @@ pub enum WmError {
     #[error("the user's keyboard is in use")]
     KeyboardInUse,
 
+    /// The user's own pointer was in use where a click sent would share its state: a
+    /// button of it or a modifier key stayed down.
+    #[error("the user's pointer is in use")]
+    PointerInUse,
+
     /// The IPC exchange named by `op` failed in transport.
     #[error("{op}: {source}")]
     Ipc {
