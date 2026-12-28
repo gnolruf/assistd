@@ -87,7 +87,8 @@ pub trait HeadlessOutputs: fmt::Debug + Send + Sync + 'static {
     async fn create(&self) -> WmResult<Box<dyn HeadlessOutput>>;
 }
 
-/// An output no monitor shows. It stays until [`unplug`](Self::unplug).
+/// An output no monitor shows. Dropping it removes the output, and the compositor moves
+/// its windows to another one.
 #[async_trait]
 pub trait HeadlessOutput: fmt::Debug + Send + Sync + 'static {
     /// The output as the compositor names it, e.g. `"HEADLESS-1"`.
@@ -96,7 +97,4 @@ pub trait HeadlessOutput: fmt::Debug + Send + Sync + 'static {
     /// Run `command` through the compositor's shell, detached from this process, with
     /// the windows of the process it starts opened on this output.
     async fn exec(&self, command: &ExecCommand) -> WmResult<()>;
-
-    /// Remove the output. The compositor moves its windows to another one.
-    async fn unplug(&self) -> WmResult<()>;
 }

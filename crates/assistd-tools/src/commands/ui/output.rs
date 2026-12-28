@@ -30,15 +30,6 @@ impl OwnOutput {
 
     /// Remove the agent's output, if it has one.
     pub(crate) async fn unplug(&self) {
-        let Some(output) = self.0.lock().await.take() else {
-            return;
-        };
-        if let Err(error) = output.unplug().await {
-            tracing::warn!(
-                target: "assistd::tools",
-                "ui: output {} not unplugged: {error}",
-                output.name()
-            );
-        }
+        self.0.lock().await.take();
     }
 }

@@ -2718,7 +2718,8 @@ output, reads its name back and sets its size; the launch runs behind
 an `assign` and a `for_window` move that match the shell which becomes
 the program, since a user's own `assign` wins over the first. The
 output is the run's, kept on its `TurnContext`, and unplugged when the
-run ends; Sway moves its windows to another output.
+run ends or is cut off: a dropped `HeadlessOutput` queues its name for
+the backend's unplugging task. Sway moves its windows to another output.
 
 A send waits on an open prompt as `press` does. A call cut off while
 it types leaves a note for the model that some keys may have arrived.

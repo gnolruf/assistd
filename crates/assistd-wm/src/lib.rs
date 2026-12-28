@@ -96,17 +96,19 @@ const TERMINAL_CLASSES: &[&str] = &[
     "dev.warp.Warp",
 ];
 
-/// The supervisor task of a backend [`start`] connected.
+/// The tasks of a backend [`start`] connected.
 #[derive(Debug)]
 pub struct WmHandle {
-    supervisor_task: JoinHandle<()>,
+    tasks: Vec<JoinHandle<()>>,
 }
 
 impl WmHandle {
-    /// Awaits the supervisor task. Flip the shutdown watch first or
+    /// Awaits the backend's tasks. Flip the shutdown watch first or
     /// this blocks until the compositor connection drops.
     pub async fn shutdown(self) {
-        let _ = self.supervisor_task.await;
+        for task in self.tasks {
+            let _ = task.await;
+        }
     }
 }
 

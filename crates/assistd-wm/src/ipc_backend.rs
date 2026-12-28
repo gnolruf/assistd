@@ -409,7 +409,13 @@ pub(crate) async fn start_or_disconnected<P: IpcProtocol>(
         own_seat: None,
         own_output: None,
     };
-    (backend, abilities, WmHandle { supervisor_task })
+    (
+        backend,
+        abilities,
+        WmHandle {
+            tasks: vec![supervisor_task],
+        },
+    )
 }
 
 async fn supervise<P: IpcProtocol>(

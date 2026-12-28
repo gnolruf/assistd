@@ -1,10 +1,12 @@
 //! Headless outputs on Sway, and the rules that open a launched program's windows on one.
 
+use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc, watch};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
 use super::SwayIpc;
@@ -24,14 +26,25 @@ pub(super) struct SwayOutputs {
     backend: Arc<IpcBackend<SwayIpc>>,
     /// Held while an output is added, so that the one new name in the list is its name.
     adding: Mutex<()>,
+    /// Takes the name of each output dropped, which the unplugging task removes.
+    dropped: mpsc::UnboundedSender<String>,
 }
 
 impl SwayOutputs {
-    pub(super) fn new(backend: Arc<IpcBackend<SwayIpc>>) -> Self {
-        Self {
+    /// The outputs of `backend`, and the task that unplugs each one dropped until
+    /// `shutdown`.
+    pub(super) fn start(
+        backend: Arc<IpcBackend<SwayIpc>>,
+        shutdown: watch::Receiver<bool>,
+    ) -> (Self, JoinHandle<()>) {
+        let (dropped, names) = mpsc::unbounded_channel();
+        let unplugging = tokio::spawn(unplug_dropped(Arc::clone(&backend), names, shutdown));
+        let outputs = Self {
             backend,
             adding: Mutex::new(()),
-        }
+            dropped,
+        };
+        (outputs, unplugging)
     }
 
     async fn names(&self) -> WmResult<Vec<String>> {
@@ -72,15 +85,11 @@ impl HeadlessOutputs for SwayOutputs {
         let output = SwayOutput {
             backend: Arc::clone(&self.backend),
             name: self.added_since(&before).await?,
+            dropped: self.dropped.clone(),
         };
         let (width, height) = SIZE;
         let sized = format!("output {} resolution {width}x{height}", output.name);
-        if let Err(error) = self.backend.run_command(None, &sized).await {
-            if let Err(left) = output.unplug().await {
-                tracing::warn!(target: "assistd::wm", "output {} left behind: {left}", output.name);
-            }
-            return Err(error);
-        }
+        self.backend.run_command(None, &sized).await?;
         Ok(Box::new(output))
     }
 }
@@ -89,6 +98,15 @@ impl HeadlessOutputs for SwayOutputs {
 struct SwayOutput {
     backend: Arc<IpcBackend<SwayIpc>>,
     name: String,
+    dropped: mpsc::UnboundedSender<String>,
+}
+
+impl Drop for SwayOutput {
+    fn drop(&mut self) {
+        if let Err(left) = self.dropped.send(mem::take(&mut self.name)) {
+            tracing::warn!(target: "assistd::wm", "output {} left plugged in", left.0);
+        }
+    }
 }
 
 #[async_trait]
@@ -102,11 +120,27 @@ impl HeadlessOutput for SwayOutput {
             .run_command(None, &format_exec_on(&self.name, command))
             .await
     }
+}
 
-    async fn unplug(&self) -> WmResult<()> {
-        self.backend
-            .run_command(None, &format!("output {} unplug", self.name))
-            .await
+/// Unplug each output whose name arrives on `dropped`, until `shutdown` finds none waiting.
+async fn unplug_dropped(
+    backend: Arc<IpcBackend<SwayIpc>>,
+    mut dropped: mpsc::UnboundedReceiver<String>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        let name = tokio::select! {
+            biased;
+            name = dropped.recv() => name,
+            _ = shutdown.wait_for(|stop| *stop) => None,
+        };
+        let Some(name) = name else {
+            return;
+        };
+        let unplug = format!("output {name} unplug");
+        if let Err(error) = backend.run_command(None, &unplug).await {
+            tracing::warn!(target: "assistd::wm", "output {name} not unplugged: {error}");
+        }
     }
 }
 

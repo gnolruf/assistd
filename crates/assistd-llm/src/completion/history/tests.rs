@@ -787,6 +787,27 @@ async fn a_long_tool_loop_folds_its_oldest_steps_into_the_summary_and_a_call_log
 }
 
 #[tokio::test]
+async fn a_tool_loop_is_folded_when_summarizing_the_earlier_turns_alone_would_barely_fit() {
+    let (chat, model) = spec(3000, 10_000);
+    let summary_bytes = chat.summary_target_tokens.get() as usize * 4;
+    let mut c = History::new("sys".into());
+    c.push_user("old question".into());
+    c.push_assistant("x".repeat(summary_bytes * 2));
+    c.push_user("current question".into());
+    while !c.exceeds_budget(&chat, &model) {
+        push_tool_steps(&mut c, 1);
+    }
+
+    let fake = FakeSummarizer::new("s".repeat(summary_bytes));
+    let c = compact(c, &fake, &chat, &model).await;
+
+    assert!(
+        !earlier_steps(&c.messages[1]).is_empty(),
+        "the loop's oldest steps must be folded too"
+    );
+}
+
+#[tokio::test]
 async fn replaying_a_tool_loop_compacted_mid_turn_renders_what_the_model_saw() {
     let mut c = History::new("sys".into());
     c.push_user("only question".into());

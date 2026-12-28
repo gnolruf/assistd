@@ -114,9 +114,9 @@ draws its own title bar has none, then cannot get the seat's focus.
 A window the model launches with `ui open` goes to a headless output
 that it adds for the turn (`HEADLESS-1`, then `HEADLESS-2`, ...), 1280
 by 800, which no monitor shows. The output is unplugged when the turn
-ends, and Sway moves its windows to a workspace on your monitor. A
-`bar` with no `output` line draws on every output, the headless one
-too; name yours to keep the bar off it:
+ends or is stopped, and Sway moves its windows to a workspace on your
+monitor. A `bar` with no `output` line draws on every output, the
+headless one too; name yours to keep the bar off it:
 
 ```sway
 bar {
