@@ -146,7 +146,7 @@ impl IpcProtocol for SwayIpc {
         })
     }
 
-    fn collect_windows(tree: &Node) -> Vec<Window> {
+    async fn windows(tree: &Node) -> Vec<Window> {
         let mut windows = Vec::new();
         collect_windows(tree, None, &mut windows);
         windows
@@ -291,7 +291,8 @@ mod tests {
         let tree: Node = serde_json::from_value(node(1, "root", "root", &[workspace]))
             .expect("tree fixture deserializes");
 
-        let windows = SwayIpc::collect_windows(&tree);
+        let mut windows = Vec::new();
+        collect_windows(&tree, None, &mut windows);
 
         let listed: Vec<_> = windows
             .iter()

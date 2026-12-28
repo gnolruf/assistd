@@ -76,7 +76,7 @@ flowchart TB
 | `assistd-tools`  | `Tool` and `Command` traits, registries, `RunTool`, all built-in commands, policy gates.             | `accessibility`, `config`, `embed`, `memory`, `ipc`, `search`, `wm`, `utils`     |
 | `assistd-utils`  | Shared helpers: backoff + `RestartPolicy`, the `backlog` loop that drains stored rows lacking their result, the allowlist of environment variables a child may inherit, tilde expansion, `human_size`, Hugging Face file IDs, binary-content sniffing, non-blocking regular-file open, size-capped HTTP body reads, public-address classification and the `FilteredResolver` that drops non-public DNS answers, `find_program` (a `PATH` lookup that says why a program cannot be run), the chat-template token list and its neutraliser for text and JSON, terminal-safe escaping of daemon-supplied text, child-output line forwarding, `/proc` listener ownership, `ProcessGroup`, `ReadinessCell` for subsystems that start in the background, the `ChildServer` supervisor, and the `pipe_worker` supervisor and pending-reply map the extraction and voice workers run under. | none                                                                             |
 | `assistd-voice`  | `VoiceInput` (Parakeet STT, Silero VAD and wake-phrase keyword spotting through sherpa-onnx) + `VoiceOutput` (sherpa-onnx TTS, played through rodio) + per-sentence `SpeakDecision` + the Hugging Face downloader that caches their models, run in a supervised `voice-worker` child behind daemon-side proxies. | `config`, `ipc`, `utils`                                                         |
-| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Input`, `OwnSeat`, `HeadlessOutputs`, `WindowPlacement`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, a virtual keyboard from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`), and on Sway a seat and a headless output for the agent alone. | `config`, `utils`                                                                |
+| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Keyboards`, `Pointers`, `OwnSeat`, `HeadlessOutputs`, `WindowPlacement`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, a virtual keyboard and pointer from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`), a keyboard over XTEST from an X server (`x11rb`), and on Sway a seat and a headless output for the agent alone. | `config`, `utils`                                                                |
 
 `utils` sits at the bottom with no internal dependencies; `config`
 and `ipc` build only on it, and most other crates build on those
@@ -2271,8 +2271,9 @@ ended, and the next sentence reopens the device. Tunables live in
 What a compositor can do differs from one to the next, so each ability
 is a trait of its own: `WindowControl` (list, focus, move, resize,
 layout), `Launcher` (start a program through the compositor),
-`FocusReport` (which window has focus, and where it is), `Input`
-(a keyboard and a pointer on the user's seat) and `WindowPlacement`
+`FocusReport` (which window has focus, and where it is), `Keyboards`
+and `Pointers` (a keyboard, and a pointer, on the user's seat) and
+`WindowPlacement`
 (where a window's content is, while nothing covers it). `start`
 returns an `Abilities` value holding one `Option<Arc<dyn …>>` per
 ability, with the compositor's name and the display server. Code that
@@ -2307,14 +2308,22 @@ stream under a supervisor that reconnects with backoff. While it is
 down, their calls fail with `WmError::Disconnected` and the tools say
 the compositor is not connected.
 
-`Input` is the one ability no compositor is named for. `start` asks
-the Wayland registry, and the ability is present when it advertises
-both `zwp_virtual_keyboard_manager_v1` and
-`zwlr_virtual_pointer_manager_v1` (the pointer is only looked for; no
-pointer device is made yet). The Wayland client is behind the
-`wayland` feature, which links `libxkbcommon`.
+i3's tree names no process, so its backend asks the X server for the
+process of each window it lists, through the X-Resource extension,
+which the server answers from the client's connection. A window keeps
+`pid: None` when the server cannot be asked.
 
-`Input::keyboard` opens a connection of its own and makes one
+`Keyboards` and `Pointers` are the abilities no compositor is named
+for: `start` asks the display server. On Wayland both are present when
+the registry advertises both `zwp_virtual_keyboard_manager_v1` and
+`zwlr_virtual_pointer_manager_v1`, and neither when it advertises one
+alone. The Wayland client is behind the `wayland` feature, which links
+`libxkbcommon`. On X11 `Keyboards` is present when the server has the
+XTEST and XKB extensions and `xkbcomp` is installed; there is no
+pointer there. The X11 client is `x11rb`, behind the `x11` feature,
+which the `i3` feature takes.
+
+On Wayland `Keyboards::keyboard` opens a connection of its own and makes one
 `zwp_virtual_keyboard_v1` on the first seat the compositor lists,
 which is the user's. A `Keyboard` types a text or strikes one `Chord`
 (ctrl, alt and shift with one key; the logo key is left to the
@@ -2336,6 +2345,29 @@ goes through several such keymaps. The private keymap stays loaded for
 the texts that follow, and the next chord puts the seat keymap back.
 `type_text` asks its caller before each key whether it may still be
 sent, and returns how many were.
+
+On X11 a keyboard is a connection to the server, and its keys go out
+through XTEST. They reach a window through the server's core keyboard,
+so there is no device with a state of its own: the modifiers held, the
+locks and the layout are the user's. Each call reads the server's
+keymap as text (`xkbcomp $DISPLAY -`) and waits for the keyboard to be
+at rest, with no key down and no modifier latched. The key for a
+character is found by trying the keymap against the modifiers the
+server reports locked and the layout it is in (`xkbcommon`), so with
+Caps Lock on shift is held for a lower-case letter and not for a
+capital. Only the active layout is typed in and the layout is never
+switched: a character it has no key for fails as untypable before
+anything is sent. A chord that holds ctrl or alt is looked up as if
+Caps Lock were off, since shift held to undo the lock would make it
+another shortcut. The modifier keys are the ones the keymap says hold
+one modifier while down and leave nothing behind, which a lock key
+does not. Before each key the server is asked again, and the key goes
+out, its modifiers pressed and released around it in one write, only
+while the keyboard is at rest in the state its key was chosen for: a
+letter sent while the user holds a modifier would be struck with it,
+and run the binding their window manager has on the two. A call that
+finds the keyboard in use for two seconds fails with
+`WmError::KeyboardInUse`.
 
 ### Accessibility (`assistd-accessibility`)
 
@@ -2391,8 +2423,8 @@ that holds the user's memories gets a report of it, not the text. The main
 agent's prompt says so and sends work in a desktop app to `desktop`, with a
 brief that names the app and the goal. It reads and acts through the accessibility bus, which
 works the same on every compositor. Where the compositor has the
-`Input` ability it also types, and its help lists `type` and `key`
-only there; it moves no pointer.
+`Keyboards` ability it also types, and its help lists `type` and `key`
+only there.
 
 `ui` acts as the user, outside the sandbox, so the user grants each app
 before its windows are read. The first `ui tree` of an app in a turn
@@ -2430,13 +2462,12 @@ turn's end cuts the wait off, the result says a prompt was open.
 
 `ui windows` lists the windows as an id, the app, whether a tree can
 be read, and the title. Where the compositor lists windows with their
-process ids (Sway), the list is the compositor's and the id is the one
-`wm` uses; a window is joined to the frame of the app in the same
+process ids (Sway, and i3 through the X server), the list is the
+compositor's and the id is the one `wm` uses; a window is joined to the frame of the app in the same
 process: the only frame when the process has that one window, else the
-one frame whose name is the window's title. Where it does not (i3,
-whose tree names no process, and every session without window
-control), the list is the frames the apps publish, and an id is
-`<pid>:<index>`.
+one frame whose name is the window's title. Where it does not (every
+session without window control), the list is the frames the apps
+publish, and an id is `<pid>:<index>`.
 
 Whether an app publishes a tree depends on how the session and the app
 were started, and an app that publishes none is simply absent from the
@@ -2573,10 +2604,14 @@ theirs. The compositor's `FocusReport::keyboard_focus` is the other,
 where there is a focus report: it is asked of the compositor on every
 call (Sway reads the tree; the snapshot its events keep does not move
 when something that is no window takes the keyboard), and it must name
-the window (Sway) or its process (Hyprland). No focused window means
+the window (Sway, i3) or its process (Hyprland). No focused window means
 no target has the focus. A launcher on a layer-shell surface fails
 both reports, and an X11 override-redirect window, which Sway's tree
-does not show, fails `active`. A text stops at the first key that would
+does not show, fails `active`. On i3 a launcher or a screen locker
+takes the keyboard with a grab, and XTEST keys go to whoever holds it;
+i3's tree goes on showing the window as focused, and the window's
+`active` state drops for as long as the grab lasts, in Firefox and in
+GTK 4, so the two reports together still stop the send. A text stops at the first key that would
 go elsewhere, and the result says how many were sent. And the focus is
 the user's to have back: where the compositor moves focus on request,
 the window is focused for each send and the window that had the focus
@@ -2622,7 +2657,8 @@ its longer side is 1000, put at the top left, and the rest filled with
 grey. The model gives a position now in pixels of the image and now in
 thousandths of a side, sometimes one on each axis; in a square of 1000
 the two are the same number. `ui click <window> <x> <y>` and
-`ui scroll` take such a position, and one in the grey is refused. The
+`ui scroll` take such a position, and one in the grey is refused; they
+are offered where the compositor has `Pointers` as well. The
 result of `look` says
 where the window ends in the image. A position holds only for what the
 agent saw: the window must have been looked at in the turn

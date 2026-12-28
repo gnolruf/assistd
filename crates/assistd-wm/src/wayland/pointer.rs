@@ -65,6 +65,7 @@ impl VirtualPointer {
     }
 
     /// Press and release the left button where the pointer is.
+    #[cfg(feature = "sway")]
     pub(crate) fn click(&self) -> WmResult<()> {
         self.press(ButtonState::Pressed)?;
         self.press(ButtonState::Released)

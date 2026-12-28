@@ -1,14 +1,31 @@
-//! Any X11 window manager through `xdotool`, which reads the active window
-//! every one of them publishes. It gives the focus report, where installed,
-//! and nothing else.
+//! Any X11 session: the focus report `xdotool` reads from the active window every window
+//! manager publishes, and with the `x11` feature a keyboard over XTEST and the process
+//! behind a window.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
 use crate::{
-    Abilities, DisplayServer, FocusReport, FocusedWindowContext, Rect, WindowId, WmResult, query,
+    Abilities, Ability, DisplayServer, FocusReport, FocusedWindowContext, Rect, WindowId, WmResult,
+    query,
 };
+
+#[cfg(feature = "x11")]
+mod keyboard;
+#[cfg(feature = "x11")]
+mod keys;
+#[cfg(feature = "i3")]
+mod owners;
+#[cfg(feature = "x11")]
+mod server;
+
+#[cfg(feature = "x11")]
+pub(crate) use keyboard::keyboards;
+#[cfg(feature = "i3")]
+pub(crate) use owners::window_owners;
+#[cfg(feature = "x11")]
+pub use server::X11Failure;
 
 const XDOTOOL: &str = "xdotool";
 
@@ -41,7 +58,7 @@ struct ActiveWindow {
 
 pub(crate) fn abilities() -> Abilities {
     let focus: Option<Arc<dyn FocusReport>> =
-        query::installed(XDOTOOL).then(|| Arc::new(XdotoolFocus) as _);
+        query::installed(XDOTOOL, Ability::FocusReport).then(|| Arc::new(XdotoolFocus) as _);
     Abilities {
         focus,
         ..Abilities::bare("this X11 session", Some(DisplayServer::X11))

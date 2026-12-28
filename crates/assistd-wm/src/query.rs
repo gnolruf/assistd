@@ -6,17 +6,18 @@ use std::process::Stdio;
 use assistd_utils::program::find_program;
 use tokio::process::Command;
 
-use crate::{WM_IPC_TIMEOUT, WmError, WmResult};
+use crate::{Ability, WM_IPC_TIMEOUT, WmError, WmResult};
 
-/// Whether `binary` is on `PATH` for this user to run. Logs why when it is not.
-pub(crate) fn installed(binary: &'static str) -> bool {
+/// Whether `binary` is on `PATH` for this user to run. Logs why when it is not, and
+/// that the session has no `ability` without it.
+pub(crate) fn installed(binary: &'static str, ability: Ability) -> bool {
     let path = std::env::var_os("PATH").unwrap_or_default();
     match find_program(Path::new(binary), &path) {
         Ok(_) => true,
         Err(e) => {
             tracing::info!(
                 target: "assistd::wm",
-                "{binary}: {e}; the session has no focus report without it"
+                "{binary}: {e}; the session has no {ability} without it"
             );
             false
         }

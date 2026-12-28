@@ -19,6 +19,11 @@ pub enum WmError {
     #[error("IPC timed out after {0:?}")]
     Timeout(Duration),
 
+    /// The user's own keyboard was in use where a key sent would share its state: a key
+    /// stayed down on it, or a lock or its layout changed while keys were being sent.
+    #[error("the user's keyboard is in use")]
+    KeyboardInUse,
+
     /// The IPC exchange named by `op` failed in transport.
     #[error("{op}: {source}")]
     Ipc {
@@ -41,6 +46,10 @@ pub enum TransportError {
     #[cfg(feature = "wayland")]
     #[error(transparent)]
     Wayland(#[from] crate::wayland::WaylandFailure),
+
+    #[cfg(feature = "x11")]
+    #[error(transparent)]
+    X11(#[from] crate::x11::X11Failure),
 }
 
 impl WmError {

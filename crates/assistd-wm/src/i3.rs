@@ -1,5 +1,6 @@
 //! i3 IPC protocol over `tokio-i3ipc`: one socket serves commands, a
 //! second feeds the event stream that keeps the focus snapshot current.
+//! The X server names the process of each window, which i3 does not.
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
@@ -13,7 +14,7 @@ use crate::ipc_backend::{IpcEvent, IpcProtocol, NodeIdentity, OpLabels};
 use crate::snapshot::WindowChangeKind;
 use crate::{
     DisplayServer, OutputInfo, Rect, TransportError, Window, WindowId, WmError, WmResult,
-    WorkspaceInfo,
+    WorkspaceInfo, x11,
 };
 
 pub(crate) struct I3Ipc;
@@ -136,9 +137,20 @@ impl IpcProtocol for I3Ipc {
         })
     }
 
-    fn collect_windows(tree: &reply::Node) -> Vec<Window> {
-        let mut windows = Vec::new();
-        collect_windows(tree, None, &mut windows);
+    async fn windows(tree: &reply::Node) -> Vec<Window> {
+        let mut listed = Vec::new();
+        collect_windows(tree, None, &mut listed);
+        let (x_windows, mut windows): (Vec<u32>, Vec<Window>) = listed.into_iter().unzip();
+        match x11::window_owners(x_windows).await {
+            Ok(owners) => {
+                for (window, owner) in windows.iter_mut().zip(owners) {
+                    window.pid = owner;
+                }
+            }
+            Err(error) => {
+                tracing::debug!(target: "assistd::wm", "i3 windows listed without their processes: {error}");
+            }
+        }
         windows
     }
 }
@@ -166,27 +178,33 @@ fn focus_change(window: &WindowData) -> Option<IpcEvent> {
     ))
 }
 
-fn collect_windows(node: &reply::Node, parent_workspace: Option<&str>, out: &mut Vec<Window>) {
+/// Each window below `node`, after the id the X server knows it by.
+fn collect_windows(
+    node: &reply::Node,
+    parent_workspace: Option<&str>,
+    out: &mut Vec<(u32, Window)>,
+) {
     let workspace = if matches!(node.node_type, reply::NodeType::Workspace) {
         node.name.as_deref()
     } else {
         parent_workspace
     };
 
-    if node.window.is_some()
+    if let Some(x_window) = node.window.and_then(|window| u32::try_from(window).ok())
         && let Some(id) = WindowId::new(node.id as u64)
     {
         let (app, title) = match node.window_properties.as_ref() {
             Some(props) => (props.class.clone(), props.title.clone()),
             None => (None, None),
         };
-        out.push(Window {
+        let window = Window {
             id,
             app,
             title,
             workspace: workspace.map(str::to_string),
             pid: None,
-        });
+        };
+        out.push((x_window, window));
     }
 
     for child in I3Ipc::children(node) {

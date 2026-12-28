@@ -72,7 +72,8 @@ impl StubWm {
             placement: None,
             launcher: Some(self.clone()),
             focus: Some(self.clone()),
-            input: None,
+            keyboards: None,
+            pointers: None,
             own_seat: None,
             own_output: None,
         }

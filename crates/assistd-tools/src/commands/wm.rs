@@ -582,6 +582,7 @@ fn hint_for(err: &WmError) -> (Hint, &'static str) {
             Hint::Note,
             "compositor unresponsive; retry once before assuming it crashed",
         ),
+        WmError::KeyboardInUse => (Hint::Try, "again once the user has let go of their keys"),
         WmError::Ipc { .. } => (Hint::Check, "compositor connection (see daemon logs)"),
     }
 }

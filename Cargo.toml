@@ -98,6 +98,7 @@ wayland-client = "0.31"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 xkbcommon = { version = "0.9", default-features = false }
+x11rb = { version = "0.14", features = ["res", "xkb", "xtest"] }
 url = { version = "2", features = ["serde"] }
 oauth2 = { version = "5", default-features = false }
 http = "1"

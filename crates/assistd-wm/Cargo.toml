@@ -6,8 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["i3", "sway", "wayland"]
-i3 = ["dep:tokio-i3ipc"]
+default = ["i3", "sway", "wayland", "x11"]
+i3 = ["dep:tokio-i3ipc", "x11"]
 sway = ["dep:swayipc-async"]
 wayland = [
     "dep:rustix",
@@ -16,6 +16,7 @@ wayland = [
     "dep:wayland-protocols-wlr",
     "dep:xkbcommon",
 ]
+x11 = ["dep:x11rb", "dep:xkbcommon"]
 
 [dependencies]
 assistd-config = { workspace = true }
@@ -33,6 +34,7 @@ tracing = { workspace = true }
 wayland-client = { workspace = true, optional = true }
 wayland-protocols-misc = { workspace = true, optional = true }
 wayland-protocols-wlr = { workspace = true, optional = true }
+x11rb = { workspace = true, optional = true }
 xkbcommon = { workspace = true, optional = true }
 
 [dev-dependencies]
