@@ -2373,35 +2373,34 @@ A pointer on X11 is a connection too, and the pointer it moves is the
 server's core pointer, the user's. A click is a motion to the position
 on the root window, a press and a release, sent in one write with no
 wait between them, so the button is never down when a call is cut off
-or the daemon stops; Firefox and GTK 4 both take such a click. A notch
-of the wheel is a press and release of button 4 to 7, each press
-delayed four milliseconds by the server itself (XTEST's own delay),
-since an app reads notches with no time between them as fewer. Before
-a write the server is asked for the buttons and modifiers held: a
-click sent while the user holds a button releases it for them, and one
-sent while they hold a modifier arrives with it. A call that finds the
-pointer in use for two seconds fails with `WmError::PointerInUse`,
-with nothing sent. A grab of the pointer is not looked for. GTK 3 and
-GTK 4 hold one for as long as a menu of theirs is open, so a pointer
-that waited for none could never choose from a menu it opened, and
-the server does not say whose a grab is. Under another program's grab
-the click goes to that program, at a position outside its windows,
-which closes its menu as the user's own click there would.
+or the daemon stops. A notch of the wheel is a press and release of
+button 4 to 7, each press delayed four milliseconds by the server
+itself (XTEST's own delay), since an app reads notches with no time
+between them as fewer. Before a write the server is asked for the
+buttons and modifiers held: a click sent while the user holds a button
+releases it for them, and one sent while they hold a modifier arrives
+with it. A call that finds the pointer in use for two seconds fails
+with `WmError::PointerInUse`, with nothing sent. A grab of the pointer
+is not looked for. GTK 3 and GTK 4 hold one for as long as a menu of
+theirs is open, so a pointer that waited for none could never choose
+from a menu it opened, and the server does not say whose a grab is.
+Under another program's grab the click goes to that program, at a
+position outside its windows, which closes its menu as the user's own
+click there would.
 
 `WindowPlacement` on i3 takes the rectangle of a window's content from
-i3's tree, which matches the X server's geometry in every layout, and
-asks the X server whether the window shows whole. The tree cannot
-say: it lists no menu, launcher or notification, and in a tabbed or
-stacked container the tab behind has the rectangle of the one in
-front and is mapped like it. The server's children of the root window
-are its stacking order, bottom to top, and a compositing manager
-leaves the list as it is. A window is covered when a mapped child of
-the root above its own frame shares a pixel with its content and was
-made by another client; one its own client made, a menu it opened, is
-part of what the app shows. The cover is reported as the i3 window
-its frame holds, or as an unlisted one. A window that is unmapped has
-no placement, and neither has one that reaches past the screen, where
-a capture would be cut and a click would land on the edge.
+i3's tree and asks the X server whether the window shows whole. The
+tree cannot say: it lists no menu, launcher or notification, and in a
+tabbed or stacked container the tab behind has the rectangle of the
+one in front and is mapped like it. The server's children of the root
+window are its stacking order, bottom to top. A window is covered when
+a mapped child of the root above its own frame shares a pixel with its
+content and was made by another client; one its own client made, a
+menu it opened, is part of what the app shows. The cover is reported
+as the i3 window its frame holds, or as an unlisted one. A window that
+is unmapped has no placement, and neither has one that reaches past
+the screen, where a capture would be cut and a click would land on the
+edge.
 
 ### Accessibility (`assistd-accessibility`)
 

@@ -98,7 +98,6 @@ impl Server {
         Ok(true)
     }
 
-    /// Press `button` once the server has waited `pause_ms`, and release it at once.
     fn press_and_release(&self, button: u8, pause_ms: u32) -> Result<(), X11Failure> {
         self.connection.xtest_fake_input(
             BUTTON_PRESS_EVENT,
@@ -140,7 +139,6 @@ fn root_position(at: LayoutPoint) -> WmResult<(i16, i16)> {
     Ok((coordinate(at.x)?, coordinate(at.y)?))
 }
 
-/// The button an X server takes one notch of the wheel as.
 fn wheel_button(direction: ScrollDirection) -> u8 {
     match direction {
         ScrollDirection::Up => 4,

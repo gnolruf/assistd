@@ -67,7 +67,6 @@ fn collect_clients<'a>(node: &'a Node, clients: &mut Vec<(u32, &'a Node)>) {
     }
 }
 
-/// Whether every pixel of `inner` is one of `outer`.
 fn holds(outer: Rect, inner: Rect) -> bool {
     let end = |from: i32, length: u32| i64::from(from) + i64::from(length);
     outer.x <= inner.x

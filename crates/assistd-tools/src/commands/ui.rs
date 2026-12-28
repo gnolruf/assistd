@@ -1469,7 +1469,6 @@ impl Command for UiCommand {
     }
 }
 
-/// Where the compositor says a window is, and the display server that shows it there.
 #[derive(Debug)]
 struct Sight {
     placement: Arc<dyn WindowPlacement>,
@@ -1477,7 +1476,6 @@ struct Sight {
 }
 
 impl Sight {
-    /// `None` when `compositor` does not say where a window is.
     fn of(compositor: &Abilities) -> Option<Self> {
         let placement = compositor.placement.clone()?;
         Some(Self {

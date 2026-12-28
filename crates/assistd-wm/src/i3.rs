@@ -160,7 +160,6 @@ impl IpcProtocol for I3Ipc {
     }
 }
 
-/// Start the i3 backend, and hand out its abilities.
 pub(crate) async fn start(shutdown: watch::Receiver<bool>) -> (Abilities, Option<WmHandle>) {
     let (backend, mut abilities, handle) =
         ipc_backend::start_or_disconnected(I3Ipc, shutdown).await;
