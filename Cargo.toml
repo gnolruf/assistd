@@ -58,6 +58,7 @@ uuid = { version = "1.23.1", features = ["v4"] }
 async-trait = "0.1"
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "json", "query"] }
 rustix = { version = "1", features = ["event", "fs", "stdio", "process"] }
+reis = "0.7.1"
 command-fds = { version = "0.3.3", features = ["tokio"] }
 procfs = { version = "0.18", default-features = false }
 dirs = "7"

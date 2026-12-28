@@ -21,13 +21,17 @@ mod i3;
 mod input;
 #[cfg(any(feature = "i3", feature = "sway"))]
 mod ipc_backend;
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(any(feature = "portal", feature = "wayland", feature = "x11"))]
 mod keysym;
 mod own;
 mod placement;
+#[cfg(feature = "portal")]
+mod portal;
 mod query;
 #[cfg(any(feature = "i3", feature = "sway"))]
 pub(crate) mod snapshot;
+#[cfg(any(feature = "portal", feature = "x11"))]
+mod strokes;
 #[cfg(feature = "sway")]
 mod sway;
 #[cfg(feature = "wayland")]
@@ -42,6 +46,8 @@ pub use input::{
 };
 pub use own::{HeadlessOutput, HeadlessOutputs, OwnSeat, SeatDevices, SeatError};
 pub use placement::{Placement, PlacementError, WindowPlacement};
+#[cfg(feature = "portal")]
+pub use portal::PortalFailure;
 #[cfg(feature = "wayland")]
 pub use wayland::WaylandFailure;
 #[cfg(feature = "x11")]
@@ -570,7 +576,7 @@ pub async fn start(
     (with_input(abilities).await, handle)
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(any(feature = "portal", feature = "wayland", feature = "x11"))]
 async fn with_input(mut abilities: Abilities) -> Abilities {
     #[cfg(feature = "wayland")]
     if abilities.display == Some(DisplayServer::Wayland)
@@ -578,6 +584,10 @@ async fn with_input(mut abilities: Abilities) -> Abilities {
     {
         abilities.keyboards = Some(keyboards);
         abilities.pointers = Some(pointers);
+    }
+    #[cfg(feature = "portal")]
+    if abilities.display == Some(DisplayServer::Wayland) && abilities.keyboards.is_none() {
+        abilities.keyboards = portal::keyboards().await;
     }
     #[cfg(feature = "x11")]
     if abilities.display == Some(DisplayServer::X11) {
@@ -590,7 +600,7 @@ async fn with_input(mut abilities: Abilities) -> Abilities {
     abilities
 }
 
-#[cfg(not(any(feature = "wayland", feature = "x11")))]
+#[cfg(not(any(feature = "portal", feature = "wayland", feature = "x11")))]
 fn with_input(abilities: Abilities) -> std::future::Ready<Abilities> {
     std::future::ready(abilities)
 }

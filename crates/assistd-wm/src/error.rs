@@ -29,6 +29,11 @@ pub enum WmError {
     #[error("the user's pointer is in use")]
     PointerInUse,
 
+    /// The user said no in the desktop's own dialog, which a session through its portal
+    /// opens with, or left it unanswered.
+    #[error("the user did not allow it in the desktop's dialog")]
+    Declined,
+
     /// The IPC exchange named by `op` failed in transport.
     #[error("{op}: {source}")]
     Ipc {
@@ -43,6 +48,10 @@ pub enum WmError {
 pub enum TransportError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
+
+    #[cfg(feature = "portal")]
+    #[error(transparent)]
+    Portal(#[from] crate::portal::PortalFailure),
 
     #[cfg(feature = "sway")]
     #[error(transparent)]
