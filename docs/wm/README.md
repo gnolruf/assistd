@@ -35,10 +35,10 @@ does.
 
 | Session | Window control | Launching | Focus report | Keyboard input | Pointer input | Own seat and output | Window rectangles |
 |---|---|---|---|---|---|---|---|
-| i3 | yes | yes | yes | yes, through XTEST | no | no | no |
+| i3 | yes | yes | yes | yes, through XTEST | yes, through XTEST | no | yes |
 | Sway | yes | yes | yes | yes | yes | yes | yes |
 | Hyprland | no | no | yes, through `hyprctl` | yes | yes | no | no |
-| Another X11 window manager | no | no | yes, with `xdotool` installed | yes, through XTEST | no | no | no |
+| Another X11 window manager | no | no | yes, with `xdotool` installed | yes, through XTEST | yes, through XTEST | no | no |
 | Another Wayland compositor | no | no | no | where it offers the protocols | where it offers the protocols | no | no |
 
 The first three are the values of `compositor.type`, which `auto`
@@ -52,9 +52,9 @@ both are there when the compositor advertises both
 as Sway, Hyprland and the other wlroots compositors (river, labwc) do,
 and GNOME and KDE do not.
 `wayland-info | grep virtual` shows what yours advertises.
-On X11 the keyboard is there when the server has the XTEST and XKB
-extensions, as Xorg has, and `xkbcomp` is installed, which every X
-server package brings. There is no pointer on X11 yet.
+On X11 both are there when the server has the XTEST and XKB
+extensions, as Xorg has. The keyboard also needs `xkbcomp` installed,
+which every X server package brings.
 
 A keyboard on X11 is your own keyboard as far as the server can tell:
 it has no modifiers, locks or layout but yours. So the model types only
@@ -64,6 +64,15 @@ since a letter sent while you hold `$mod` would run your i3 binding,
 and gives up after two seconds of that. A launcher or a screen locker
 that takes the keyboard stops it too: the window it was typing into is
 no longer the active one.
+
+A pointer on X11 is your own pointer in the same way: it jumps to where
+the model points, and a button or a modifier you hold is held for its
+click too. So nothing is clicked or scrolled while you hold a mouse
+button, which a click of the model's would let go of for you, or a
+modifier key, which would make it a shift-click or your `$mod` drag.
+It waits two seconds for you to let go, then gives up. A program that
+has taken the pointer, as a launcher or another app's open menu has,
+gets the click as it would get yours, and closes.
 
 - **Window control** is `wm list`, `focus`, `move`, `resize`,
   `workspaces`, `outputs` and `layout`.
@@ -82,8 +91,8 @@ no longer the active one.
 - **Window rectangles** is the compositor saying where on the screen a
   window is and whether another lies over it. With it `ui look` shows
   the model one window as an image, cut to that window, and `ui click`
-  and `ui scroll` act at a position in the image. Only Sway can cut to
-  a window so far; elsewhere the three are not offered.
+  and `ui scroll` act at a position in the image. Sway and i3 can cut
+  to a window; elsewhere the three are not offered.
 
 `screenshot` of the whole screen or of one monitor needs none of
 these: it runs `maim` on X11 and `grim` on Wayland.
@@ -96,14 +105,18 @@ session it lists the windows the apps publish themselves, as
 
 `ui look` is for a window that publishes nothing to read, or draws
 what matters on a canvas: a game, or a browser started without
-accessibility. It runs `grim` on the window's rectangle, needs a model
-with a vision encoder, and is behind the same yes for the app as a
-read. A terminal is refused as it is everywhere in `ui`. A window is
-looked at and clicked only while an output shows it and no other
-window lies over it, so no other window's content is attached or
-clicked. The compositor's tree does not list a bar, a launcher or a
-notification: one drawn over the window is in the image. No key
-reaches a window that cannot be read.
+accessibility. It runs `grim` on the window's rectangle, or `maim` on
+X11, needs a model with a vision encoder, and is behind the same yes
+for the app as a read. A terminal is refused as it is everywhere in
+`ui`. A window is looked at and clicked only while an output shows it
+and no other window lies over it, so no other window's content is
+attached or clicked. Sway's tree does not list a bar, a launcher or a
+notification: one drawn over the window is in the image. On i3 the X
+server is asked what it stacks over the window, which holds those too:
+a menu or a notification of another program over any part of the
+window refuses the look and the click until it has gone, and a menu
+the window's own app opened is part of what it shows. No key reaches
+a window that cannot be read.
 
 With keyboard input, `ui type` and `ui key` send keys from a virtual
 keyboard. On Sway it is on a seat of the model's own, so the keys go to

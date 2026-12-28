@@ -113,10 +113,14 @@ draws its own title bar has none, then cannot get the seat's focus.
 
 A window the model launches with `ui open` goes to a headless output
 that it adds for the turn (`HEADLESS-1`, then `HEADLESS-2`, ...), 1280
-by 800, which no monitor shows. The output is unplugged when the turn
-ends, and Sway moves its windows to a workspace on your monitor. A
-`bar` with no `output` line draws on every output, the headless one
-too; name yours to keep the bar off it:
+by 800, which no monitor shows. When the turn ends or is stopped the
+windows on that output are closed, as your own close binding would
+close them, and the output is unplugged. A window that has not closed
+within three seconds, as one asking about unsaved work, moves to a
+workspace on your monitor. A window opened with `ui open --output user`
+is on your own workspace from the start and stays. A `bar` with no
+`output` line draws on every output, the headless one too; name yours
+to keep the bar off it:
 
 ```sway
 bar {

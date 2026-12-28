@@ -343,12 +343,12 @@ impl TurnContext {
     }
 
     /// End the agent's use of the desktop: take the devices `ui` typed and clicked with
-    /// off their seats, give the user's focus back to the window it was moved from, and unplug
-    /// the agent's own output.
+    /// off their seats, give the user's focus back to the window it was moved from, and remove
+    /// the agent's own output with the windows on it.
     pub async fn leave_desktop(&self) {
         self.shared_seat.give_back().await;
         self.own_seat.leave().await;
-        self.own_output.unplug().await;
+        self.own_output.remove().await;
     }
 
     /// Note that a tool call read this machine into the turn's history.

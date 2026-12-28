@@ -157,7 +157,7 @@ pub(super) async fn capture_target(
         (DisplayServer::X11, Target::Monitor(name)) => capture_x11_monitor(name, deadline).await,
         (DisplayServer::Wayland, Target::Full) => run_capture("grim", &["-"], deadline).await,
         (DisplayServer::Wayland, Target::Focused) => {
-            capture_wayland_rect(focused_rect(abilities).await?, deadline).await
+            capture_rect(display, focused_rect(abilities).await?, deadline).await
         }
         (DisplayServer::Wayland, Target::Monitor(name)) => {
             run_capture("grim", &["-o", name, "-"], deadline).await
@@ -165,12 +165,21 @@ pub(super) async fn capture_target(
     }
 }
 
-/// Capture `rect` of a Wayland session's layout as PNG bytes.
-pub(crate) async fn capture_wayland_rect(
+/// Capture `rect` of the layout of `display` as PNG bytes, without the pointer drawn
+/// over it.
+pub(crate) async fn capture_rect(
+    display: DisplayServer,
     rect: Rect,
     deadline: Duration,
 ) -> Result<Vec<u8>, CaptureError> {
-    run_capture("grim", &["-g", &grim_region(rect), "-"], deadline).await
+    match display {
+        DisplayServer::X11 => {
+            run_capture("maim", &["-u", "-g", &maim_region(rect)], deadline).await
+        }
+        DisplayServer::Wayland => {
+            run_capture("grim", &["-g", &grim_region(rect), "-"], deadline).await
+        }
+    }
 }
 
 async fn capture_x11_monitor(monitor: &str, deadline: Duration) -> Result<Vec<u8>, CaptureError> {

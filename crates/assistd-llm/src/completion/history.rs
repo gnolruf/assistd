@@ -651,8 +651,8 @@ impl History {
     }
 
     /// End of the stretch to summarize. Past the current turn's question
-    /// only when that turn outgrows the budget even with all earlier
-    /// history summarized.
+    /// only when that turn outgrows the compaction target even with all
+    /// earlier history summarized.
     fn fold_end(&self, chat: &ChatConfig, model: &ModelConfig) -> usize {
         let preserved = self.first_preserved_index(PRESERVE_RECENT_TURNS);
         let turn_start = self.current_turn_start();
@@ -660,7 +660,7 @@ impl History {
             .fixed_heuristic_tokens()
             .saturating_add(chat.summary_target_tokens.get())
             .saturating_add(messages_tokens(&self.messages[turn_start..]));
-        if self.calibrated(after_fold) <= effective_budget(chat, model) {
+        if u64::from(self.calibrated(after_fold)) <= self.compaction_target(chat, model) {
             return preserved;
         }
         self.first_kept_step(chat, model).unwrap_or(preserved)

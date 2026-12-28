@@ -45,8 +45,8 @@ Beside it the agent has the commands that read the files it is handed, and
   A yes covers every window of that app until the agent has answered; "always"
   saves the app.
 - **How it works.** Its prompt has it read a window before it acts, act only
-  on what the reading listed, and read again after each action. On Sway, with
-  a model that takes images, it can also look at one window as an image and
+  on what the reading listed, and read again after each action. On Sway and
+  i3, with a model that takes images, it can also look at one window as an image and
   click or scroll at a position in it: for a window that cannot be read, and
   for a canvas or a game that a reading does not list. It stops and
   asks ([below](#questions-from-a-sub-agent)) when the task does not say which

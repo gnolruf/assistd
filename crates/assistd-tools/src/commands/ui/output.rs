@@ -1,5 +1,5 @@
 //! The output of the agent's own that `ui open` puts windows on: made at an agent's
-//! first launch onto it in a turn, and unplugged when the agent's run ends.
+//! first launch onto it in a turn, and removed with its windows when the agent's run ends.
 
 use std::sync::Arc;
 
@@ -28,17 +28,8 @@ impl OwnOutput {
         Ok(output.name().to_owned())
     }
 
-    /// Remove the agent's output, if it has one.
-    pub(crate) async fn unplug(&self) {
-        let Some(output) = self.0.lock().await.take() else {
-            return;
-        };
-        if let Err(error) = output.unplug().await {
-            tracing::warn!(
-                target: "assistd::tools",
-                "ui: output {} not unplugged: {error}",
-                output.name()
-            );
-        }
+    /// Remove the agent's output with the windows on it, if it has one.
+    pub(crate) async fn remove(&self) {
+        self.0.lock().await.take();
     }
 }

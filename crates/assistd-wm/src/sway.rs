@@ -156,13 +156,15 @@ impl IpcProtocol for SwayIpc {
 /// Start the Sway backend and hand out its abilities: those every IPC backend has, the
 /// rectangle of a window, a headless output, and a seat of the agent's own.
 pub(crate) async fn start(shutdown: watch::Receiver<bool>) -> (Abilities, Option<WmHandle>) {
-    let (backend, mut abilities, handle) =
-        ipc_backend::start_or_disconnected(SwayIpc, shutdown).await;
+    let (backend, mut abilities, mut handle) =
+        ipc_backend::start_or_disconnected(SwayIpc, shutdown.clone()).await;
     abilities.placement = Some(Arc::new(placement::SwayPlacement::new(Arc::clone(
         &backend,
     ))));
-    abilities.own_output = Some(Arc::new(output::SwayOutputs::new(Arc::clone(&backend))));
+    let (outputs, removing) = output::SwayOutputs::start(Arc::clone(&backend), shutdown);
+    abilities.own_output = Some(Arc::new(outputs));
     abilities.own_seat = own_seat(backend);
+    handle.tasks.push(removing);
     (abilities, Some(handle))
 }
 

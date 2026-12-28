@@ -25,6 +25,10 @@ pub enum PlacementError {
     Hidden,
     #[error("window {0} lies over it")]
     Covered(WindowId),
+    #[error("a window the compositor does not list lies over it")]
+    CoveredByUnlisted,
+    #[error("part of the window is outside the screen")]
+    OffScreen,
     #[error(transparent)]
     Compositor(#[from] WmError),
 }

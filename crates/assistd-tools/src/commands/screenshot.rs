@@ -18,7 +18,7 @@ use capture::capture_target;
 mod capture;
 mod geometry;
 
-pub(crate) use capture::{CaptureError, capture_wayland_rect};
+pub(crate) use capture::{CaptureError, capture_rect};
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 

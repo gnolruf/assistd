@@ -96,17 +96,19 @@ const TERMINAL_CLASSES: &[&str] = &[
     "dev.warp.Warp",
 ];
 
-/// The supervisor task of a backend [`start`] connected.
+/// The tasks of a backend [`start`] connected.
 #[derive(Debug)]
 pub struct WmHandle {
-    supervisor_task: JoinHandle<()>,
+    tasks: Vec<JoinHandle<()>>,
 }
 
 impl WmHandle {
-    /// Awaits the supervisor task. Flip the shutdown watch first or
+    /// Awaits the backend's tasks. Flip the shutdown watch first or
     /// this blocks until the compositor connection drops.
     pub async fn shutdown(self) {
-        let _ = self.supervisor_task.await;
+        for task in self.tasks {
+            let _ = task.await;
+        }
     }
 }
 
@@ -580,6 +582,7 @@ async fn with_input(mut abilities: Abilities) -> Abilities {
     #[cfg(feature = "x11")]
     if abilities.display == Some(DisplayServer::X11) {
         abilities.keyboards = x11::keyboards().await;
+        abilities.pointers = x11::pointers().await;
     }
     if abilities.keyboards.is_none() || abilities.pointers.is_none() {
         abilities.own_seat = None;
@@ -599,11 +602,7 @@ async fn connect(
 ) -> (Abilities, Option<WmHandle>) {
     match compositor {
         #[cfg(feature = "i3")]
-        Compositor::I3 => {
-            let (_, abilities, handle) =
-                ipc_backend::start_or_disconnected(i3::I3Ipc, shutdown).await;
-            (abilities, Some(handle))
-        }
+        Compositor::I3 => i3::start(shutdown).await,
         #[cfg(feature = "sway")]
         Compositor::Sway => sway::start(shutdown).await,
         other => (without_ipc_backend(other), None),

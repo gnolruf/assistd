@@ -7,13 +7,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
-use x11rb::connection::{Connection, RequestConnection};
+use x11rb::connection::Connection;
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
-use x11rb::protocol::xproto::{ConnectionExt as _, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, ModMask};
-use x11rb::protocol::xtest::{self, ConnectionExt as _};
+use x11rb::protocol::xproto::{ConnectionExt as _, KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
+use x11rb::protocol::xtest::ConnectionExt as _;
 
 use super::keys::{self, Settled, Stroke};
-use super::server::{Server, X11Failure, on_x_thread};
+use super::server::{IN_USE_POLL, IN_USE_WAIT, Server, X11Failure, core_modifiers, on_x_thread};
 use crate::input::{Chord, InputError, Keyboard, Keyboards, SendCheck};
 use crate::keysym::{key_keysym, text_keysyms};
 use crate::{Ability, WmError, WmResult, query};
@@ -22,11 +22,6 @@ const XKBCOMP: &str = "xkbcomp";
 
 /// The wait after each key, so that a slow client is never sent more than it reads.
 const KEY_PAUSE: Duration = Duration::from_millis(4);
-
-const IN_USE_POLL: Duration = Duration::from_millis(20);
-
-/// How long the user's keyboard may stay in use before a send gives up.
-const IN_USE_WAIT: Duration = Duration::from_secs(2);
 
 const PROBE: &str = "ask the X server for its extensions";
 const CREATE: &str = "open a keyboard on the X server";
@@ -141,17 +136,6 @@ impl Keyboard for XtestKeyboard {
 }
 
 impl Server {
-    fn with_keyboard_state() -> Result<Self, X11Failure> {
-        let server = Self::connect()?;
-        server.connection.xkb_use_extension(1, 0)?.reply()?;
-        Ok(server)
-    }
-
-    fn sends_and_reads_keys(&self) -> Result<bool, X11Failure> {
-        let has = |extension| self.connection.extension_information(extension);
-        Ok(has(xtest::X11_EXTENSION_NAME)?.is_some() && has(xkb::X11_EXTENSION_NAME)?.is_some())
-    }
-
     /// The keyboard's locked modifiers and its layout; `None` while a key is down on it
     /// or a modifier is latched, either of which a key sent now would be struck with.
     fn keyboard_at_rest(&self) -> Result<Option<Settled>, X11Failure> {
@@ -196,7 +180,7 @@ pub(crate) async fn keyboards() -> Option<Arc<dyn Keyboards>> {
     if !query::installed(XKBCOMP, Ability::Keyboards) {
         return None;
     }
-    let probed = on_x_thread(PROBE, || Server::connect()?.sends_and_reads_keys());
+    let probed = on_x_thread(PROBE, || Server::connect()?.takes_test_input());
     match probed.await {
         Ok(true) => Some(Arc::new(XtestKeyboards)),
         Ok(false) => None,
@@ -205,9 +189,4 @@ pub(crate) async fn keyboards() -> Option<Arc<dyn Keyboards>> {
             None
         }
     }
-}
-
-/// The core modifiers of `mask`, without the pointer buttons a state mask also holds.
-fn core_modifiers(mask: ModMask) -> u8 {
-    u16::from(mask).to_le_bytes()[0]
 }
