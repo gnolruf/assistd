@@ -14,7 +14,6 @@ use crate::{
 #[cfg(feature = "x11")]
 mod keyboard;
 #[cfg(feature = "x11")]
-mod keys;
 #[cfg(feature = "i3")]
 mod owners;
 #[cfg(feature = "x11")]

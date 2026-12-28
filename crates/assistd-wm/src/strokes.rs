@@ -1,5 +1,5 @@
-//! The key press that types a keysym on the server's keyboard as it stands: its keymap
-//! tried against the modifiers locked on it and the layout it is in.
+//! The key press that types a keysym on a keyboard shared with the user as it stands: its
+//! keymap tried against the modifiers locked on it and the layout it is in.
 
 use std::collections::HashMap;
 
@@ -22,16 +22,16 @@ const MASKS_PER_LEVEL: usize = 16;
 /// A keyboard no key is down on: the core modifiers locked on it, as a mask, and the
 /// layout it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Settled {
-    pub(super) locked: u8,
-    pub(super) layout: u8,
+pub(crate) struct Settled {
+    pub(crate) locked: u8,
+    pub(crate) layout: u8,
 }
 
 /// A key to press and release while the modifier keys of `held` are down, as keycodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Stroke {
-    pub(super) key: u8,
-    pub(super) held: Vec<u8>,
+pub(crate) struct Stroke {
+    pub(crate) key: u8,
+    pub(crate) held: Vec<u8>,
 }
 
 /// The keymap of a settled keyboard, read backwards.
@@ -111,7 +111,7 @@ impl<'a> Board<'a> {
 }
 
 /// The core modifiers `chord` holds beside those its key needs.
-pub(super) fn chord_modifiers(chord: Chord) -> u8 {
+pub(crate) fn chord_modifiers(chord: Chord) -> u8 {
     [
         (chord.ctrl, CONTROL),
         (chord.alt, ALT),
@@ -125,7 +125,7 @@ pub(super) fn chord_modifiers(chord: Chord) -> u8 {
 /// The press for each of `keysyms` on a keyboard that is `settled`, with `also_held` held
 /// as well; `None` for a keysym the active layout has no key for. Fails when `keymap` is
 /// not the text of an XKB keymap.
-pub(super) fn strokes(
+pub(crate) fn strokes(
     keymap: &str,
     settled: Settled,
     keysyms: &[u32],

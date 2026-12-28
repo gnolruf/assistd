@@ -76,7 +76,7 @@ flowchart TB
 | `assistd-tools`  | `Tool` and `Command` traits, registries, `RunTool`, all built-in commands, policy gates.             | `accessibility`, `config`, `embed`, `memory`, `ipc`, `search`, `wm`, `utils`     |
 | `assistd-utils`  | Shared helpers: backoff + `RestartPolicy`, the `backlog` loop that drains stored rows lacking their result, the allowlist of environment variables a child may inherit, tilde expansion, `human_size`, Hugging Face file IDs, binary-content sniffing, non-blocking regular-file open, size-capped HTTP body reads, public-address classification and the `FilteredResolver` that drops non-public DNS answers, `find_program` (a `PATH` lookup that says why a program cannot be run), the chat-template token list and its neutraliser for text and JSON, terminal-safe escaping of daemon-supplied text, child-output line forwarding, `/proc` listener ownership, `ProcessGroup`, `ReadinessCell` for subsystems that start in the background, the `ChildServer` supervisor, and the `pipe_worker` supervisor and pending-reply map the extraction and voice workers run under. | none                                                                             |
 | `assistd-voice`  | `VoiceInput` (Parakeet STT, Silero VAD and wake-phrase keyword spotting through sherpa-onnx) + `VoiceOutput` (sherpa-onnx TTS, played through rodio) + per-sentence `SpeakDecision` + the Hugging Face downloader that caches their models, run in a supervised `voice-worker` child behind daemon-side proxies. | `config`, `ipc`, `utils`                                                         |
-| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Keyboards`, `Pointers`, `OwnSeat`, `HeadlessOutputs`, `WindowPlacement`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, a virtual keyboard and pointer from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`), a keyboard and a pointer over XTEST from an X server (`x11rb`), and on Sway a seat and a headless output for the agent alone. | `config`, `utils`                                                                |
+| `assistd-wm`     | The abilities a compositor can have, one trait each (`WindowControl`, `Launcher`, `FocusReport`, `Keyboards`, `Pointers`, `OwnSeat`, `HeadlessOutputs`, `WindowPlacement`), and `start`, which hands out the ones the session has: i3 (`tokio-i3ipc`) and Sway (`swayipc-async`) over IPC, Hyprland and other X11 sessions through their query tools, a virtual keyboard and pointer from any Wayland compositor that advertises the protocols (`wayland-client`, `xkbcommon`), a keyboard and a pointer over XTEST from an X server (`x11rb`), a keyboard through the desktop portal's RemoteDesktop session where a Wayland compositor advertises neither protocol (`zbus`, `reis`), and on Sway a seat and a headless output for the agent alone. | `config`, `utils`                                                                |
 
 `utils` sits at the bottom with no internal dependencies; `config`
 and `ipc` build only on it, and most other crates build on those
@@ -2318,7 +2318,10 @@ for: `start` asks the display server. On Wayland both are present when
 the registry advertises both `zwp_virtual_keyboard_manager_v1` and
 `zwlr_virtual_pointer_manager_v1`, and neither when it advertises one
 alone. The Wayland client is behind the `wayland` feature, which links
-`libxkbcommon`. On X11 `Pointers` is present when the server has the
+`libxkbcommon`. A Wayland session left without them, as GNOME's and
+KDE's are, has `Keyboards` alone when its desktop portal offers
+`org.freedesktop.portal.RemoteDesktop` at version 2 with a keyboard
+among its device types; that is behind the `portal` feature. On X11 `Pointers` is present when the server has the
 XTEST and XKB extensions, and `Keyboards` when `xkbcomp` is installed
 as well. The X11 client is `x11rb`, behind the `x11` feature, which
 the `i3` feature takes.
@@ -2368,6 +2371,36 @@ letter sent while the user holds a modifier would be struck with it,
 and run the binding their window manager has on the two. A call that
 finds the keyboard in use for two seconds fails with
 `WmError::KeyboardInUse`.
+
+Through the portal a keyboard is a RemoteDesktop session, opened for
+a keyboard alone on a D-Bus connection of its own, and the libei
+socket the session hands out. The desktop asks the user in its own
+dialog when the session starts; the daemon has no window, so the
+dialog has no parent. The restore token the portal answers with is
+kept in `$XDG_STATE_HOME/assistd/remote-desktop-token`, mode `0600`,
+and sent with the next session, which then starts with no dialog.
+The portal is what honours a token: one the user has revoked brings
+the dialog back, a no to it removes the file, as does a dialog left
+unanswered for two minutes, and both fail the call with
+`WmError::Declined`. Dropping the keyboard closes the connection,
+which is what ends the session and takes the desktop's sharing
+indicator away; a session the user ends from that indicator fails the
+next send.
+
+The socket is read with `reis` for the wire format and the handshake
+alone; the seat, its devices and their state are followed in
+`portal::link`, and events are taken in before each key, not by a
+task. The keys reach the focused window through the compositor's own
+seat, so as on X11 the modifiers, the locks and the layout are the
+user's. mutter reports them when the device is made and whenever they
+change, and a key is chosen and sent as on X11: from the keymap the
+device came with, for the reported state, while no modifier is held,
+or `WmError::KeyboardInUse` after two seconds. A character the layout
+has no key for is untypable there. KWin reports the state only when
+it changes, and never the locks a session starts under, but its seat
+has a text device (`ei_text`): a character goes through it as UTF-8,
+which KWin types whatever the layout and the locks, and only Enter,
+Tab and chords go by key.
 
 A pointer on X11 is a connection too, and the pointer it moves is the
 server's core pointer, the user's. A click is a motion to the position
@@ -2644,7 +2677,17 @@ does not show, fails `active`. On i3 a launcher or a screen locker
 takes the keyboard with a grab, and XTEST keys go to whoever holds it;
 i3's tree goes on showing the window as focused, and the window's
 `active` state drops for as long as the grab lasts, in Firefox and in
-GTK 4, so the two reports together still stop the send. A text stops at the first key that would
+GTK 4, so the two reports together still stop the send. GNOME and KDE
+give no focus report, and KWin's Overview takes the keys while the
+window under it stays `active`. A keyboard through the portal
+therefore names the process at the other end of its socket
+(`Keyboard::compositor_process`), which is the compositor, and
+nothing is sent while that process has an active window of its own on
+the accessibility bus, other than the target: gnome-shell's stage is
+one while its overview or a dialog of its own is open, and KWin's
+overview is one once the session's accessibility is switched on.
+These states follow the focus by a few milliseconds, so one key can
+still go astray. A text stops at the first key that would
 go elsewhere, and the result says how many were sent. And the focus is
 the user's to have back: where the compositor moves focus on request,
 the window is focused for each send and the window that had the focus

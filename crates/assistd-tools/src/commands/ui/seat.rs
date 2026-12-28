@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistd_accessibility::{AccessibilityClient, AccessibilityError, NodeRef, State};
+use assistd_accessibility::{AccessibilityClient, AccessibilityError, App, NodeRef, State};
 use assistd_ipc::ConfirmSource;
 use assistd_wm::{
     Abilities, Chord, FocusReport, FocusedWindowContext, InputError, Keyboard, Keyboards,
@@ -149,12 +149,13 @@ pub(super) enum SendError {
 struct WhileFocused<'a> {
     keys: &'a SeatInput,
     window: &'a ViewedWindow,
+    compositor: Option<&'a App>,
 }
 
 #[async_trait]
 impl SendCheck for WhileFocused<'_> {
     async fn may_send(&self) -> bool {
-        self.keys.has_focus(self.window).await
+        self.keys.has_focus(self.window, self.compositor).await
     }
 }
 
@@ -284,17 +285,19 @@ impl SeatInput {
         taken: &mut Option<TakenFocus>,
         sent: Sent<'_>,
     ) -> Result<(), SendError> {
-        self.bring_focus(taken, sent.window).await?;
+        let compositor = self.compositor_app(keyboard).await;
+        let while_focused = WhileFocused {
+            keys: self,
+            window: sent.window,
+            compositor: compositor.as_ref(),
+        };
+        self.bring_focus(taken, &while_focused).await?;
         if let Some(element) = sent.element {
             self.client
                 .grab_focus(element)
                 .await
                 .map_err(SendError::Element)?;
         }
-        let while_focused = WhileFocused {
-            keys: self,
-            window: sent.window,
-        };
         let (typed, wanted) = match sent.keys {
             Keys::Text(text) => {
                 let typed = keyboard.type_text(text, &while_focused).await;
@@ -352,14 +355,15 @@ impl SeatInput {
         }
     }
 
-    /// Have `window` focused: by the compositor where it can be told to, and by the user,
-    /// who is waited for, where it cannot.
+    /// Have the window of `focused` focused: by the compositor where it can be told to,
+    /// and by the user, who is waited for, where it cannot.
     async fn bring_focus(
         &self,
         taken: &mut Option<TakenFocus>,
-        window: &ViewedWindow,
+        focused: &WhileFocused<'_>,
     ) -> Result<(), SendError> {
-        if self.has_focus(window).await {
+        let window = focused.window;
+        if focused.may_send().await {
             return Ok(());
         }
         let moved = self.moves_window(window);
@@ -380,7 +384,7 @@ impl SeatInput {
             FOCUS_BY_USER
         };
         let deadline = Instant::now() + wait;
-        while !self.has_focus(window).await {
+        while !focused.may_send().await {
             if Instant::now() >= deadline {
                 return Err(SendError::Unfocused { told_compositor });
             }
@@ -389,11 +393,35 @@ impl SeatInput {
         Ok(())
     }
 
-    /// Whether `window` has the keyboard focus: its own `active` state says so, and so
-    /// does the compositor where it reports the focus. A launcher that takes the
-    /// keyboard and is no window fails one or the other.
-    async fn has_focus(&self, window: &ViewedWindow) -> bool {
-        self.compositor_agrees(window).await && self.is_active(window).await
+    /// Whether `window` has the keyboard focus: its own `active` state says so, so does
+    /// the compositor where it reports the focus, and `compositor` has no other window
+    /// active. A launcher that takes the keyboard and is no window fails one of them.
+    async fn has_focus(&self, window: &ViewedWindow, compositor: Option<&App>) -> bool {
+        self.compositor_agrees(window).await
+            && self.is_active(window).await
+            && match compositor {
+                Some(compositor) => !self.has_other_active_window(compositor, window).await,
+                None => true,
+            }
+    }
+
+    /// The app on the accessibility bus that is the process `keyboard`'s keys reach
+    /// before any window; `None` where the keyboard names none or it is not on the bus.
+    async fn compositor_app(&self, keyboard: &dyn Keyboard) -> Option<App> {
+        let process = keyboard.compositor_process()?;
+        let apps = self.client.apps().await.ok()?;
+        apps.into_iter().find(|app| app.pid == process)
+    }
+
+    /// Whether `app` has an active window that is not `window`, as a compositor has while
+    /// its overview is open. A list that cannot be read counts as one.
+    async fn has_other_active_window(&self, app: &App, window: &ViewedWindow) -> bool {
+        let Ok(windows) = self.client.windows(app).await else {
+            return true;
+        };
+        windows
+            .iter()
+            .any(|other| other.reference != window.frame && other.states.contains(State::Active))
     }
 
     /// Whether the compositor's report of the keyboard focus can mean `window`, as it

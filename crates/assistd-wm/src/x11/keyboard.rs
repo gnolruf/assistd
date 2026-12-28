@@ -12,10 +12,10 @@ use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
 use x11rb::protocol::xtest::ConnectionExt as _;
 
-use super::keys::{self, Settled, Stroke};
 use super::server::{IN_USE_POLL, IN_USE_WAIT, Server, X11Failure, core_modifiers, on_x_thread};
 use crate::input::{Chord, InputError, Keyboard, Keyboards, SendCheck};
 use crate::keysym::{key_keysym, text_keysyms};
+use crate::strokes::{self, Settled, Stroke};
 use crate::{Ability, WmError, WmResult, query};
 
 const XKBCOMP: &str = "xkbcomp";
@@ -63,7 +63,7 @@ impl XtestKeyboard {
         let settled = self.at_rest().await?;
         let found = on_x_thread(KEYMAP, move || {
             let keymap = String::from_utf8_lossy(&keymap);
-            keys::strokes(&keymap, settled, &keysyms, also_held).ok_or(X11Failure::NoKeymap)
+            strokes::strokes(&keymap, settled, &keysyms, also_held).ok_or(X11Failure::NoKeymap)
         });
         Ok((settled, found.await?))
     }
@@ -122,7 +122,7 @@ impl Keyboard for XtestKeyboard {
 
     async fn strike(&self, chord: Chord) -> Result<(), InputError> {
         let _sending = self.sending.lock().await;
-        let held = keys::chord_modifiers(chord);
+        let held = strokes::chord_modifiers(chord);
         let (settled, strokes) = self
             .settled_strokes(vec![key_keysym(chord.key)], held)
             .await?;

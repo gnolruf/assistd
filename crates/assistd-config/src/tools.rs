@@ -292,8 +292,8 @@ pub struct ToolsUiConfig {
     /// Whether `ui` is offered: to the built-in `desktop` sub-agent, which exists only
     /// then, and to an agent file that lists it. It reads a window through the session's
     /// accessibility bus and presses what it shows as the user, outside the
-    /// sandbox, once the user has granted the window's app. Where the compositor
-    /// offers a virtual keyboard it also types on the user's seat, asking first, and
+    /// sandbox, once the user has granted the window's app. Where the session
+    /// offers a keyboard it also types on the user's seat, asking first, and
     /// where it also reports where each window is, shows the model a window as an image
     /// and clicks in it.
     /// While it is on, `wm open` starts an app with `GNOME_ACCESSIBILITY=1` and

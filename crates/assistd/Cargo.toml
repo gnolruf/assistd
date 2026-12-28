@@ -10,8 +10,9 @@ name = "assistd"
 path = "src/main.rs"
 
 [features]
-default = ["chat", "tray", "i3", "sway", "wayland", "x11"]
+default = ["chat", "tray", "i3", "portal", "sway", "wayland", "x11"]
 i3 = ["assistd-wm/i3"]
+portal = ["assistd-wm/portal"]
 sway = ["assistd-wm/sway"]
 wayland = ["assistd-wm/wayland"]
 x11 = ["assistd-wm/x11"]

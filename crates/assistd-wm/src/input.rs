@@ -255,6 +255,13 @@ pub trait Keyboard: fmt::Debug + Send + Sync + 'static {
     async fn type_text(&self, text: &str, check: &dyn SendCheck) -> Result<usize, InputError>;
 
     async fn strike(&self, chord: Chord) -> Result<(), InputError>;
+
+    /// The process the keyboard's keys reach before any window, where the keyboard can
+    /// name it: a compositor that takes keys itself while one of its own windows is
+    /// active, whatever an app's window says of its focus.
+    fn compositor_process(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// A pointer on a seat. A button it presses is released before the call returns.

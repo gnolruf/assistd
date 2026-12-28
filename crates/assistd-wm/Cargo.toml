@@ -6,8 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["i3", "sway", "wayland", "x11"]
+default = ["i3", "portal", "sway", "wayland", "x11"]
 i3 = ["dep:tokio-i3ipc", "x11"]
+portal = ["dep:dirs", "dep:reis", "dep:xkbcommon", "dep:zbus", "tokio/net"]
 sway = ["dep:swayipc-async"]
 wayland = [
     "dep:rustix",
@@ -22,8 +23,10 @@ x11 = ["dep:x11rb", "dep:xkbcommon"]
 assistd-config = { workspace = true }
 assistd-utils = { workspace = true }
 async-trait = { workspace = true }
+dirs = { workspace = true, optional = true }
 futures-util = { workspace = true }
 parking_lot = { workspace = true }
+reis = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -36,6 +39,7 @@ wayland-protocols-misc = { workspace = true, optional = true }
 wayland-protocols-wlr = { workspace = true, optional = true }
 x11rb = { workspace = true, optional = true }
 xkbcommon = { workspace = true, optional = true }
+zbus = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

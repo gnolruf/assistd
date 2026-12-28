@@ -1320,7 +1320,7 @@ impl UiCommand {
     fn send_error(&self, op: &str, window: &ViewedWindow, error: SendError) -> CommandError {
         let target = window.target;
         match error {
-            SendError::Declined => not_granted(op),
+            SendError::Declined | SendError::NoKeyboard(WmError::Declined) => not_granted(op),
             SendError::NoKeyboard(error) => CommandError::failed(
                 format_args!("{op}: no keyboard could be put on the user's seat: {error}"),
                 Hint::Check,
@@ -1843,6 +1843,7 @@ fn compositor_error(op: impl Display, error: &WmError) -> CommandError {
         ),
         WmError::KeyboardInUse => (Hint::Try, "again once the user has let go of their keys"),
         WmError::PointerInUse => (Hint::Try, AFTER_POINTER_IN_USE),
+        WmError::Declined => (Hint::Try, "a different approach"),
         WmError::Ipc { .. } => (Hint::Check, "compositor connection (see daemon logs)"),
     };
     CommandError::failed(format_args!("{op} failed: {error}"), hint, recovery)
