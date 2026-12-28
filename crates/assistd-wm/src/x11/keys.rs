@@ -212,7 +212,7 @@ mod tests {
         xkb_keycodes {
             minimum = 8; maximum = 255;
             <AE02> = 11; <AD01> = 24; <LCTL> = 37; <AC01> = 38;
-            <LFSH> = 50; <CAPS> = 66; <RALT> = 108;
+            <LFSH> = 50; <RALT> = 108;
         };
         xkb_types {
             type "ONE_LEVEL" { modifiers = none; level_name[Level1] = "Any"; };
@@ -242,13 +242,11 @@ mod tests {
         xkb_compatibility {
             interpret Shift_L { action = SetMods(modifiers = Shift); };
             interpret Control_L { action = SetMods(modifiers = Control); };
-            interpret Caps_Lock { action = LockMods(modifiers = Lock); };
             interpret ISO_Level3_Shift { action = SetMods(modifiers = Mod5); };
         };
         xkb_symbols {
             key <LFSH> { [ Shift_L ] };
             key <LCTL> { [ Control_L ] };
-            key <CAPS> { [ Caps_Lock ] };
             key <RALT> { [ ISO_Level3_Shift ] };
             key <AC01> {
                 type = "ALPHABETIC",

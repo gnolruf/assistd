@@ -1466,8 +1466,6 @@ impl Command for UiCommand {
     }
 }
 
-/// What `click` and `scroll` need of the compositor: where a window's content is, and a
-/// pointer to send there.
 #[derive(Debug, Clone, Copy)]
 struct PointerAbilities<'a> {
     placement: &'a dyn WindowPlacement,

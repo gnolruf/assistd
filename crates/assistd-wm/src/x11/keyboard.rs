@@ -141,7 +141,6 @@ impl Keyboard for XtestKeyboard {
 }
 
 impl Server {
-    /// A connection on which the keyboard's state can be asked for.
     fn with_keyboard_state() -> Result<Self, X11Failure> {
         let server = Self::connect()?;
         server.connection.xkb_use_extension(1, 0)?.reply()?;
