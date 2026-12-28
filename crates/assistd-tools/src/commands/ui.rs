@@ -230,8 +230,8 @@ const OWN_OUTPUT: &str = "\n\
     A window `open` launches goes to an output of your own, which no monitor shows: the \
     user's screen does not change, and you read and act in the window as in any other. \
     `open --output user` puts it on the user's focused workspace instead, for a window the \
-    user is to see. Your output is removed when your turn ends, and its windows then move to \
-    a workspace on the user's screen.\n";
+    user is to see or one that is to stay open. Your output is removed when your turn ends, \
+    and the windows on it are closed.\n";
 
 const FOCUS_IS_MOVED: &str = " The window is given the focus for each send, and the window \
     that had it gets it back when your turn ends.\n";

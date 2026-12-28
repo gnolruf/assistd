@@ -1,4 +1,5 @@
-//! Headless outputs on Sway, and the rules that open a launched program's windows on one.
+//! Headless outputs on Sway, the rules that open a launched program's windows on one, and
+//! the closing of those windows when the output goes.
 
 use std::mem;
 use std::sync::Arc;
@@ -11,7 +12,9 @@ use tokio::time::{Instant, sleep};
 
 use super::SwayIpc;
 use crate::ipc_backend::IpcBackend;
-use crate::{ExecCommand, HeadlessOutput, HeadlessOutputs, WindowControl, WmError, WmResult};
+use crate::{
+    ExecCommand, HeadlessOutput, HeadlessOutputs, WindowControl, WindowId, WmError, WmResult,
+};
 
 /// The size a new output is given, in pixels.
 const SIZE: (u32, u32) = (1280, 800);
@@ -21,30 +24,33 @@ const LISTING_POLL: Duration = Duration::from_millis(50);
 /// How long a new output has to show up in the list of outputs.
 const LISTING_WAIT: Duration = Duration::from_secs(2);
 
+/// How long the windows on a dropped output have to close before it is unplugged.
+const CLOSING_WAIT: Duration = Duration::from_secs(3);
+
 #[derive(Debug)]
 pub(super) struct SwayOutputs {
     backend: Arc<IpcBackend<SwayIpc>>,
     /// Held while an output is added, so that the one new name in the list is its name.
     adding: Mutex<()>,
-    /// Takes the name of each output dropped, which the unplugging task removes.
+    /// Takes the name of each output dropped, which the removing task discards.
     dropped: mpsc::UnboundedSender<String>,
 }
 
 impl SwayOutputs {
-    /// The outputs of `backend`, and the task that unplugs each one dropped until
+    /// The outputs of `backend`, and the task that removes each one dropped until
     /// `shutdown`.
     pub(super) fn start(
         backend: Arc<IpcBackend<SwayIpc>>,
         shutdown: watch::Receiver<bool>,
     ) -> (Self, JoinHandle<()>) {
         let (dropped, names) = mpsc::unbounded_channel();
-        let unplugging = tokio::spawn(unplug_dropped(Arc::clone(&backend), names, shutdown));
+        let removing = tokio::spawn(remove_dropped(Arc::clone(&backend), names, shutdown));
         let outputs = Self {
             backend,
             adding: Mutex::new(()),
             dropped,
         };
-        (outputs, unplugging)
+        (outputs, removing)
     }
 
     async fn names(&self) -> WmResult<Vec<String>> {
@@ -122,8 +128,8 @@ impl HeadlessOutput for SwayOutput {
     }
 }
 
-/// Unplug each output whose name arrives on `dropped`, until `shutdown` finds none waiting.
-async fn unplug_dropped(
+/// Remove each output whose name arrives on `dropped`, until `shutdown` finds none waiting.
+async fn remove_dropped(
     backend: Arc<IpcBackend<SwayIpc>>,
     mut dropped: mpsc::UnboundedReceiver<String>,
     mut shutdown: watch::Receiver<bool>,
@@ -137,11 +143,47 @@ async fn unplug_dropped(
         let Some(name) = name else {
             return;
         };
+        if let Err(error) = close_windows_on(&backend, &name).await {
+            tracing::warn!(target: "assistd::wm", "windows on output {name} not closed: {error}");
+        }
         let unplug = format!("output {name} unplug");
         if let Err(error) = backend.run_command(None, &unplug).await {
             tracing::warn!(target: "assistd::wm", "output {name} not unplugged: {error}");
         }
     }
+}
+
+/// Ask every window on `output` to close, as the user's own close binding would, and wait
+/// up to [`CLOSING_WAIT`] for them to go.
+async fn close_windows_on(backend: &IpcBackend<SwayIpc>, output: &str) -> WmResult<()> {
+    for window in windows_on(backend, output).await? {
+        backend.run_command(Some(&window), "kill").await?;
+    }
+    let deadline = Instant::now() + CLOSING_WAIT;
+    while !windows_on(backend, output).await?.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(WmError::Rejected(
+                "a window stayed open, and moves to another output".to_owned(),
+            ));
+        }
+        sleep(LISTING_POLL).await;
+    }
+    Ok(())
+}
+
+async fn windows_on(backend: &IpcBackend<SwayIpc>, output: &str) -> WmResult<Vec<WindowId>> {
+    let workspaces = backend.list_workspaces().await?;
+    let on_output = |workspace: &String| {
+        workspaces
+            .iter()
+            .any(|listed| listed.output == output && listed.name == *workspace)
+    };
+    let windows = backend.list_windows().await?;
+    Ok(windows
+        .into_iter()
+        .filter(|window| window.workspace.as_ref().is_some_and(on_output))
+        .map(|window| window.id)
+        .collect())
 }
 
 /// Whether `name` can stand unquoted in a Sway command and in a shell word.

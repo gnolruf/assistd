@@ -87,8 +87,8 @@ pub trait HeadlessOutputs: fmt::Debug + Send + Sync + 'static {
     async fn create(&self) -> WmResult<Box<dyn HeadlessOutput>>;
 }
 
-/// An output no monitor shows. Dropping it removes the output, and the compositor moves
-/// its windows to another one.
+/// An output no monitor shows. Dropping it closes the windows on it and removes the
+/// output; a window that stays open moves to another output.
 #[async_trait]
 pub trait HeadlessOutput: fmt::Debug + Send + Sync + 'static {
     /// The output as the compositor names it, e.g. `"HEADLESS-1"`.

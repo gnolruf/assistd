@@ -161,10 +161,10 @@ pub(crate) async fn start(shutdown: watch::Receiver<bool>) -> (Abilities, Option
     abilities.placement = Some(Arc::new(placement::SwayPlacement::new(Arc::clone(
         &backend,
     ))));
-    let (outputs, unplugging) = output::SwayOutputs::start(Arc::clone(&backend), shutdown);
+    let (outputs, removing) = output::SwayOutputs::start(Arc::clone(&backend), shutdown);
     abilities.own_output = Some(Arc::new(outputs));
     abilities.own_seat = own_seat(backend);
-    handle.tasks.push(unplugging);
+    handle.tasks.push(removing);
     (abilities, Some(handle))
 }
 
