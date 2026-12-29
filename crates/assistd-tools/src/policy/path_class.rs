@@ -87,9 +87,9 @@ pub enum PathVerdict {
     /// An effect destroys `$HOME`, a personal folder or a git work tree, which is refused in
     /// every mode; holds what and where, for the error line.
     Refused(String),
-    /// An effect touches credentials, an owner-only file, a startup file, a shell
-    /// profile or a directory on `PATH`, or hands an unvetted command `$HOME` or a personal
-    /// folder, which always asks; holds what and where, for the prompt.
+    /// Always asks: an effect touches credentials, an owner-only or startup file, a shell profile
+    /// or a directory on `PATH`, or hands an unvetted command `$HOME` or a personal folder, or a
+    /// shell's script cannot be located. Holds what and where, for the prompt.
     Sensitive(String),
     /// Every effect is ordinary. Holds the script's class, made unvetted when a target cannot
     /// be resolved, or a copy or move carries a symlink or hidden entry no effect names.
@@ -234,8 +234,8 @@ impl PathGuards {
         Self { mounts, ..self }
     }
 
-    /// Sort `analysis`'s effects: refused when one is catastrophic, else sensitive when one is,
-    /// else ordinary. Blocks on the filesystem.
+    /// Sort `analysis`'s effects: refused when one is catastrophic, else sensitive when one is
+    /// or a shell's script cannot be located, else ordinary. Blocks on the filesystem.
     pub fn verdict(&self, analysis: Analysis) -> PathVerdict {
         let mut unresolved = None;
         let mut sensitive = None;
@@ -256,7 +256,7 @@ impl PathGuards {
                 None => sensitive = sensitive.or_else(|| self.sensitive_walk(effect, &path)),
             }
         }
-        if let Some(why) = sensitive {
+        if let Some(why) = sensitive.or(analysis.unlocated_script) {
             return PathVerdict::Sensitive(why);
         }
         if matches!(analysis.class, Class::Unvetted { .. }) {
@@ -888,6 +888,94 @@ mod tests {
             let verdict = home.verdict(script);
             assert!(
                 matches!(verdict, PathVerdict::Refused(_)),
+                "{script:?}: {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shells_script_is_classified_wherever_its_options_leave_it() {
+        let home = Home::new();
+        for options in [
+            "bash -ec",
+            "bash --rcfile /dev/null -c",
+            "bash -c -e",
+            "bash -c --",
+            "bash -c +x",
+            "bash -c -o errexit",
+            "bash -euo pipefail -c",
+            "bash -oO errexit extglob -c",
+            "zsh -eou pipefail -c",
+            "bash -rcfile /dev/null -c",
+            "bash -c $flags",
+            "zsh -c -O",
+            "zsh --emulate sh -c",
+        ] {
+            let wipe = format!("{options} 'rm -rf ~' name");
+            let verdict = home.verdict(&wipe);
+            assert!(
+                matches!(verdict, PathVerdict::Refused(_)),
+                "{wipe:?}: {verdict:?}"
+            );
+        }
+        for shell in [
+            "bash -s name",
+            "bash -o errexit",
+            "bash /dev/stdin",
+            "xargs -0 bash -c",
+        ] {
+            let script = format!("{shell} <<'EOF'\nrm -rf ~\nEOF");
+            let verdict = home.verdict(&script);
+            assert!(
+                matches!(verdict, PathVerdict::Refused(_)),
+                "{script:?}: {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_child_shell_changes_does_not_hide_a_later_wipe() {
+        let home = Home::new();
+        for script in [
+            r#"bash -c 'true; HOME=/x'; rm -rf "$HOME""#,
+            "cd ~; bash -c 'cd /tmp'; rm -rf .",
+            "bash -c 'true; CDPATH=/x'; cd home && rm -rf .",
+        ] {
+            let verdict = home.verdict(script);
+            assert!(
+                matches!(verdict, PathVerdict::Refused(_)),
+                "{script:?}: {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shell_whose_script_cannot_be_located_always_asks() {
+        let home = Home::new();
+        for script in [
+            "bash $flags",
+            "bash \"$flag\" 'echo hi'",
+            "bash -c -Z 'echo hi'",
+            "bash -c -- $unset 'echo hi'",
+            "echo 'echo hi' | xargs -d '\\n' bash -c",
+        ] {
+            let verdict = home.verdict(script);
+            assert!(
+                matches!(verdict, PathVerdict::Sensitive(_)),
+                "{script:?}: {verdict:?}"
+            );
+        }
+        for script in [
+            "bash build.sh --fast",
+            "bash \"$dir/build.sh\" --fast",
+            "bash \"$file\"",
+            "bash -c \"$script\"",
+            "bash -euo pipefail -c 'make test'",
+            "find src -exec sh -c 'make \"$1\"' _ {} \\;",
+        ] {
+            let verdict = home.verdict(script);
+            assert!(
+                matches!(verdict, PathVerdict::Ordinary(Class::Unvetted { .. })),
                 "{script:?}: {verdict:?}"
             );
         }
