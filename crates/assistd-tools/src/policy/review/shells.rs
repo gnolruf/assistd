@@ -22,10 +22,8 @@ const AMBIGUOUS_RCFILE: &str = "-rcfile";
 /// Characters an expansion that may produce any text starts with.
 const EXPANSION_STARTS: &[char] = &['$', '`', '*', '?', '[', '{'];
 
-/// Where a shell finds the script it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ShellScript<'w> {
-    /// This argument is the script.
     Inline(&'w str),
     Stdin,
     File,
@@ -33,7 +31,6 @@ pub(super) enum ShellScript<'w> {
     Unlocated,
 }
 
-/// What an argument is to a shell still reading options.
 enum Argument {
     Operand,
     OptionsEnd,
@@ -42,7 +39,6 @@ enum Argument {
     Unknown,
 }
 
-/// The options one argument gives.
 #[derive(Default)]
 struct Options {
     /// `-c`: the first operand is the script.
