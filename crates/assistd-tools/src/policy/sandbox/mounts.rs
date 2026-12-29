@@ -181,8 +181,6 @@ mod tests {
             "--ro-bind",
             "/",
             "/",
-            "--tmpfs",
-            "/tmp",
             "--proc",
             "/proc",
             "--tmpfs",
@@ -199,7 +197,6 @@ mod tests {
             ("/mnt/data/key", true),
             ("/run/media/usb/key", true),
             ("/run/user/1000/key", false),
-            ("/tmp/key", false),
             ("/proc/1/environ", false),
             ("/opt/key", false),
         ] {

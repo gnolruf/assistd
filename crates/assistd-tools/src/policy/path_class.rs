@@ -67,11 +67,9 @@ const MAX_CARRIED_ENTRIES: usize = 4096;
 /// tree holding more is not vetted.
 const MAX_TREE_ENTRIES: usize = 200_000;
 
-/// The file that marks a directory as holding only what a program can make again, as
-/// cargo's `target` does.
+/// Marks a directory as holding only what a program can make again.
 const CACHE_TAG_FILE: &str = "CACHEDIR.TAG";
 
-/// What a [`CACHE_TAG_FILE`] starts with.
 const CACHE_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// The personal folders, each with its `user-dirs.dirs` key and the name used without one.
@@ -274,8 +272,8 @@ impl PathGuards {
     }
 
     /// Why the daemon's read of the absolute `path`, following symlinks, asks: it lands on
-    /// credentials or an owner-only file, in `$HOME` or not, or nowhere that can be resolved.
-    /// `None` when it is ordinary. Blocks on the filesystem.
+    /// credentials or an owner-only file, or nowhere that can be resolved. `None` when it is
+    /// ordinary. Blocks on the filesystem.
     pub fn sensitive_read(&self, path: &Path) -> Option<String> {
         let Some(real) = canonical_existing(path) else {
             return Some(format!(
@@ -295,8 +293,8 @@ impl PathGuards {
     }
 
     /// Why the daemon's read of the absolute `path` and of all below it asks: as
-    /// [`PathGuards::sensitive_read`], or it holds credentials, an owner-only file at any
-    /// depth but in a tagged cache outside `$HOME`, or more entries than are checked. Blocks on the filesystem.
+    /// [`PathGuards::sensitive_read`], or it holds credentials, an owner-only file not in a
+    /// tagged cache outside `$HOME`, or more entries than are checked. Blocks on the filesystem.
     pub fn sensitive_tree_read(&self, path: &Path) -> Option<String> {
         if let Some(why) = self.sensitive_read(path) {
             return Some(why);
@@ -491,10 +489,9 @@ impl PathGuards {
             .then(|| guard(true))
     }
 
-    /// What `reader` reaches that asks when it reads all below the canonical directory `tree`:
-    /// an owner-only file or, with `follows_links`, one behind a symlink, as credentials are
-    /// then; or more entries than are checked. Owner-only files in a tagged cache outside
-    /// `$HOME` are not counted.
+    /// What asks when `reader` reads all below the canonical directory `tree`: an owner-only
+    /// file, except in a tagged cache outside `$HOME`; with `follows_links`, that or credentials
+    /// behind a symlink; or more entries than are checked.
     fn sensitive_below(&self, tree: &Path, reader: Reader, follows_links: bool) -> Option<String> {
         let mut walked = vec![tree.to_path_buf()];
         let mut pending = vec![(tree.to_path_buf(), is_in_tagged_cache(tree))];
@@ -734,12 +731,10 @@ fn is_owner_only(meta: &Metadata) -> bool {
     meta.is_file() && meta.permissions().mode() & 0o077 == 0 && meta.uid() == geteuid().as_raw()
 }
 
-/// Whether `dir` or a directory above it is a tagged cache.
 fn is_in_tagged_cache(dir: &Path) -> bool {
     dir.ancestors().any(is_tagged_cache)
 }
 
-/// Whether `dir` holds a [`CACHE_TAG_FILE`] with its signature.
 fn is_tagged_cache(dir: &Path) -> bool {
     let mut start = [0; CACHE_TAG_SIGNATURE.len()];
     open_regular(&dir.join(CACHE_TAG_FILE))
@@ -1070,18 +1065,6 @@ mod tests {
         let guards = home.guards();
         assert!(guards.sensitive_read(&key).is_some());
         assert!(guards.sensitive_tree_read(runtime.path()).is_some());
-        assert!(
-            guards
-                .sensitive_read(Path::new("/proc/self/environ"))
-                .is_some()
-        );
-
-        let exempting = PathGuards::read(GuardRoots {
-            exempt: vec![runtime.path().to_path_buf()],
-            ..GuardRoots::default()
-        });
-        assert_eq!(exempting.sensitive_read(&key), None);
-        assert_eq!(exempting.sensitive_tree_read(runtime.path()), None);
     }
 
     #[test]

@@ -917,8 +917,8 @@ plan, a fork or a follow-up. A file asks when `cat` of it would. A directory
 asks when it holds a credentials tree, or an owner-only file at any
 depth: the walk follows no symlink, since one that leaves the directory
 resolves to nothing inside a quarantine, skips the scratch and spill
-directories and, outside `$HOME`, directories tagged as a cache with a
-`CACHEDIR.TAG` (cargo's `target`), and asks as well past 200,000 entries. The call asks once,
+directories and tagged caches outside `$HOME`, and asks as well past
+200,000 entries. The call asks once,
 showing every such path, and no permission mode or task run answers for the
 user (`Unattended::Never`); a refusal starts no sub-agent. A sub-agent's own
 `relay` is not asked, because its paths resolve only in what it was handed and
@@ -1580,9 +1580,8 @@ with that or `memory.enabled`, and `ui` with `tools.ui.enabled`, for a
 sub-agent only. `cat`, `ls`
 and `echo` run in the daemon; `cat` and `see` put
 each file through the path guards first and ask before reading
-credentials or an owner-only file, wherever it is outside the scratch
-and spill directories, since the daemon sees the host's `/run`, `/tmp`
-and `/proc`. `grep`, `head`,
+credentials or an owner-only file outside the scratch and spill
+directories. `grep`, `head`,
 `tail`, `sort`, `uniq` and `wc` are the system's GNU programs: their
 arguments are quoted into a script that runs as a `bash` script does,
 through the classifier, the path guards and the sandbox, so they see the
@@ -1614,7 +1613,8 @@ and one that reads through symlinks as well (`grep -R`, `diff -r`, a
 `find` that runs a command) also for a link there that leads to
 credentials or to such a file, with the tree behind any other link
 walked in turn; past 200,000 entries the tree asks unchecked. Outside `$HOME`,
-owner-only files in a directory tagged as a cache are not counted. A glob is
+owner-only files in a directory tagged as a cache (`CACHEDIR.TAG`, as in
+cargo's `target`) are not counted. A glob is
 checked one level below its directory. What an unvetted command does to a path
 it names is unknown, so one that names `$HOME`, a personal folder or a
 directory holding them always asks too, and the script a shell is given
