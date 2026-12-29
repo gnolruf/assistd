@@ -16,10 +16,12 @@ use rmcp::service::{
 };
 use serde_json::Value;
 
+use assistd_config::mcp::is_loopback_host;
+
 use crate::error::McpError;
 use crate::stdio::{self, ChildLifeline, StdioConfig};
 use crate::streamable::{self, HttpConfig, HttpLifeline};
-use crate::{Definition, McpClient};
+use crate::{Definition, McpClient, Reach};
 
 /// Longest message read from a server, as a stdio line, a JSON body or one SSE event: a
 /// largest accepted image base64-encoded, plus envelope.
@@ -152,11 +154,15 @@ pub enum Connector {
 }
 
 impl Connector {
-    /// Whether the server can reach beyond this machine, or is itself reached by URL.
-    pub(crate) fn reaches_network(&self) -> bool {
+    /// How far a call to the server can carry what it sends.
+    pub(crate) fn reach(&self) -> Reach {
         match self {
-            Self::Stdio(cfg) => cfg.network,
-            Self::Http(_) => true,
+            Self::Stdio(cfg) if !cfg.network => Reach::ThisMachine,
+            Self::Stdio(_) => Reach::Network,
+            Self::Http(cfg) if cfg.url.host().as_ref().is_some_and(is_loopback_host) => {
+                Reach::Network
+            }
+            Self::Http(_) => Reach::Remote,
         }
     }
 

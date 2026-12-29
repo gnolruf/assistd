@@ -1,8 +1,9 @@
 //! `TurnContext`: what a tool call is told about the turn it runs in.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -10,6 +11,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tracing::warn;
 
+use assistd_config::McpServerName;
 use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, Question, RelayCallId, TaskId};
 use assistd_memory::StoredRelayCall;
 
@@ -68,24 +70,47 @@ pub trait RelayLog: fmt::Debug + Send + Sync + 'static {
 }
 
 /// Whether tool calls have read this machine into a history, after which anything the model
-/// sends out could carry what they read. Clones share the answer.
+/// sends out could carry what they read. What a remote MCP server returned counts too, and is
+/// told apart. Clones share the answer.
 #[derive(Debug, Clone, Default)]
-pub struct HostReads(Arc<AtomicBool>);
+pub struct HostReads(Arc<Mutex<ReadSources>>);
+
+/// Where what tool calls read into a history came from.
+#[derive(Debug, Default)]
+struct ReadSources {
+    this_machine: bool,
+    remote_servers: HashSet<McpServerName>,
+}
 
 impl HostReads {
     /// A history already known to hold what tool calls read from this machine, or to hold none.
     pub fn known(seen: bool) -> Self {
-        Self(Arc::new(AtomicBool::new(seen)))
+        Self(Arc::new(Mutex::new(ReadSources {
+            this_machine: seen,
+            ..ReadSources::default()
+        })))
     }
 
-    /// Whether a tool call has read this machine into the history.
+    /// Whether a tool call has read this machine or a remote server into the history.
     pub fn seen(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        let sources = self.0.lock();
+        sources.this_machine || !sources.remote_servers.is_empty()
+    }
+
+    /// Whether a tool call has read anything into the history but what `server` returned.
+    pub fn seen_beyond(&self, server: &McpServerName) -> bool {
+        let sources = self.0.lock();
+        sources.this_machine || sources.remote_servers.iter().any(|read| read != server)
     }
 
     /// Note that a tool call read this machine into the history.
     pub fn record(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.lock().this_machine = true;
+    }
+
+    /// Note that a tool call read what remote `server` returned into the history.
+    pub fn record_remote(&self, server: &McpServerName) {
+        self.0.lock().remote_servers.insert(server.clone());
     }
 }
 
@@ -358,7 +383,14 @@ impl TurnContext {
         }
     }
 
-    /// Whether a tool call has read this machine into the turn's history.
+    /// Note that a tool call read what remote `server` returned into the turn's history.
+    pub fn record_remote_read(&self, server: &McpServerName) {
+        if let Some(host_reads) = &self.host_reads {
+            host_reads.record_remote(server);
+        }
+    }
+
+    /// Whether a tool call has read this machine or a remote server into the turn's history.
     pub fn has_read_host(&self) -> bool {
         self.host_reads.as_ref().is_some_and(HostReads::seen)
     }
@@ -367,6 +399,15 @@ impl TurnContext {
     /// an agent that called down to it, whose brief could carry what it read.
     pub fn chain_has_read_host(&self) -> bool {
         self.has_read_host() || self.callers_host_reads.iter().any(HostReads::seen)
+    }
+
+    /// [`chain_has_read_host`](Self::chain_has_read_host), leaving out what `server` itself
+    /// returned.
+    pub fn chain_has_read_beyond(&self, server: &McpServerName) -> bool {
+        self.host_reads
+            .iter()
+            .chain(&self.callers_host_reads)
+            .any(|host_reads| host_reads.seen_beyond(server))
     }
 
     /// The quarantine the turn's agent works in; `None` for an agent on the host.

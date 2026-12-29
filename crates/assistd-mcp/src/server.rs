@@ -20,7 +20,7 @@ use assistd_utils::backoff::{MIN_HEALTHY_SECONDS, RestartDecision, RestartPolicy
 use crate::definition::definition_hash;
 use crate::error::McpError;
 use crate::session::{Connector, Lifeline, McpPeer};
-use crate::{Definition, McpClient};
+use crate::{Definition, McpClient, Reach};
 
 /// How long a stopping server gets to exit after SIGTERM.
 const TERM_TIMEOUT: Duration = Duration::from_secs(10);
@@ -366,8 +366,8 @@ impl McpClient for McpServer {
         self.state.lock().relisted.redefines(name)
     }
 
-    fn reaches_network(&self) -> bool {
-        self.connector.reaches_network()
+    fn reach(&self) -> Reach {
+        self.connector.reach()
     }
 
     async fn invoke(

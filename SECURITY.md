@@ -42,9 +42,14 @@ the patched release is out.
 - **Permission modes.** Manual asks for every edit and unvetted script;
   Accept-edits also runs edits inside `tools.write.writable_paths`; the
   opt-in Auto puts the rest, plus unapproved app launches and MCP tool
-  calls, to the safety judge. Once this machine was read, every web fetch
-  and every call to an MCP server that reaches the network asks, in every
-  mode and whatever was approved for good; `web search` queries never ask.
+  calls, to the safety judge. Once an agent has read this machine, each of
+  its web fetches and each of its calls to an MCP server that reaches the
+  network asks, in every mode and whatever was approved for good. Two
+  things are let through: what a remote MCP server returned may go back to
+  that server unasked, and a web sub-agent handed none of this machine's
+  data is asked about once, when the main agent that read some starts it,
+  showing its task; it then fetches from approved hosts unasked.
+  `web search` queries never ask.
   A new web host always asks, as does a
   launch that hands a file or URL to an app that takes URLs.
 - **Safety judge.** A one-shot model verdict in Auto mode; it asks the

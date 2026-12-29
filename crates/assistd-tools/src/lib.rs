@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use assistd_config::McpServerName;
 use assistd_ipc::DefinitionHash;
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -109,6 +110,17 @@ pub trait Tool: fmt::Debug + Send + Sync + 'static {
         None
     }
 
+    /// The server on another machine that this tool's results come from, which already holds
+    /// what they say; `None` for any other tool.
+    fn remote_server(&self) -> Option<&McpServerName> {
+        None
+    }
+
+    /// This tool with its prompts asked through `gate`; `None` when it asks none itself.
+    fn asking(&self, _gate: Arc<dyn ConfirmationGate>) -> Option<Box<dyn Tool>> {
+        None
+    }
+
     /// Execute the tool with JSON arguments as part of `turn`.
     async fn invoke(&self, turn: &TurnContext, args: Value) -> Result<ToolOutput, ToolError>;
 }
@@ -155,10 +167,19 @@ impl ToolRegistry {
         }));
     }
 
-    /// Register each tool of `other` whose name `wanted` accepts, capped as `other` caps it.
-    pub fn adopt(&mut self, other: &Self, wanted: impl Fn(&str) -> bool) {
+    /// Register each tool of `other` whose name `wanted` accepts, capped as `other` caps it
+    /// and asking its prompts through `gate`.
+    pub fn adopt(
+        &mut self,
+        other: &Self,
+        gate: &Arc<dyn ConfirmationGate>,
+        wanted: impl Fn(&str) -> bool,
+    ) {
         let adopted = other.tools.iter().filter(|tool| wanted(tool.name()));
-        self.tools.extend(adopted.cloned());
+        self.tools.extend(adopted.map(|tool| {
+            tool.asking(Arc::clone(gate))
+                .map_or_else(|| Arc::clone(tool), Arc::from)
+        }));
     }
 
     /// Drop every tool whose name `keep` rejects.
@@ -294,6 +315,18 @@ impl Tool for CappedTool {
 
     fn reads_host(&self, args: &Value) -> bool {
         self.inner.reads_host(args)
+    }
+
+    fn remote_server(&self) -> Option<&McpServerName> {
+        self.inner.remote_server()
+    }
+
+    fn asking(&self, gate: Arc<dyn ConfirmationGate>) -> Option<Box<dyn Tool>> {
+        let inner = self.inner.asking(gate)?;
+        Some(Box::new(Self {
+            inner,
+            output_cap: Arc::clone(&self.output_cap),
+        }))
     }
 
     async fn invoke(&self, turn: &TurnContext, args: Value) -> Result<ToolOutput, ToolError> {

@@ -1,7 +1,8 @@
+use std::mem;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use assistd_tools::test_support::{AlwaysAllowGate, DenyAllGate};
-use assistd_tools::{Approval, ConfirmationGate, PinnedApprovals};
+use assistd_tools::{Approval, PinnedApprovals, ToolRegistry};
 use parking_lot::Mutex;
 use serde_json::json;
 
@@ -251,10 +252,19 @@ async fn adapter_turns_client_errors_into_error_envelopes() {
 }
 
 /// Counts the calls that reach the server.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct CountingClient {
     calls: AtomicUsize,
-    offline: bool,
+    reach: Reach,
+}
+
+impl CountingClient {
+    fn reaching(reach: Reach) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            reach,
+        }
+    }
 }
 
 #[async_trait]
@@ -263,8 +273,8 @@ impl McpClient for CountingClient {
         Ok(vec![mcp_tool("delete", "deletes a file")])
     }
 
-    fn reaches_network(&self) -> bool {
-        !self.offline
+    fn reach(&self) -> Reach {
+        self.reach
     }
 
     async fn invoke(
@@ -297,7 +307,7 @@ async fn gated_tool(
     gate: Arc<dyn ConfirmationGate>,
     approvals: Arc<PinnedApprovals>,
 ) -> (Box<dyn Tool>, Arc<CountingClient>) {
-    gated_tool_of(CountingClient::default(), gate, approvals).await
+    gated_tool_of(CountingClient::reaching(Reach::Network), gate, approvals).await
 }
 
 async fn gated_tool_of(
@@ -413,10 +423,7 @@ async fn approved_tool_on_the_network_asks_on_every_call_after_a_host_read() {
         asked: Mutex::new(Vec::new()),
     });
     let (networked, _) = gated_tool(gate.clone(), Arc::clone(&approvals)).await;
-    let offline = CountingClient {
-        offline: true,
-        ..CountingClient::default()
-    };
+    let offline = CountingClient::reaching(Reach::ThisMachine);
     let (offline, _) = gated_tool_of(offline, gate.clone(), approvals).await;
 
     let turn = TurnContext::default();
@@ -440,6 +447,77 @@ async fn approved_tool_on_the_network_asks_on_every_call_after_a_host_read() {
         assert!(request.always_allow.is_empty());
         assert_eq!(request.unattended, Unattended::Never);
     }
+}
+
+#[tokio::test]
+async fn what_a_remote_server_returned_goes_back_to_it_alone_unasked() {
+    let approvals = Arc::new(PinnedApprovals::unsaved());
+    let listed = definition_hash(&mcp_tool("delete", "deletes a file"));
+    approvals
+        .approve("mcp__files__delete", &listed)
+        .await
+        .expect("unsaved approve");
+    let gate = Arc::new(AnsweringGate {
+        answer: Approval::Once,
+        asked: Mutex::new(Vec::new()),
+    });
+    let client = CountingClient::reaching(Reach::Remote);
+    let (remote, _) = gated_tool_of(client, gate.clone(), approvals).await;
+    let asks_in = async |turn: &TurnContext| {
+        remote.invoke(turn, json!({})).await.unwrap();
+        !mem::take(&mut *gate.asked.lock()).is_empty()
+    };
+
+    let turn = TurnContext::default();
+    turn.record_remote_read(remote.remote_server().expect("the server is remote"));
+    assert!(!asks_in(&turn).await);
+    assert!(turn.has_read_host());
+
+    turn.record_remote_read(&"other".parse().unwrap());
+    assert!(asks_in(&turn).await);
+
+    let turn = TurnContext::default();
+    turn.record_host_read();
+    assert!(asks_in(&turn).await);
+}
+
+#[tokio::test]
+async fn an_adopted_tool_asks_the_gate_of_the_agent_that_adopted_it() {
+    let (tool, client) = gated_tool(
+        Arc::new(AlwaysAllowGate),
+        Arc::new(PinnedApprovals::unsaved()),
+    )
+    .await;
+    let mut main_tools = ToolRegistry::new();
+    main_tools.register_boxed(tool);
+    let mut adopted = ToolRegistry::new();
+    let gate: Arc<dyn ConfirmationGate> = Arc::new(DenyAllGate);
+    adopted.adopt(&main_tools, &gate, |_| true);
+
+    let tool = adopted.get("mcp__files__delete").expect("adopted");
+    tool.invoke(&TurnContext::default(), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(client.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn spoken_arguments_leave_nothing_out_unsaid() {
+    let args = json!({
+        "a": "in (brackets) and `ticks`",
+        "b": "x".repeat(SPOKEN_ARGUMENT_CHARS + 5),
+        "c": 1,
+        "d": ["e"],
+        "f": "unnamed",
+    });
+    assert_eq!(
+        spoken_arguments(&args),
+        format!(
+            "It sends a: in brackets and ticks; b: {}, and 5 more characters; c: 1; \
+             d: [\"e\"]; and 1 more arguments.",
+            "x".repeat(SPOKEN_ARGUMENT_CHARS)
+        )
+    );
 }
 
 /// Advertises a fixed list of tools.

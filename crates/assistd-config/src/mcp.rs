@@ -492,7 +492,8 @@ fn is_server_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
-fn is_loopback_host(host: &Host<&str>) -> bool {
+/// Whether `host` is this machine: `127.0.0.0/8`, `::1` or `localhost`.
+pub fn is_loopback_host(host: &Host<&str>) -> bool {
     match host {
         Host::Ipv4(ip) => ip.is_loopback(),
         Host::Ipv6(ip) => ip.is_loopback(),
