@@ -31,9 +31,13 @@ the patched release is out.
   folder or a git work tree is refused; touching credentials, owner-only
   files, startup files, shell profiles or `PATH` directories always
   asks, as does a recursive read that reaches an owner-only file at any
-  depth or, when it follows symlinks, credentials behind one. `cat` and `see`, which read in the daemon rather than the
+  depth or, when it follows symlinks, credentials behind one. Outside
+  `$HOME`, a recursive read skips owner-only files in a directory tagged
+  as a cache (`CACHEDIR.TAG`), such as cargo's `target`; naming one still
+  asks. `cat` and `see`, which read in the daemon rather than the
   sandbox, put each file through the same check before reading it, so
-  credentials and owner-only files ask there too. `ls` and `cat -b`
+  credentials and owner-only files ask there too, also in `/tmp`, `/run`
+  and `/proc`: a script has its own, the daemon sees the host's. `ls` and `cat -b`
   show names, sizes and types without asking, as `ls` in a script does.
 - **Permission modes.** Manual asks for every edit and unvetted script;
   Accept-edits also runs edits inside `tools.write.writable_paths`; the

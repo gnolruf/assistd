@@ -16,10 +16,13 @@ const BIND_FLAGS: &[&str] = &[
 ];
 
 /// What a run of bwrap flags leaves mounted, later flags replacing what they cover.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Mounts {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::policy) struct Mounts {
     /// Writable empty tmpfs mounts no later bind covers.
     private: Vec<PathBuf>,
+    /// Where the sandbox's own files replace the host's, writable or not, with no later bind
+    /// over them.
+    own: Vec<PathBuf>,
     /// Host binds no later tmpfs covers.
     shared: Vec<PathBuf>,
     /// The directory the command starts in, when the flags name one.
@@ -28,13 +31,17 @@ pub(super) struct Mounts {
 
 impl Mounts {
     /// The mounts `flags`, the bwrap arguments before `--`, leave in place.
-    pub(super) fn of(flags: &[&OsStr]) -> Self {
+    pub(in crate::policy) fn of(flags: &[&OsStr]) -> Self {
         let mut mounts = Self::default();
         let mut rest = flags;
         while let [flag, tail @ ..] = rest {
             rest = match (flag.to_str(), tail) {
                 (Some("--tmpfs"), [dir, tail @ ..]) => {
                     mounts.mount_tmpfs(Path::new(dir));
+                    tail
+                }
+                (Some("--dev" | "--proc"), [dir, tail @ ..]) => {
+                    mounts.mount_own(Path::new(dir));
                     tail
                 }
                 (Some("--chdir"), [dir, tail @ ..]) => {
@@ -56,14 +63,34 @@ impl Mounts {
     }
 
     fn mount_tmpfs(&mut self, dir: &Path) {
-        self.private.retain(|private| !private.starts_with(dir));
-        self.shared.retain(|shared| !shared.starts_with(dir));
+        self.mount_own(dir);
         self.private.push(dir.to_path_buf());
     }
 
+    fn mount_own(&mut self, dir: &Path) {
+        for covered in [&mut self.private, &mut self.own, &mut self.shared] {
+            covered.retain(|mounted| !mounted.starts_with(dir));
+        }
+        self.own.push(dir.to_path_buf());
+    }
+
     pub(super) fn mount_bind(&mut self, dir: &Path) {
-        self.private.retain(|private| !private.starts_with(dir));
+        for covered in [&mut self.private, &mut self.own] {
+            covered.retain(|mounted| !mounted.starts_with(dir));
+        }
         self.shared.push(dir.to_path_buf());
+    }
+
+    /// Whether the innermost mount `path` is in is a bind of the host's.
+    pub(in crate::policy) fn shows_host(&self, path: &Path) -> bool {
+        let innermost = |mounts: &[PathBuf]| {
+            mounts
+                .iter()
+                .filter(|mounted| path.starts_with(mounted))
+                .map(|mounted| mounted.components().count())
+                .max()
+        };
+        innermost(&self.shared) > innermost(&self.own)
     }
 
     /// The private mount `path` is in, unless a host bind inside that
@@ -141,9 +168,40 @@ mod tests {
             hidden,
             Mounts {
                 private: vec![PathBuf::from("/srv")],
+                own: vec![PathBuf::from("/srv")],
                 shared: Vec::new(),
                 working_dir: None,
             }
         );
+    }
+
+    #[test]
+    fn the_innermost_mount_decides_whose_files_a_path_shows() {
+        let mounts = mounts_of(&[
+            "--ro-bind",
+            "/",
+            "/",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/run",
+            "--bind",
+            "/run/media",
+            "/run/media",
+            "--tmpfs",
+            "/opt",
+            "--remount-ro",
+            "/opt",
+        ]);
+        for (path, shown) in [
+            ("/mnt/data/key", true),
+            ("/run/media/usb/key", true),
+            ("/run/user/1000/key", false),
+            ("/proc/1/environ", false),
+            ("/opt/key", false),
+        ] {
+            assert_eq!(mounts.shows_host(Path::new(path)), shown, "{path}");
+        }
+        assert!(!mounts_of(&["--ro-bind", "/usr", "/usr"]).shows_host(Path::new("/mnt/key")));
     }
 }
