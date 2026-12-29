@@ -917,7 +917,8 @@ plan, a fork or a follow-up. A file asks when `cat` of it would. A directory
 asks when it holds a credentials tree, or an owner-only file at any
 depth: the walk follows no symlink, since one that leaves the directory
 resolves to nothing inside a quarantine, skips the scratch and spill
-directories, and asks as well past 200,000 entries. The call asks once,
+directories and, outside `$HOME`, directories tagged as a cache with a
+`CACHEDIR.TAG` (cargo's `target`), and asks as well past 200,000 entries. The call asks once,
 showing every such path, and no permission mode or task run answers for the
 user (`Unattended::Never`); a refusal starts no sub-agent. A sub-agent's own
 `relay` is not asked, because its paths resolve only in what it was handed and
@@ -1603,13 +1604,17 @@ lists do not hold for its program, a redirection
 from bash's `/dev/tcp` or `/dev/udp`). The path guards
 then resolve every target: destroying `$HOME`, a personal folder or a
 git work tree is refused in every mode, and touching credentials, an
-owner-only file in `$HOME`, a startup file, a shell profile or a
-directory on `PATH` always asks. A program that reads a whole tree
+owner-only file, a startup file, a shell profile or a
+directory on `PATH` always asks. An owner-only file is one of the daemon's
+user's that no one else may read; for a script it counts in `$HOME` and
+wherever the sandbox's mounts show the host's files, so not in its private
+`/tmp`, `/run`, `/dev` and `/proc`. A program that reads a whole tree
 (`grep -r`, `cp -r`) asks for an owner-only file at any depth below it,
 and one that reads through symlinks as well (`grep -R`, `diff -r`, a
 `find` that runs a command) also for a link there that leads to
 credentials or to such a file, with the tree behind any other link
-walked in turn; past 200,000 entries the tree asks unchecked. A glob is
+walked in turn; past 200,000 entries the tree asks unchecked. Outside `$HOME`,
+owner-only files in a directory tagged as a cache are not counted. A glob is
 checked one level below its directory. What an unvetted command does to a path
 it names is unknown, so one that names `$HOME`, a personal folder or a
 directory holding them always asks too, and the script a shell is given

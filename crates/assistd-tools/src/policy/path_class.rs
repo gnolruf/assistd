@@ -5,13 +5,16 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{DirEntry, FileType, Metadata};
-use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Read};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use assistd_utils::fs::open_regular;
 use assistd_utils::path::{canonical_existing, expand_tilde, lexical_clean, tilde_remainder};
+use rustix::process::geteuid;
 
 use super::review::{Action, Analysis, Class, Effect, Reach};
+use super::sandbox::Mounts;
 use super::watched::LockedPaths;
 
 /// Credentials and identity, below `$HOME`.
@@ -64,6 +67,13 @@ const MAX_CARRIED_ENTRIES: usize = 4096;
 /// tree holding more is not vetted.
 const MAX_TREE_ENTRIES: usize = 200_000;
 
+/// The file that marks a directory as holding only what a program can make again, as
+/// cargo's `target` does.
+const CACHE_TAG_FILE: &str = "CACHEDIR.TAG";
+
+/// What a [`CACHE_TAG_FILE`] starts with.
+const CACHE_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
 /// The personal folders, each with its `user-dirs.dirs` key and the name used without one.
 const PERSONAL_FOLDERS: &[(&str, &str)] = &[
     ("XDG_DESKTOP_DIR", "Desktop"),
@@ -79,7 +89,7 @@ pub enum PathVerdict {
     /// An effect destroys `$HOME`, a personal folder or a git work tree, which is refused in
     /// every mode; holds what and where, for the error line.
     Refused(String),
-    /// An effect touches credentials, an owner-only file in `$HOME`, a startup file, a shell
+    /// An effect touches credentials, an owner-only file, a startup file, a shell
     /// profile or a directory on `PATH`, or hands an unvetted command `$HOME` or a personal
     /// folder, which always asks; holds what and where, for the prompt.
     Sensitive(String),
@@ -113,6 +123,8 @@ pub struct PathGuards {
     home: Option<PathBuf>,
     cwd: Option<PathBuf>,
     exempt: Vec<PathBuf>,
+    /// What a script's sandbox mounts; without it, a script sees none of the host but `$HOME`.
+    mounts: Mounts,
     /// Trees whose recursive deletion or mode change is catastrophic, ancestors included.
     irreplaceable: Vec<(PathBuf, Guarded)>,
     sensitive: Vec<(PathBuf, Guarded)>,
@@ -123,7 +135,8 @@ pub struct PathGuards {
 enum Reader {
     /// The daemon, which sees all of this machine: anywhere.
     Daemon,
-    /// A sandboxed script, whose `/tmp` and `/run` are its own: in `$HOME`.
+    /// A sandboxed script, whose `/tmp` and `/run` are its own: in `$HOME` and wherever its
+    /// sandbox shows the host's files.
     Script,
 }
 
@@ -134,7 +147,7 @@ enum Guarded {
     PersonalFolder,
     WorkTree,
     Credentials,
-    /// A file only its owner may read, as programs keep tokens and keys.
+    /// A file of the daemon's user that no one else may read, as programs keep tokens and keys.
     OwnerOnly,
     Startup,
     ShellProfile,
@@ -212,9 +225,15 @@ impl PathGuards {
             home,
             cwd: roots.cwd,
             exempt,
+            mounts: Mounts::default(),
             irreplaceable,
             sensitive,
         }
+    }
+
+    /// These guards for scripts whose sandbox has `mounts`.
+    pub(super) fn seen_through(self, mounts: Mounts) -> Self {
+        Self { mounts, ..self }
     }
 
     /// Sort `analysis`'s effects: refused when one is catastrophic, else sensitive when one is,
@@ -277,7 +296,7 @@ impl PathGuards {
 
     /// Why the daemon's read of the absolute `path` and of all below it asks: as
     /// [`PathGuards::sensitive_read`], or it holds credentials, an owner-only file at any
-    /// depth, or more entries than are checked. Blocks on the filesystem.
+    /// depth but in a tagged cache outside `$HOME`, or more entries than are checked. Blocks on the filesystem.
     pub fn sensitive_tree_read(&self, path: &Path) -> Option<String> {
         if let Some(why) = self.sensitive_read(path) {
             return Some(why);
@@ -474,13 +493,15 @@ impl PathGuards {
 
     /// What `reader` reaches that asks when it reads all below the canonical directory `tree`:
     /// an owner-only file or, with `follows_links`, one behind a symlink, as credentials are
-    /// then; or more entries than are checked.
+    /// then; or more entries than are checked. Owner-only files in a tagged cache outside
+    /// `$HOME` are not counted.
     fn sensitive_below(&self, tree: &Path, reader: Reader, follows_links: bool) -> Option<String> {
         let mut walked = vec![tree.to_path_buf()];
-        let mut pending = walked.clone();
+        let mut pending = vec![(tree.to_path_buf(), is_in_tagged_cache(tree))];
         let mut checked = 0;
-        while let Some(dir) = pending.pop() {
-            let counted = self.counts_owner_only(&dir, reader);
+        while let Some((dir, parent_cached)) = pending.pop() {
+            let cached = !self.is_in_home(&dir) && (parent_cached || is_tagged_cache(&dir));
+            let counted = !cached && self.counts_owner_only(&dir, reader);
             if !(follows_links || counted || self.leads_home(&dir)) {
                 continue;
             }
@@ -500,7 +521,7 @@ impl PathGuards {
                 };
                 let path = entry.path();
                 if kind.is_dir() {
-                    pending.push(path);
+                    pending.push((path, cached));
                 } else if kind.is_file() && counted && is_owner_only_entry(&entry) {
                     return Some(format!(
                         "`{}`, a file only its owner may read",
@@ -511,7 +532,8 @@ impl PathGuards {
                         Some(Linked::Sensitive(what)) => return Some(what),
                         Some(Linked::Tree(target)) => {
                             walked.push(target.clone());
-                            pending.push(target);
+                            let cached = is_in_tagged_cache(&target);
+                            pending.push((target, cached));
                         }
                         None => {}
                     }
@@ -546,12 +568,15 @@ impl PathGuards {
     fn counts_owner_only(&self, path: &Path, reader: Reader) -> bool {
         let in_reach = match reader {
             Reader::Daemon => true,
-            Reader::Script => self
-                .home
-                .as_deref()
-                .is_some_and(|home| path.starts_with(home)),
+            Reader::Script => self.is_in_home(path) || self.mounts.shows_host(path),
         };
         in_reach && !self.exempt.iter().any(|exempt| path.starts_with(exempt))
+    }
+
+    fn is_in_home(&self, path: &Path) -> bool {
+        self.home
+            .as_deref()
+            .is_some_and(|home| path.starts_with(home))
     }
 
     /// Whether `$HOME` lies below the canonical `dir`.
@@ -703,9 +728,23 @@ fn is_owner_only_entry(entry: &DirEntry) -> bool {
     entry.metadata().is_ok_and(|meta| is_owner_only(&meta))
 }
 
-/// Whether `meta` is that of a regular file no one but its owner may read or write.
+/// Whether `meta` is that of a regular file of the daemon's user that no one else may read or
+/// write; the daemon cannot read another user's.
 fn is_owner_only(meta: &Metadata) -> bool {
-    meta.is_file() && meta.permissions().mode() & 0o077 == 0
+    meta.is_file() && meta.permissions().mode() & 0o077 == 0 && meta.uid() == geteuid().as_raw()
+}
+
+/// Whether `dir` or a directory above it is a tagged cache.
+fn is_in_tagged_cache(dir: &Path) -> bool {
+    dir.ancestors().any(is_tagged_cache)
+}
+
+/// Whether `dir` holds a [`CACHE_TAG_FILE`] with its signature.
+fn is_tagged_cache(dir: &Path) -> bool {
+    let mut start = [0; CACHE_TAG_SIGNATURE.len()];
+    open_regular(&dir.join(CACHE_TAG_FILE))
+        .and_then(|(mut tag, _)| tag.read_exact(&mut start))
+        .is_ok_and(|()| start == CACHE_TAG_SIGNATURE)
 }
 
 /// The personal folders of `home`: those the first `user-dirs.dirs` among `config` names,
@@ -1043,9 +1082,60 @@ mod tests {
         });
         assert_eq!(exempting.sensitive_read(&key), None);
         assert_eq!(exempting.sensitive_tree_read(runtime.path()), None);
+    }
 
-        let verdict = home.verdict(&format!("cat {}", key.display()));
-        assert!(matches!(verdict, PathVerdict::Ordinary(_)), "{verdict:?}");
+    #[test]
+    fn a_script_asks_for_an_owner_only_file_outside_home_where_it_sees_the_hosts() {
+        let home = Home::new();
+        let drive = TempDir::new().expect("tempdir");
+        let key = drive.path().join("key");
+        fs::write(&key, "x").expect("key");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).expect("chmod");
+        let private = drive.path().to_str().expect("utf-8");
+        let host_root = ["--ro-bind", "/", "/"];
+        let hidden = [host_root.as_slice(), &["--tmpfs", private]].concat();
+        for script in [
+            format!("head {}", key.display()),
+            format!("grep -r x {private}"),
+        ] {
+            for (flags, asks) in [(host_root.as_slice(), true), (&hidden, false)] {
+                let flags: Vec<&OsStr> = flags.iter().map(OsStr::new).collect();
+                let guards = home.guards().seen_through(Mounts::of(&flags));
+                let verdict = guards.verdict(analyze(&script, None, None));
+                assert_eq!(
+                    matches!(verdict, PathVerdict::Sensitive(_)),
+                    asks,
+                    "{script:?} under {flags:?}: {verdict:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tree_read_skips_owner_only_files_in_a_tagged_cache_outside_home_only() {
+        let home = Home::new();
+        let checkout = TempDir::new().expect("tempdir");
+        let guards = home.guards();
+        for project in [checkout.path(), &home.dir.path().join("repo")] {
+            let debug = project.join("target/debug");
+            fs::create_dir_all(&debug).expect("mkdir");
+            fs::write(debug.join("lock"), "").expect("lock");
+            fs::set_permissions(debug.join("lock"), fs::Permissions::from_mode(0o600))
+                .expect("chmod");
+        }
+        let target = checkout.path().join("target");
+        assert!(guards.sensitive_tree_read(checkout.path()).is_some());
+
+        for tagged in [&target, &home.dir.path().join("repo/target")] {
+            fs::write(tagged.join(CACHE_TAG_FILE), CACHE_TAG_SIGNATURE).expect("tag");
+        }
+        for skipped in [checkout.path(), &target, &target.join("debug")] {
+            let why = guards.sensitive_tree_read(skipped);
+            assert_eq!(why, None, "{skipped:?}");
+        }
+        assert!(guards.sensitive_read(&target.join("debug/lock")).is_some());
+        let in_home = home.dir.path().join("repo");
+        assert!(guards.sensitive_tree_read(&in_home).is_some());
     }
 
     #[test]

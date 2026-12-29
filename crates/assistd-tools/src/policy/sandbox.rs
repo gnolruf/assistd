@@ -12,7 +12,6 @@ use tokio::process::Command as ProcCommand;
 
 use self::command::{Layout, sandboxed_command};
 use self::home::SandboxHome;
-use self::mounts::Mounts;
 use self::scope::CommandScope;
 use super::allowlist::SearchPath;
 use super::file_scope::ConfinedRoot;
@@ -37,6 +36,7 @@ pub(crate) use confined::ConfinedSpawner;
 pub(crate) use home::is_within_visible_home_entry;
 #[cfg(any(test, feature = "test-support"))]
 pub use inert::inert_sandbox;
+pub(super) use mounts::Mounts;
 pub use probe::{SandboxError, probe_sandbox};
 pub use reader::{ReaderProgram, ReaderSandbox, ReaderSandboxError};
 pub use scope::ScopeError;
@@ -235,8 +235,8 @@ impl SandboxInfo {
     /// The path guards for commands run under this configuration: its
     /// `$HOME`, XDG directories and working directory, with the directories
     /// host shells look programs up in (the host `PATH`, `~/bin`, every
-    /// visible `~/<entry>/bin`) and the user unit path sensitive. Resolves
-    /// symlinks, so it blocks on the filesystem.
+    /// visible `~/<entry>/bin`) and the user unit path sensitive, and with
+    /// what a script sees of the host. Resolves symlinks, so it blocks on the filesystem.
     pub fn path_guards(&self) -> PathGuards {
         let host_home = std::env::var("HOME").ok();
         let home_dirs = SandboxHome::read(host_home.clone())
@@ -260,20 +260,24 @@ impl SandboxInfo {
             exempt,
             ..GuardRoots::default()
         };
-        PathGuards::read(match &self.profile {
+        let mounts = self
+            .layout(HomeAccess::Writable, &LockedPaths::default())
+            .mounts;
+        let guards = PathGuards::read(match &self.profile {
             Profile::Quarantine(quarantine) => GuardRoots {
                 home: Some(quarantine.home.clone()),
                 cwd: Some(quarantine.home.clone()),
                 ..roots
             },
             Profile::Host => GuardRoots {
-                cwd: self.host_working_dir(host_home.clone()),
+                cwd: mounts.working_dir.clone(),
                 home: host_home.map(PathBuf::from),
                 config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
                 data_home: std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
                 ..roots
             },
-        })
+        });
+        guards.seen_through(mounts)
     }
 
     /// The recovery clause of a note about a private directory: where a
@@ -347,13 +351,6 @@ impl SandboxInfo {
             Profile::Host => Layout::host(self, std::env::var("HOME").ok(), access, locked),
             Profile::Quarantine(quarantine) => Layout::quarantine(self, quarantine),
         }
-    }
-
-    /// The directory a host-profile command starts in. Blocks on the filesystem.
-    fn host_working_dir(&self, home: Option<String>) -> Option<PathBuf> {
-        Layout::host(self, home, HomeAccess::Writable, &LockedPaths::default())
-            .mounts
-            .working_dir
     }
 }
 
