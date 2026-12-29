@@ -126,7 +126,7 @@ impl Command for CatCommand {
             "[-bn] [--from N] [FILE]...",
             "Concatenate files, or echo stdin if no files given. Binary files \
          are rejected so their raw bytes don't pollute the model's context. \
-         Credentials and files in $HOME only their owner may read ask the user \
+         Credentials and files only their owner may read ask the user \
          first; a refusal exits 126.\n\
          \n\
          One file that is too long for one result is printed a page at a time: \

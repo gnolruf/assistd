@@ -914,7 +914,7 @@ it names on this machine through the path guards
 (`PathGuards::sensitive_tree_read`): each of `inputs`, each path and glob
 match of a written `over`, and each image file among the `attachments` of a
 plan, a fork or a follow-up. A file asks when `cat` of it would. A directory
-asks when it holds a credentials tree, or an owner-only file in `$HOME` at any
+asks when it holds a credentials tree, or an owner-only file at any
 depth: the walk follows no symlink, since one that leaves the directory
 resolves to nothing inside a quarantine, skips the scratch and spill
 directories, and asks as well past 200,000 entries. The call asks once,
@@ -1579,7 +1579,9 @@ with that or `memory.enabled`, and `ui` with `tools.ui.enabled`, for a
 sub-agent only. `cat`, `ls`
 and `echo` run in the daemon; `cat` and `see` put
 each file through the path guards first and ask before reading
-credentials or an owner-only file in `$HOME`. `grep`, `head`,
+credentials or an owner-only file, wherever it is outside the scratch
+and spill directories, since the daemon sees the host's `/run`, `/tmp`
+and `/proc`. `grep`, `head`,
 `tail`, `sort`, `uniq` and `wc` are the system's GNU programs: their
 arguments are quoted into a script that runs as a `bash` script does,
 through the classifier, the path guards and the sandbox, so they see the

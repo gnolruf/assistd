@@ -118,6 +118,15 @@ pub struct PathGuards {
     sensitive: Vec<(PathBuf, Guarded)>,
 }
 
+/// Who reads a file, which decides where an owner-only one is sensitive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    /// The daemon, which sees all of this machine: anywhere.
+    Daemon,
+    /// A sandboxed script, whose `/tmp` and `/run` are its own: in `$HOME`.
+    Script,
+}
+
 /// Which guard a path falls under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Guarded {
@@ -245,9 +254,9 @@ impl PathGuards {
         PathVerdict::Ordinary(why.map_or(analysis.class, |why| Class::Unvetted { why }))
     }
 
-    /// Why a read of the absolute `path`, following symlinks, asks: it lands on credentials or
-    /// an owner-only file in `$HOME`, or nowhere that can be resolved. `None` when it is
-    /// ordinary. Blocks on the filesystem.
+    /// Why the daemon's read of the absolute `path`, following symlinks, asks: it lands on
+    /// credentials or an owner-only file, in `$HOME` or not, or nowhere that can be resolved.
+    /// `None` when it is ordinary. Blocks on the filesystem.
     pub fn sensitive_read(&self, path: &Path) -> Option<String> {
         let Some(real) = canonical_existing(path) else {
             return Some(format!(
@@ -255,7 +264,9 @@ impl PathGuards {
                 path.display()
             ));
         };
-        let guard = self.guarded(Action::Read, &real, Reach::Named)?;
+        let guard = self
+            .sensitive_tree(Action::Read, &real, false)
+            .or_else(|| self.owner_only(&real, Reader::Daemon, false))?;
         let effect = Effect {
             action: Action::Read,
             path: path.display().to_string(),
@@ -264,9 +275,9 @@ impl PathGuards {
         Some(describe(&effect, &real, guard))
     }
 
-    /// Why a read of the absolute `path` and of all below it asks: as
-    /// [`PathGuards::sensitive_read`], or it holds credentials, an owner-only file in `$HOME`
-    /// at any depth, or more entries than are checked. Blocks on the filesystem.
+    /// Why the daemon's read of the absolute `path` and of all below it asks: as
+    /// [`PathGuards::sensitive_read`], or it holds credentials, an owner-only file at any
+    /// depth, or more entries than are checked. Blocks on the filesystem.
     pub fn sensitive_tree_read(&self, path: &Path) -> Option<String> {
         if let Some(why) = self.sensitive_read(path) {
             return Some(why);
@@ -280,7 +291,7 @@ impl PathGuards {
             };
             return Some(describe(&effect, &real, guard));
         }
-        let held = self.sensitive_below(&real, false)?;
+        let held = self.sensitive_below(&real, Reader::Daemon, false)?;
         Some(format!("reads `{}`, which holds {held}", path.display()))
     }
 
@@ -392,7 +403,7 @@ impl PathGuards {
         ))
     }
 
-    /// The guard `action` on the canonical `path` falls under, if any.
+    /// The guard a script's `action` on the canonical `path` falls under, if any.
     fn guarded(&self, action: Action, path: &Path, reach: Reach) -> Option<Guard> {
         let recursive = reach.is_recursive();
         let destroys = recursive && matches!(action, Action::Delete | Action::ChangeAttributes);
@@ -412,8 +423,10 @@ impl PathGuards {
                 return Some(Guard::of(path, Guarded::WorkTree, path));
             }
         }
-        self.sensitive_tree(action, path, recursive)
-            .or_else(|| self.owner_only(path, reach == Reach::Entries && action == Action::Read))
+        self.sensitive_tree(action, path, recursive).or_else(|| {
+            let scan_entries = reach == Reach::Entries && action == Action::Read;
+            self.owner_only(path, Reader::Script, scan_entries)
+        })
     }
 
     /// Why the read `effect` asks for what its program meets as it walks the tree at the
@@ -424,7 +437,7 @@ impl PathGuards {
             (Action::Read, Reach::LinkedTree) => true,
             _ => return None,
         };
-        let held = self.sensitive_below(path, follows_links)?;
+        let held = self.sensitive_below(path, Reader::Script, follows_links)?;
         Some(format!("reads `{}`, which holds {held}", effect.path))
     }
 
@@ -438,10 +451,10 @@ impl PathGuards {
             .map(|(tree, guarded)| Guard::of(tree, *guarded, path))
     }
 
-    /// The guard for an owner-only file in `$HOME` at `path`, or, when `scan_entries`, directly
-    /// inside it; files under an exempt directory do not count.
-    fn owner_only(&self, path: &Path, scan_entries: bool) -> Option<Guard> {
-        if !self.counts_owner_only(path) {
+    /// The guard for an owner-only file sensitive to `reader` at `path`, or, when
+    /// `scan_entries`, directly inside it.
+    fn owner_only(&self, path: &Path, reader: Reader, scan_entries: bool) -> Option<Guard> {
+        if !self.counts_owner_only(path, reader) {
             return None;
         }
         let guard = |holds| Guard {
@@ -459,15 +472,15 @@ impl PathGuards {
             .then(|| guard(true))
     }
 
-    /// What a read of all below the canonical directory `tree` reaches that asks: an owner-only
-    /// file in `$HOME` outside the exempt directories or, with `follows_links`, behind a
-    /// symlink, as credentials are then; or more entries than are checked.
-    fn sensitive_below(&self, tree: &Path, follows_links: bool) -> Option<String> {
+    /// What `reader` reaches that asks when it reads all below the canonical directory `tree`:
+    /// an owner-only file or, with `follows_links`, one behind a symlink, as credentials are
+    /// then; or more entries than are checked.
+    fn sensitive_below(&self, tree: &Path, reader: Reader, follows_links: bool) -> Option<String> {
         let mut walked = vec![tree.to_path_buf()];
         let mut pending = walked.clone();
         let mut checked = 0;
         while let Some(dir) = pending.pop() {
-            let counted = self.counts_owner_only(&dir);
+            let counted = self.counts_owner_only(&dir, reader);
             if !(follows_links || counted || self.leads_home(&dir)) {
                 continue;
             }
@@ -494,7 +507,7 @@ impl PathGuards {
                         path.display()
                     ));
                 } else if kind.is_symlink() && follows_links {
-                    match self.behind_link(&path, &walked) {
+                    match self.behind_link(&path, reader, &walked) {
                         Some(Linked::Sensitive(what)) => return Some(what),
                         Some(Linked::Tree(target)) => {
                             walked.push(target.clone());
@@ -508,16 +521,16 @@ impl PathGuards {
         None
     }
 
-    /// What the symlink `link` adds to a read of the `walked` trees that follows it: nothing
-    /// when it dangles, leads into one of them or to an ordinary file.
-    fn behind_link(&self, link: &Path, walked: &[PathBuf]) -> Option<Linked> {
+    /// What the symlink `link` adds to `reader`'s read of the `walked` trees that follows it:
+    /// nothing when it dangles, leads into one of them or to an ordinary file.
+    fn behind_link(&self, link: &Path, reader: Reader, walked: &[PathBuf]) -> Option<Linked> {
         let target = std::fs::canonicalize(link).ok()?;
         if walked.iter().any(|tree| target.starts_with(tree)) {
             return None;
         }
         let guard = self
             .sensitive_tree(Action::Read, &target, true)
-            .or_else(|| self.owner_only(&target, false));
+            .or_else(|| self.owner_only(&target, reader, false));
         match guard {
             Some(guard) => Some(Linked::Sensitive(format!(
                 "the symlink `{}` to {guard} (`{}`)",
@@ -529,12 +542,16 @@ impl PathGuards {
     }
 
     /// Whether an owner-only file at the canonical `path`, or directly inside it, is
-    /// sensitive: the path is in `$HOME` and under no exempt directory.
-    fn counts_owner_only(&self, path: &Path) -> bool {
-        self.home
-            .as_deref()
-            .is_some_and(|home| path.starts_with(home))
-            && !self.exempt.iter().any(|exempt| path.starts_with(exempt))
+    /// sensitive to `reader`; under an exempt directory none is.
+    fn counts_owner_only(&self, path: &Path, reader: Reader) -> bool {
+        let in_reach = match reader {
+            Reader::Daemon => true,
+            Reader::Script => self
+                .home
+                .as_deref()
+                .is_some_and(|home| path.starts_with(home)),
+        };
+        in_reach && !self.exempt.iter().any(|exempt| path.starts_with(exempt))
     }
 
     /// Whether `$HOME` lies below the canonical `dir`.
@@ -1001,6 +1018,34 @@ mod tests {
             let why = guards.sensitive_tree_read(&at(ordinary));
             assert_eq!(why, None, "{ordinary:?}");
         }
+    }
+
+    #[test]
+    fn an_owner_only_file_outside_home_asks_when_the_daemon_reads_it() {
+        let home = Home::new();
+        let runtime = TempDir::new().expect("tempdir");
+        let key = runtime.path().join("nested/api-key");
+        fs::create_dir(runtime.path().join("nested")).expect("mkdir");
+        fs::write(&key, "x").expect("key");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).expect("chmod");
+        let guards = home.guards();
+        assert!(guards.sensitive_read(&key).is_some());
+        assert!(guards.sensitive_tree_read(runtime.path()).is_some());
+        assert!(
+            guards
+                .sensitive_read(Path::new("/proc/self/environ"))
+                .is_some()
+        );
+
+        let exempting = PathGuards::read(GuardRoots {
+            exempt: vec![runtime.path().to_path_buf()],
+            ..GuardRoots::default()
+        });
+        assert_eq!(exempting.sensitive_read(&key), None);
+        assert_eq!(exempting.sensitive_tree_read(runtime.path()), None);
+
+        let verdict = home.verdict(&format!("cat {}", key.display()));
+        assert!(matches!(verdict, PathVerdict::Ordinary(_)), "{verdict:?}");
     }
 
     #[test]

@@ -131,7 +131,7 @@ extract is skipped.
 
 | Reason                  | What it means                                                           |
 |-------------------------|-------------------------------------------------------------------------|
-| `sensitive`             | Credentials, or a file in your home that only you may read.             |
+| `sensitive`             | Credentials, or a file that only you may read.                          |
 | `too large`             | Over `max_file_mb`, or an office file or e-book that expands too far.    |
 | `unsupported type`      | A binary format that is not read, such as an image or an archive.        |
 | `binary`                | Other binary content.                                                   |

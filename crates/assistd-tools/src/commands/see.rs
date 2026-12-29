@@ -63,7 +63,7 @@ impl Command for SeeCommand {
          `see img.png | wc` still surfaces the image).\n\
          \n\
          Exit 1 if the file is missing or not a recognized image format. \
-         Credentials and files in $HOME only their owner may read ask the user \
+         Credentials and files only their owner may read ask the user \
          first; a refusal exits 126.\n",
         )
     }
