@@ -79,7 +79,6 @@ impl WindowFrame {
         }
     }
 
-    /// Every frame that is or may be the window's.
     pub(super) fn candidates(&self) -> &[Node] {
         match self {
             Self::Own(frame) => slice::from_ref(frame),

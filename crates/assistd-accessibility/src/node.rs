@@ -136,13 +136,11 @@ pub(crate) async fn read_node(
     Ok(NodeRead { node, children })
 }
 
-/// Whether a node can take the focus as a field of text does, read-only ones included.
 fn is_text_field(role: Role, states: StateSet) -> bool {
     states.contains(State::Editable)
         || (states.contains(State::Focusable) && matches!(role, Role::Entry | Role::Text))
 }
 
-/// Whether the node is the input of an xterm.js terminal.
 async fn is_web_terminal(accessible: &AccessibleProxy<'_>) -> AccessibilityResult<bool> {
     let attributes = read_attributes(accessible).await?;
     Ok(attributes.get("class").is_some_and(|classes| {
@@ -152,7 +150,6 @@ async fn is_web_terminal(accessible: &AccessibleProxy<'_>) -> AccessibilityResul
     }))
 }
 
-/// The node's attributes; none when its app does not implement the call.
 async fn read_attributes(
     accessible: &AccessibleProxy<'_>,
 ) -> AccessibilityResult<HashMap<String, String>> {

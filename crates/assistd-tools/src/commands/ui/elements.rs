@@ -13,7 +13,6 @@ pub(crate) struct ViewedWindow {
     /// The id it was asked for by.
     pub(crate) target: WindowTarget,
     pub(crate) frame: NodeRef,
-    /// The process it belongs to, where the compositor or its app says.
     pub(crate) pid: Option<u32>,
     pub(crate) app: String,
     pub(crate) title: String,

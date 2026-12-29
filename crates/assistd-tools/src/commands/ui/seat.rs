@@ -209,10 +209,9 @@ impl SeatInput {
         self.windows.is_some()
     }
 
-    /// Send the keys of `sent` to its window from the keyboard of `turn`'s agent. The user is
-    /// asked for the keyboard when the agent has none, and for a shortcut it has not struck in
-    /// the turn; nothing is sent while a prompt is open, another window has the focus or the
-    /// window holds a terminal.
+    /// Send the keys of `sent` from the keyboard of `turn`'s agent, asking first for a keyboard
+    /// it lacks and a shortcut new to the turn. Nothing is sent while a prompt is open, another
+    /// window has the focus or the window holds a terminal.
     pub(super) async fn send(&self, turn: &TurnContext, sent: Sent<'_>) -> Result<(), SendError> {
         let mut used = turn.shared_seat().0.lock().await;
         let SeatUse {

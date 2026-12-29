@@ -708,7 +708,6 @@ impl UiCommand {
         Ok(())
     }
 
-    /// The tree below `frame`, that of the window `target`, unless a terminal is in it.
     async fn tree_without_terminal(
         &self,
         op: &str,
@@ -1567,7 +1566,6 @@ struct ListedWindow {
     id: WindowId,
     app: String,
     title: String,
-    /// What the compositor and its app said of it when it was named.
     row: WindowRow,
 }
 

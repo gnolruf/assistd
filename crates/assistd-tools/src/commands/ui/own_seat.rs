@@ -92,10 +92,9 @@ impl OwnSeatInput {
         }
     }
 
-    /// Send the keys of `sent` to its window from the seat of `turn`'s agent, asking the
-    /// user first for a shortcut new to the turn. Nothing is sent while a prompt is open, the
-    /// window lacks the seat's focus or it holds a terminal; devices the compositor moved are
-    /// given up.
+    /// Send the keys of `sent` from the seat of `turn`'s agent, asking first for a shortcut new
+    /// to the turn. Nothing is sent while a prompt is open or the window lacks the seat's focus
+    /// or holds a terminal; devices the compositor moved are given up.
     pub(super) async fn send(
         &self,
         turn: &TurnContext,

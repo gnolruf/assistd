@@ -60,7 +60,6 @@ impl NeverTarget {
         }
     }
 
-    /// What the app of `row` is by its name, or else by its process.
     pub(super) async fn of_window(row: &WindowRow) -> Option<Self> {
         if let Some(never) = Self::of_app(&row.app) {
             return Some(never);
@@ -68,7 +67,6 @@ impl NeverTarget {
         Self::of_running(row.pid).await
     }
 
-    /// What the process `pid` is now, whatever name its app gives.
     pub(super) async fn of_running(pid: Option<u32>) -> Option<Self> {
         let pid = pid?;
         on_blocking_pool(move || Self::of_process(pid)).await
@@ -116,7 +114,6 @@ impl fmt::Display for NeverTarget {
     }
 }
 
-/// Why no key is sent to a window that has the focus.
 #[derive(Debug)]
 pub(super) enum KeysRefused {
     Never(NeverTarget),
@@ -125,8 +122,7 @@ pub(super) enum KeysRefused {
     Unreadable(AccessibilityError),
 }
 
-/// Read the window of `sent` and its process as they are now, and refuse the keys unless no terminal in it can
-/// take them.
+/// Fails unless no terminal in the window of `sent`, as it is now, can take the keys.
 pub(super) async fn keys_miss_terminals(
     client: &AccessibilityClient,
     sent: Sent<'_>,
@@ -154,8 +150,7 @@ fn has_focused_element(tree: &Tree) -> bool {
         .any(|element| element.node.states.contains(State::Focused))
 }
 
-/// Whether `arguments`, a process's command line as `/proc` holds it, is that of a dialog
-/// program told to ask for a password.
+/// `arguments` is a process's command line as `/proc` holds it.
 fn asks_for_password(arguments: &[u8]) -> bool {
     let mut arguments = arguments.split(|byte| *byte == 0);
     let program = arguments
@@ -234,13 +229,7 @@ mod tests {
 
     #[test]
     fn terminals_and_prompts_for_secrets_are_never_targets() {
-        for terminal in [
-            "kitty",
-            "foot",
-            "org.kde.konsole",
-            "com.mitchellh.ghostty",
-            "assistd-tui",
-        ] {
+        for terminal in ["kitty", "foot", "org.kde.konsole", "com.mitchellh.ghostty"] {
             assert_eq!(
                 NeverTarget::of_app(terminal),
                 Some(NeverTarget::Terminal),

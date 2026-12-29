@@ -2552,11 +2552,8 @@ secrets. A terminal is known in three ways:
 - **By its app's name** (`assistd_wm::is_terminal_class`).
 - **By its process.** The process of the window, or one below it that
   runs the same executable, as the helpers of an Electron app do, has
-  the master side of a pty open. This holds whatever name the window
-  gives, so it covers the chat window under any class, and an editor
-  or an IDE with a terminal inside. All windows of such an app are
-  refused until its last terminal is closed. An app started from a
-  terminal has only the other side and is not taken for one.
+  the master side of a pty open. All windows of such an app, an editor
+  for one, are refused until its last terminal is closed.
 - **By what the window shows.** Its tree has an element that is not
   hidden, as one in a background tab is, and either has the role
   `terminal` or is the input of xterm.js, which `assistd-accessibility`
@@ -2572,20 +2569,19 @@ The process and the tree are checked after the last prompt the command
 waits on, so a terminal opened while the user was being asked is seen.
 
 What this does not see is a terminal in a web page that is no xterm.js
-and has no role, and one the walk did not read, past its bounds or
-below an element that failed to answer; when the walk left anything out
-and nothing it read has the focus, `key` sends nothing.
+and has no role, and one the walk did not read; when the walk left
+anything out and nothing it read has the focus, `key` sends nothing.
 Nor does it see a web page's terminal in a browser that publishes no
-tree, as one started without accessibility: `ui look` attaches what
-such a window shows, terminal and all, and `click` and `scroll` act in
-it, while `type` and `key` need a tree and send nothing. Refusing it
-would refuse every browser without accessibility, which `look` is for.
+tree: `look`, `click` and `scroll` work on it, while `type` and `key`
+need a tree and send nothing. Refusing it would refuse every browser
+without accessibility, which `look` is for.
 
 A secret prompt is known by what its app's name holds (a polkit agent,
 a pinentry, the prompter of a keyring or a wallet, an askpass, a
 graphical sudo), and a `zenity` or `kdialog` by an option on its command
-line that asks for a password or hides what is typed. `ui windows` lists a window known by its name or its
-process as not readable, and `ui tree` refuses each of them in one line.
+line that asks for a password or hides what is typed. `ui windows` lists
+a window known by its name or its process as not readable, and `ui tree`
+refuses each of them in one line.
 
 Nothing `ui` does is open to a sandboxed command. The accessibility bus
 is a socket in the user's runtime directory, and whatever connects to it
