@@ -226,6 +226,12 @@ const GREP_RECURSIVE: &[Flag] = &[
     Long("recursive"),
 ];
 
+/// Those of `grep`'s recursive options that follow every symlink below a directory.
+const GREP_FOLLOWS_LINKS: &[Flag] = &[Short('R'), Long("dereference-recursive")];
+
+/// `diff`'s options that make it compare every file below two directories, symlinks followed.
+const DIFF_RECURSIVE: &[Flag] = &[Short('r'), Long("recursive")];
+
 /// `grep`'s options naming a file of patterns or of globs.
 const GREP_FILE_OPTIONS: &[Flag] = &[Short('f'), Long("exclude-from"), Long("file")];
 
@@ -553,7 +559,8 @@ const READ_ONLY_PROGRAMS: &[ReadOnlyProgram] = &[
             Long("from-file"),
             Long("to-file"),
         ],
-        recursive: &[Short('r'), Long("recursive")],
+        recursive: DIFF_RECURSIVE,
+        follows_links: DIFF_RECURSIVE,
         ..ReadOnlyProgram::reading(
             "diff",
             OptionSpec {
@@ -1310,6 +1317,8 @@ pub(super) struct ReadOnlyProgram {
     pub operand_lists: &'static [Flag],
     /// The options that make it read every file below a directory operand.
     pub recursive: &'static [Flag],
+    /// Those of `recursive` that make it read behind every symlink below one as well.
+    pub follows_links: &'static [Flag],
     pub operands: Operands,
     /// It replaces an `@file` argument with the arguments that file holds.
     pub argument_files: bool,
@@ -1325,6 +1334,7 @@ impl ReadOnlyProgram {
             file_options: &[],
             operand_lists: &[],
             recursive: &[],
+            follows_links: &[],
             operands: Operands::Files,
             argument_files: false,
         }
@@ -1343,6 +1353,7 @@ impl ReadOnlyProgram {
         Self {
             file_options: GREP_FILE_OPTIONS,
             recursive: GREP_RECURSIVE,
+            follows_links: GREP_FOLLOWS_LINKS,
             operands: Operands::PatternThenFiles(GREP_PATTERN_OPTIONS),
             ..Self::reading(name, GREP_OPTIONS)
         }

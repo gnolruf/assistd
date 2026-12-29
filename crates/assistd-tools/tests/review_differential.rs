@@ -848,8 +848,9 @@ fn declares_read(effects: &[Effect], file: &Path) -> bool {
         .iter()
         .filter(|effect| effect.action == Action::Read)
         .any(|effect| {
-            below_work(&effect.path)
-                .is_some_and(|path| path == file || (effect.recursive && file.starts_with(&path)))
+            below_work(&effect.path).is_some_and(|path| {
+                path == file || (effect.reach.is_recursive() && file.starts_with(&path))
+            })
         })
 }
 

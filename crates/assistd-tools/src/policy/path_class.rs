@@ -4,14 +4,14 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{FileType, Metadata};
+use std::fs::{DirEntry, FileType, Metadata};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use assistd_utils::path::{canonical_existing, expand_tilde, lexical_clean, tilde_remainder};
 
-use super::review::{Action, Analysis, Class, Effect};
+use super::review::{Action, Analysis, Class, Effect, Reach};
 use super::watched::LockedPaths;
 
 /// Credentials and identity, below `$HOME`.
@@ -52,15 +52,16 @@ const DEFAULT_CONFIG_HOME: &str = ".config";
 /// The data directory below `$HOME` when `$XDG_DATA_HOME` is unset.
 const DEFAULT_DATA_HOME: &str = ".local/share";
 
-/// How many entries of a directory read throughout are checked for owner-only files.
+/// How many entries of a directory are checked for owner-only files when a read names some
+/// of them only at run time.
 const MAX_SCANNED_ENTRIES: usize = 1024;
 
 /// How many entries of a copied or moved tree are checked for symlinks and hidden entries; a
 /// tree holding more is not vetted.
 const MAX_CARRIED_ENTRIES: usize = 4096;
 
-/// How many entries of a tree read whole are checked for owner-only files; a tree holding
-/// more is not vetted.
+/// How many entries of a tree read whole are checked for owner-only files and symlinks; a
+/// tree holding more is not vetted.
 const MAX_TREE_ENTRIES: usize = 200_000;
 
 /// The personal folders, each with its `user-dirs.dirs` key and the name used without one.
@@ -217,7 +218,7 @@ impl PathGuards {
                 unresolved = unresolved.or(Some(effect));
                 continue;
             };
-            match self.guarded(effect.action, &path, effect.recursive) {
+            match self.guarded(effect.action, &path, effect.reach) {
                 Some(guard)
                     if guard.guarded.is_catastrophic() && effect.action != Action::Unknown =>
                 {
@@ -226,7 +227,7 @@ impl PathGuards {
                 Some(guard) => {
                     sensitive = sensitive.or_else(|| Some(describe(effect, &path, guard)));
                 }
-                None => {}
+                None => sensitive = sensitive.or_else(|| self.sensitive_walk(effect, &path)),
             }
         }
         if let Some(why) = sensitive {
@@ -254,11 +255,11 @@ impl PathGuards {
                 path.display()
             ));
         };
-        let guard = self.guarded(Action::Read, &real, false)?;
+        let guard = self.guarded(Action::Read, &real, Reach::Named)?;
         let effect = Effect {
             action: Action::Read,
             path: path.display().to_string(),
-            recursive: false,
+            reach: Reach::Named,
         };
         Some(describe(&effect, &real, guard))
     }
@@ -275,11 +276,11 @@ impl PathGuards {
             let effect = Effect {
                 action: Action::Read,
                 path: path.display().to_string(),
-                recursive: true,
+                reach: Reach::Tree,
             };
             return Some(describe(&effect, &real, guard));
         }
-        let held = self.owner_only_below(&real)?;
+        let held = self.sensitive_below(&real, false)?;
         Some(format!("reads `{}`, which holds {held}", path.display()))
     }
 
@@ -392,7 +393,8 @@ impl PathGuards {
     }
 
     /// The guard `action` on the canonical `path` falls under, if any.
-    fn guarded(&self, action: Action, path: &Path, recursive: bool) -> Option<Guard> {
+    fn guarded(&self, action: Action, path: &Path, reach: Reach) -> Option<Guard> {
+        let recursive = reach.is_recursive();
         let destroys = recursive && matches!(action, Action::Delete | Action::ChangeAttributes);
         let irreplaceable = self
             .irreplaceable
@@ -411,7 +413,19 @@ impl PathGuards {
             }
         }
         self.sensitive_tree(action, path, recursive)
-            .or_else(|| self.owner_only(path, recursive && action == Action::Read))
+            .or_else(|| self.owner_only(path, reach == Reach::Entries && action == Action::Read))
+    }
+
+    /// Why the read `effect` asks for what its program meets as it walks the tree at the
+    /// canonical `path`.
+    fn sensitive_walk(&self, effect: &Effect, path: &Path) -> Option<String> {
+        let follows_links = match (effect.action, effect.reach) {
+            (Action::Read, Reach::Tree) => false,
+            (Action::Read, Reach::LinkedTree) => true,
+            _ => return None,
+        };
+        let held = self.sensitive_below(path, follows_links)?;
+        Some(format!("reads `{}`, which holds {held}", effect.path))
     }
 
     /// The guard of the sensitive tree `action` on the canonical `path` lands in or, when
@@ -427,8 +441,7 @@ impl PathGuards {
     /// The guard for an owner-only file in `$HOME` at `path`, or, when `scan_entries`, directly
     /// inside it; files under an exempt directory do not count.
     fn owner_only(&self, path: &Path, scan_entries: bool) -> Option<Guard> {
-        let home = self.home.as_deref()?;
-        if !path.starts_with(home) || self.exempt.iter().any(|dir| path.starts_with(dir)) {
+        if !self.counts_owner_only(path) {
             return None;
         }
         let guard = |holds| Guard {
@@ -446,16 +459,98 @@ impl PathGuards {
             .then(|| guard(true))
     }
 
-    /// What of `$HOME` the tree at the canonical `path` holds that a read of it all asks
-    /// about, as [`owner_only_entry`] finds it outside the exempt directories.
-    fn owner_only_below(&self, path: &Path) -> Option<String> {
-        let home = self.home.as_deref()?;
-        let walked = if home.starts_with(path) { home } else { path };
-        if !walked.starts_with(home) || self.exempt.iter().any(|dir| walked.starts_with(dir)) {
+    /// What a read of all below the canonical directory `tree` reaches that asks: an owner-only
+    /// file in `$HOME` outside the exempt directories or, with `follows_links`, behind a
+    /// symlink, as credentials are then; or more entries than are checked.
+    fn sensitive_below(&self, tree: &Path, follows_links: bool) -> Option<String> {
+        let mut walked = vec![tree.to_path_buf()];
+        let mut pending = walked.clone();
+        let mut checked = 0;
+        while let Some(dir) = pending.pop() {
+            let counted = self.counts_owner_only(&dir);
+            if !(follows_links || counted || self.leads_home(&dir)) {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                checked += 1;
+                if checked > MAX_TREE_ENTRIES {
+                    return Some(format!(
+                        "more than {MAX_TREE_ENTRIES} entries, too many to check for credentials \
+                         and files only their owner may read"
+                    ));
+                }
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let path = entry.path();
+                if kind.is_dir() {
+                    pending.push(path);
+                } else if kind.is_file() && counted && is_owner_only_entry(&entry) {
+                    return Some(format!(
+                        "`{}`, a file only its owner may read",
+                        path.display()
+                    ));
+                } else if kind.is_symlink() && follows_links {
+                    match self.behind_link(&path, &walked) {
+                        Some(Linked::Sensitive(what)) => return Some(what),
+                        Some(Linked::Tree(target)) => {
+                            walked.push(target.clone());
+                            pending.push(target);
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// What the symlink `link` adds to a read of the `walked` trees that follows it: nothing
+    /// when it dangles, leads into one of them or to an ordinary file.
+    fn behind_link(&self, link: &Path, walked: &[PathBuf]) -> Option<Linked> {
+        let target = std::fs::canonicalize(link).ok()?;
+        if walked.iter().any(|tree| target.starts_with(tree)) {
             return None;
         }
-        owner_only_entry(walked, &self.exempt)
+        let guard = self
+            .sensitive_tree(Action::Read, &target, true)
+            .or_else(|| self.owner_only(&target, false));
+        match guard {
+            Some(guard) => Some(Linked::Sensitive(format!(
+                "the symlink `{}` to {guard} (`{}`)",
+                link.display(),
+                target.display()
+            ))),
+            None => target.is_dir().then_some(Linked::Tree(target)),
+        }
     }
+
+    /// Whether an owner-only file at the canonical `path`, or directly inside it, is
+    /// sensitive: the path is in `$HOME` and under no exempt directory.
+    fn counts_owner_only(&self, path: &Path) -> bool {
+        self.home
+            .as_deref()
+            .is_some_and(|home| path.starts_with(home))
+            && !self.exempt.iter().any(|exempt| path.starts_with(exempt))
+    }
+
+    /// Whether `$HOME` lies below the canonical `dir`.
+    fn leads_home(&self, dir: &Path) -> bool {
+        self.home
+            .as_deref()
+            .is_some_and(|home| home.starts_with(dir))
+    }
+}
+
+/// What lies behind a symlink a read follows.
+enum Linked {
+    /// Credentials or an owner-only file, described for the prompt.
+    Sensitive(String),
+    /// The canonical directory of a tree the read goes on into.
+    Tree(PathBuf),
 }
 
 /// A guard a path falls under.
@@ -472,6 +567,13 @@ impl Guard {
             guarded,
             holds: tree != path && tree.starts_with(path),
         }
+    }
+}
+
+impl fmt::Display for Guard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let holding = if self.holds { "a tree holding " } else { "" };
+        write!(f, "{holding}{}", self.guarded)
     }
 }
 
@@ -519,42 +621,6 @@ fn unnamed_entry(tree: &Path) -> Option<String> {
                 return Some(format!("the hidden entry `{}`", path.display()));
             }
             if kind.is_dir() {
-                pending.push(path);
-            }
-        }
-    }
-    None
-}
-
-/// The first owner-only file found below the directory `tree`, with no symlink followed and
-/// no directory under `exempt` entered, or that it holds more entries than are checked;
-/// `None` when it holds neither.
-fn owner_only_entry(tree: &Path, exempt: &[PathBuf]) -> Option<String> {
-    let mut pending = vec![tree.to_path_buf()];
-    let mut checked = 0;
-    while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            checked += 1;
-            if checked > MAX_TREE_ENTRIES {
-                return Some(format!(
-                    "more than {MAX_TREE_ENTRIES} entries, too many to check for files only \
-                     their owner may read"
-                ));
-            }
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            let path = entry.path();
-            if is_owner_only(&meta) {
-                return Some(format!(
-                    "`{}`, a file only its owner may read",
-                    path.display()
-                ));
-            }
-            if meta.is_dir() && !exempt.iter().any(|dir| path.starts_with(dir)) {
                 pending.push(path);
             }
         }
@@ -616,6 +682,10 @@ fn is_owner_only_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| is_owner_only(&meta))
 }
 
+fn is_owner_only_entry(entry: &DirEntry) -> bool {
+    entry.metadata().is_ok_and(|meta| is_owner_only(&meta))
+}
+
 /// Whether `meta` is that of a regular file no one but its owner may read or write.
 fn is_owner_only(meta: &Metadata) -> bool {
     meta.is_file() && meta.permissions().mode() & 0o077 == 0
@@ -662,15 +732,13 @@ fn describe(effect: &Effect, path: &Path, guard: Guard) -> String {
         Action::ChangeAttributes => "changes the mode of",
         Action::Unknown => "hands a command that could not be vetted",
     };
-    let holding = if guard.holds { "a tree holding " } else { "" };
     let class = if guard.guarded.is_catastrophic() {
         "catastrophic"
     } else {
         "sensitive"
     };
     format!(
-        "{verb} {holding}{} (`{}`, {}), a {class} path",
-        guard.guarded,
+        "{verb} {guard} (`{}`, {}), a {class} path",
         effect.path,
         path.display()
     )
@@ -932,6 +1000,46 @@ mod tests {
         ] {
             let why = guards.sensitive_tree_read(&at(ordinary));
             assert_eq!(why, None, "{ordinary:?}");
+        }
+    }
+
+    #[test]
+    fn a_script_that_reads_a_whole_tree_asks_about_what_its_walk_reaches() {
+        let home = Home::new();
+        let at = |below: &str| home.dir.path().join(below);
+        fs::create_dir_all(at("repo/vendor")).expect("mkdir");
+        symlink("../../.ssh", at("repo/vendor/keys")).expect("symlink");
+        symlink(at(".config"), at("Documents/project/settings")).expect("symlink");
+        symlink(at(".config/gh/hosts.yml"), at("spill/hosts")).expect("symlink");
+        symlink("..", at(".cache/pip/up")).expect("symlink");
+        symlink(at("Documents/notes.txt"), at(".cache/notes")).expect("symlink");
+        for script in [
+            "grep -r token ~/.config",
+            "cp -r ~/.config /tmp/copy",
+            "grep -R BEGIN ~/repo",
+            "grep --dereference-recursive BEGIN ~/repo",
+            "cd ~/repo && grep -R BEGIN",
+            "diff -r ~/repo /tmp/copy",
+            "find ~/repo -type l -exec cat {} +",
+            "grep -R token ~/Documents",
+            "grep -R token ~/spill",
+        ] {
+            let verdict = home.verdict(script);
+            assert!(
+                matches!(verdict, PathVerdict::Sensitive(_)),
+                "{script:?}: {verdict:?}"
+            );
+        }
+        for script in [
+            "grep -r BEGIN ~/repo",
+            "grep -r token ~/spill",
+            "grep -R x ~/.cache/pip",
+        ] {
+            let verdict = home.verdict(script);
+            assert!(
+                matches!(verdict, PathVerdict::Ordinary(Class::ReadOnly)),
+                "{script:?}: {verdict:?}"
+            );
         }
     }
 

@@ -17,7 +17,7 @@ use crate::command::{Command, CommandError, CommandInput, CommandOutput, Hint, U
 use crate::exec::POLICY_DENIED_EXIT;
 use crate::policy::{
     Action, Analysis, Approval, Class, Confirmation, ConfirmationGate, ConfirmationRequest, Effect,
-    PathGuards, Review, Risk, SandboxInfo, Summary, Unattended, WatchedPath, admits_edit,
+    PathGuards, Reach, Review, Risk, SandboxInfo, Summary, Unattended, WatchedPath, admits_edit,
     guarded_review, on_blocking_pool, spoken_path, watched_refusal,
 };
 
@@ -552,7 +552,7 @@ fn review_write(guards: &PathGuards, path: &Path, cfg: &WritePolicyCfg) -> Revie
         effects: vec![Effect {
             action: Action::Write,
             path: path.display().to_string(),
-            recursive: false,
+            reach: Reach::Named,
         }],
         carried: Vec::new(),
         always_allow: Vec::new(),

@@ -19,7 +19,7 @@ mod programs;
 mod variables;
 mod wrappers;
 
-pub use classify::{Action, Analysis, Class, Effect, analyze, classify};
+pub use classify::{Action, Analysis, Class, Effect, Reach, analyze, classify};
 
 /// The tool that runs a whole script, which a prompt calls a shell command.
 const SHELL_TOOL: &str = "bash";

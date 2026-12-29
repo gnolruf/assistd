@@ -30,7 +30,8 @@ the patched release is out.
 - **Path guards.** Resolve every `bash` and `write` target: destroying `$HOME`, a personal
   folder or a git work tree is refused; touching credentials, owner-only
   files, startup files, shell profiles or `PATH` directories always
-  asks. `cat` and `see`, which read in the daemon rather than the
+  asks, as does a recursive read that reaches an owner-only file at any
+  depth or, when it follows symlinks, credentials behind one. `cat` and `see`, which read in the daemon rather than the
   sandbox, put each file through the same check before reading it, so
   credentials and owner-only files ask there too. `ls` and `cat -b`
   show names, sizes and types without asking, as `ls` in a script does.
