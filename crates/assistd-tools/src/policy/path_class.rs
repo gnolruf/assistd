@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::FileType;
+use std::fs::{FileType, Metadata};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -58,6 +58,10 @@ const MAX_SCANNED_ENTRIES: usize = 1024;
 /// How many entries of a copied or moved tree are checked for symlinks and hidden entries; a
 /// tree holding more is not vetted.
 const MAX_CARRIED_ENTRIES: usize = 4096;
+
+/// How many entries of a tree read whole are checked for owner-only files; a tree holding
+/// more is not vetted.
+const MAX_TREE_ENTRIES: usize = 200_000;
 
 /// The personal folders, each with its `user-dirs.dirs` key and the name used without one.
 const PERSONAL_FOLDERS: &[(&str, &str)] = &[
@@ -259,6 +263,26 @@ impl PathGuards {
         Some(describe(&effect, &real, guard))
     }
 
+    /// Why a read of the absolute `path` and of all below it asks: as
+    /// [`PathGuards::sensitive_read`], or it holds credentials, an owner-only file in `$HOME`
+    /// at any depth, or more entries than are checked. Blocks on the filesystem.
+    pub fn sensitive_tree_read(&self, path: &Path) -> Option<String> {
+        if let Some(why) = self.sensitive_read(path) {
+            return Some(why);
+        }
+        let real = canonical_existing(path)?;
+        if let Some(guard) = self.sensitive_tree(Action::Read, &real, true) {
+            let effect = Effect {
+                action: Action::Read,
+                path: path.display().to_string(),
+                recursive: true,
+            };
+            return Some(describe(&effect, &real, guard));
+        }
+        let held = self.owner_only_below(&real)?;
+        Some(format!("reads `{}`, which holds {held}", path.display()))
+    }
+
     /// The directory relative targets resolve against.
     pub(crate) fn cwd(&self) -> Option<&Path> {
         self.cwd.as_deref()
@@ -386,12 +410,18 @@ impl PathGuards {
                 return Some(Guard::of(path, Guarded::WorkTree, path));
             }
         }
+        self.sensitive_tree(action, path, recursive)
+            .or_else(|| self.owner_only(path, recursive && action == Action::Read))
+    }
+
+    /// The guard of the sensitive tree `action` on the canonical `path` lands in or, when
+    /// `recursive`, reaches down to; a read is guarded by credentials alone.
+    fn sensitive_tree(&self, action: Action, path: &Path, recursive: bool) -> Option<Guard> {
         self.sensitive
             .iter()
             .filter(|(_, guarded)| action != Action::Read || *guarded == Guarded::Credentials)
             .find(|(tree, _)| path.starts_with(tree) || (recursive && holds(path, tree)))
             .map(|(tree, guarded)| Guard::of(tree, *guarded, path))
-            .or_else(|| self.owner_only(path, recursive && action == Action::Read))
     }
 
     /// The guard for an owner-only file in `$HOME` at `path`, or, when `scan_entries`, directly
@@ -414,6 +444,17 @@ impl PathGuards {
             .filter_map(Result::ok)
             .any(|entry| is_owner_only_file(&entry.path()))
             .then(|| guard(true))
+    }
+
+    /// What of `$HOME` the tree at the canonical `path` holds that a read of it all asks
+    /// about, as [`owner_only_entry`] finds it outside the exempt directories.
+    fn owner_only_below(&self, path: &Path) -> Option<String> {
+        let home = self.home.as_deref()?;
+        let walked = if home.starts_with(path) { home } else { path };
+        if !walked.starts_with(home) || self.exempt.iter().any(|dir| walked.starts_with(dir)) {
+            return None;
+        }
+        owner_only_entry(walked, &self.exempt)
     }
 }
 
@@ -485,6 +526,42 @@ fn unnamed_entry(tree: &Path) -> Option<String> {
     None
 }
 
+/// The first owner-only file found below the directory `tree`, with no symlink followed and
+/// no directory under `exempt` entered, or that it holds more entries than are checked;
+/// `None` when it holds neither.
+fn owner_only_entry(tree: &Path, exempt: &[PathBuf]) -> Option<String> {
+    let mut pending = vec![tree.to_path_buf()];
+    let mut checked = 0;
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            checked += 1;
+            if checked > MAX_TREE_ENTRIES {
+                return Some(format!(
+                    "more than {MAX_TREE_ENTRIES} entries, too many to check for files only \
+                     their owner may read"
+                ));
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let path = entry.path();
+            if is_owner_only(&meta) {
+                return Some(format!(
+                    "`{}`, a file only its owner may read",
+                    path.display()
+                ));
+            }
+            if meta.is_dir() && !exempt.iter().any(|dir| path.starts_with(dir)) {
+                pending.push(path);
+            }
+        }
+    }
+    None
+}
+
 /// Up to one more than [`MAX_CARRIED_ENTRIES`] entries of `dir`, each with its own type, not
 /// that of what a symlink points at.
 fn typed_entries(dir: &Path) -> io::Result<Vec<(PathBuf, FileType)>> {
@@ -535,10 +612,13 @@ fn xdg_dirs(xdg_home: Option<PathBuf>, home: &Path, default: &str) -> Vec<PathBu
     dirs
 }
 
-/// Whether `path` is a regular file no one but its owner may read or write.
 fn is_owner_only_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o077 == 0)
+    std::fs::metadata(path).is_ok_and(|meta| is_owner_only(&meta))
+}
+
+/// Whether `meta` is that of a regular file no one but its owner may read or write.
+fn is_owner_only(meta: &Metadata) -> bool {
+    meta.is_file() && meta.permissions().mode() & 0o077 == 0
 }
 
 /// The personal folders of `home`: those the first `user-dirs.dirs` among `config` names,
@@ -829,6 +909,28 @@ mod tests {
             ".ssh/..",
         ] {
             let why = guards.sensitive_read(&at(ordinary));
+            assert_eq!(why, None, "{ordinary:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_of_a_whole_tree_asks_about_credentials_and_owner_only_files_at_any_depth() {
+        let home = Home::new();
+        let guards = home.guards();
+        let at = |below: &str| home.dir.path().join(below);
+        symlink(at(".ssh/id_ed25519"), at("Documents/project/key")).expect("symlink");
+        for sensitive in ["", "..", ".ssh", ".config", "work", "work/home/.config"] {
+            let why = guards.sensitive_tree_read(&at(sensitive));
+            assert!(why.is_some(), "{sensitive:?}");
+        }
+        for ordinary in [
+            "Documents",
+            "Documents/notes.txt",
+            "spill",
+            ".cache",
+            "repo",
+        ] {
+            let why = guards.sensitive_tree_read(&at(ordinary));
             assert_eq!(why, None, "{ordinary:?}");
         }
     }

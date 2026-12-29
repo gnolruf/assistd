@@ -77,6 +77,14 @@ impl Brief {
         !self.images.is_empty()
     }
 
+    /// The files the brief's images are read from, as its agent names them.
+    pub(super) fn image_files(&self) -> impl Iterator<Item = &Path> {
+        self.images.iter().filter_map(|source| match source {
+            ImageSource::File(path) => Some(path.as_path()),
+            ImageSource::User(_) => None,
+        })
+    }
+
     /// The brief as a plan's step run by an agent of the kind named `agent` and handed
     /// the reports of the steps `after` numbers.
     pub(super) fn planned(&self, agent: &str, after: Vec<u32>) -> RelayStepPlan {

@@ -908,7 +908,20 @@ of the user's turn, and go with the task as the first message; a call that
 carries any is refused while the `VisionGate` says the model sees none. A
 plan's are also loaded once before its first step starts, so an image a late
 step cannot be sent refuses the whole plan as a bad input does. A
-sub-agent sent an image starts as having read this machine. A file step is also
+sub-agent sent an image starts as having read this machine. Before any of
+these checks opens a file, a call made outside a quarantine puts every path
+it names on this machine through the path guards
+(`PathGuards::sensitive_tree_read`): each of `inputs`, each path and glob
+match of a written `over`, and each image file among the `attachments` of a
+plan, a fork or a follow-up. A file asks when `cat` of it would. A directory
+asks when it holds a credentials tree, or an owner-only file in `$HOME` at any
+depth: the walk follows no symlink, since one that leaves the directory
+resolves to nothing inside a quarantine, skips the scratch and spill
+directories, and asks as well past 200,000 entries. The call asks once,
+showing every such path, and no permission mode or task run answers for the
+user (`Unattended::Never`); a refusal starts no sub-agent. A sub-agent's own
+`relay` is not asked, because its paths resolve only in what it was handed and
+its own home. A file step is also
 refused, before anything starts, when its inputs hold more than twice a
 sub-agent's context budget of text, estimated from file sizes at four bytes a
 token. Counting stops at that limit, so even a tree with a build directory is

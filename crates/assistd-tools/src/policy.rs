@@ -37,9 +37,8 @@ pub use confirm::{
     Answer, Approval, CONFIRM_TIMEOUT, ConfirmRouter, ConfirmationGate, ConfirmationRequest,
     IpcConfirmationGate, JudgeContext, JudgedClass, MAX_PENDING_CONFIRMS, NoPendingConfirm,
     NoPendingQuestion, NoPendingReview, OpenPrompts, PromptParking, Risk, SpokenAnswer, Summary,
-    Unattended, VoiceGate,
+    Unattended, VoiceGate, spoken_list, spoken_path,
 };
-pub(crate) use confirm::{spoken_list, spoken_path};
 pub(crate) use egress::EgressPolicy;
 pub use file_scope::{ConfinedRoot, FileScope, OpenedInput};
 pub use judge::{JUDGE_TIMEOUT, JudgeModel, JudgedCommand, SafetyJudge, Verdict};

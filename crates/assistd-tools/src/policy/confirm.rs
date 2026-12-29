@@ -1036,7 +1036,7 @@ impl Drop for PendingPrompt<'_> {
 }
 
 /// `path` as a sentence can name it: its last component and the folder holding that.
-pub(crate) fn spoken_path(path: &Path) -> String {
+pub fn spoken_path(path: &Path) -> String {
     let file = path.file_name().map(OsStr::to_string_lossy);
     let folder = path
         .parent()
@@ -1049,8 +1049,8 @@ pub(crate) fn spoken_path(path: &Path) -> String {
     }
 }
 
-/// `items` as a sentence lists them, those past [`SPOKEN_LIST_ITEMS`] only counted.
-pub(crate) fn spoken_list(items: impl IntoIterator<Item = impl Into<String>>) -> String {
+/// `items` as a sentence lists them, those past the first few only counted.
+pub fn spoken_list(items: impl IntoIterator<Item = impl Into<String>>) -> String {
     let mut items: Vec<String> = items.into_iter().map(Into::into).collect();
     let more = items.len().saturating_sub(SPOKEN_LIST_ITEMS);
     items.truncate(SPOKEN_LIST_ITEMS);
