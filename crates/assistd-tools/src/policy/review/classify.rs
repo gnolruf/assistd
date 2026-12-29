@@ -90,8 +90,36 @@ pub struct Analysis {
 pub struct Effect {
     pub action: Action,
     pub path: String,
-    /// It reaches every entry below `path`, as `rm -r` or `grep -r` do.
-    pub recursive: bool,
+    pub reach: Reach,
+}
+
+/// How far below its path an [`Effect`] reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The path alone.
+    Named,
+    /// Entries below it that only the run names, as a glob or an expansion selects them.
+    Entries,
+    /// Every entry below it with no symlink there followed, as `rm -r` and `grep -r` do.
+    Tree,
+    /// Every entry below it and behind each symlink there, as `grep -R` does.
+    LinkedTree,
+}
+
+impl Reach {
+    /// Whether it goes below the path.
+    pub fn is_recursive(self) -> bool {
+        self != Self::Named
+    }
+
+    /// The reach of a read of entries only the run names, by a program that reaches this far
+    /// below each.
+    fn of_unnamed_entries(self) -> Self {
+        match self {
+            Self::Named => Self::Entries,
+            walked => walked,
+        }
+    }
 }
 
 /// What an [`Effect`] does to its path.
@@ -110,7 +138,7 @@ pub enum Action {
 struct EditArgs {
     /// Its operands that are paths known before it runs.
     operands: Vec<String>,
-    recursive: bool,
+    reach: Reach,
     /// Why its first option not vetted for it, or operand only known at run time, is neither.
     unvetted: Option<String>,
 }
@@ -342,7 +370,7 @@ impl Classifier<'_> {
                 ));
             }
             let target = spelled(&redirect.target, self.home_changed);
-            self.target(Action::Write, &target, false);
+            self.target(Action::Write, &target, Reach::Named);
         }
         Ok(())
     }
@@ -358,7 +386,7 @@ impl Classifier<'_> {
             let named = static_path(&word, self.home_changed)
                 .or_else(|| every_entry_of(&spelled(&word, self.home_changed)));
             if let Some(path) = named {
-                self.target(Action::Unknown, &path, true);
+                self.target(Action::Unknown, &path, Reach::Tree);
             }
         }
         let scripts = commands(words, start)
@@ -383,7 +411,7 @@ impl Classifier<'_> {
                 target.text
             )));
         } else {
-            self.read(target, false);
+            self.read(target, Reach::Named);
         }
     }
 
@@ -580,7 +608,7 @@ impl Classifier<'_> {
         let walked = options::walk(&wrapper.options, args);
         if wrapper.name == FEEDS_ARGUMENTS {
             for file in walked.values_of(XARGS_ARG_FILE_OPTIONS) {
-                self.read(file, false);
+                self.read(file, Reach::Named);
             }
         }
         if wrapper.name == "env" && walked.gives(ENV_CHDIR) {
@@ -608,9 +636,9 @@ impl Classifier<'_> {
                 "`{name}` reads files xargs names from stdin, only known at run time"
             ));
         }
-        let recursive = walked.gives(program.recursive);
-        let unseen_value = self.option_values(program, walked, recursive);
-        let unseen_operand = self.operands(program, args, walked, invocation, recursive);
+        let reach = operand_reach(program, walked);
+        let unseen_value = self.option_values(program, walked, reach);
+        let unseen_operand = self.operands(program, args, walked, invocation, reach);
         let found_by_command = self.found_by_command(program, args, walked);
         let unseen = unseen_value.or(unseen_operand).map(|arg| {
             format!(
@@ -631,7 +659,7 @@ impl Classifier<'_> {
         &mut self,
         program: &ReadOnlyProgram,
         walked: &'w Walked<'_>,
-        recursive: bool,
+        reach: Reach,
     ) -> Option<&'w Word> {
         let mut unseen = None;
         for given in &walked.options {
@@ -639,7 +667,7 @@ impl Classifier<'_> {
                 continue;
             };
             if program.reads_value_of(given.flag) {
-                self.read(value, recursive);
+                self.read(value, reach);
             } else if value.splits && self.may_lie_anywhere(value) {
                 unseen = unseen.or(Some(value));
             }
@@ -656,7 +684,7 @@ impl Classifier<'_> {
         args: &'w [Word],
         walked: &Walked<'_>,
         invocation: &Invocation,
-        recursive: bool,
+        reach: Reach,
     ) -> Option<&'w Word> {
         let pattern_operands = match program.operands {
             Operands::Unread => return self.unseen_operand(args, walked, &walked.operands),
@@ -669,10 +697,10 @@ impl Classifier<'_> {
         let (filled, read): (Vec<usize>, Vec<usize>) =
             files.iter().partition(|&&at| invocation.fills(&args[at]));
         for &at in &read {
-            self.read(&args[at], recursive);
+            self.read(&args[at], reach);
         }
-        if recursive && files.is_empty() {
-            self.target(Action::Read, ".", true);
+        if reach.is_recursive() && files.is_empty() {
+            self.target(Action::Read, ".", reach);
         }
         self.unseen_operand(args, walked, patterns)
             .or_else(|| self.unseen_operand(args, walked, &filled))
@@ -714,10 +742,10 @@ impl Classifier<'_> {
             ));
         }
         if walked.operands.is_empty() {
-            self.target(Action::Read, ".", true);
+            self.target(Action::Read, ".", Reach::LinkedTree);
         }
         for &start in &walked.operands {
-            self.read(&args[start], true);
+            self.read(&args[start], Reach::LinkedTree);
         }
         Ok(())
     }
@@ -729,7 +757,7 @@ impl Classifier<'_> {
             .text
             .strip_prefix('@')
             .filter(|_| program.argument_files)?;
-        self.read(&arg.part(file), false);
+        self.read(&arg.part(file), Reach::Named);
         Some(format!(
             "`{} @{file}` takes its arguments from a file, only known at run time",
             program.name
@@ -741,11 +769,12 @@ impl Classifier<'_> {
         word.dynamic && spelled(word, self.home_changed).contains(ANY_PATH_CHARS)
     }
 
-    /// Record a read of `word`; one only known at run time reads all of its static directory,
-    /// and one an expansion may send anywhere leaves the script unvetted.
-    fn read(&mut self, word: &Word, recursive: bool) {
+    /// Record a read of `word` that goes `reach` below it; one only known at run time reads
+    /// entries of its static directory, and one an expansion may send anywhere leaves the
+    /// script unvetted.
+    fn read(&mut self, word: &Word, reach: Reach) {
         match static_path(word, self.home_changed) {
-            Some(path) => self.target(Action::Read, &path, recursive),
+            Some(path) => self.target(Action::Read, &path, reach),
             None => {
                 let spelled = spelled(word, self.home_changed);
                 if spelled.contains(ANY_PATH_CHARS) {
@@ -754,7 +783,11 @@ impl Classifier<'_> {
                         word.text
                     )));
                 }
-                self.target(Action::Read, &static_prefix(&spelled), true);
+                self.target(
+                    Action::Read,
+                    &static_prefix(&spelled),
+                    reach.of_unnamed_entries(),
+                );
             }
         }
     }
@@ -769,25 +802,25 @@ impl Classifier<'_> {
     ) -> Result<(), String> {
         let EditArgs {
             operands,
-            recursive,
+            reach,
             unvetted,
         } = edit_args(edit, args, self.home_changed);
         self.runs_edit_program = true;
         match (edit.targets, operands.split_last()) {
             (_, None) => {}
-            (Targets::Removes, Some(_)) => self.each(Action::Delete, &operands, recursive),
+            (Targets::Removes, Some(_)) => self.each(Action::Delete, &operands, reach),
             (Targets::ChangesAllButFirst, Some(_)) => {
-                self.each(Action::ChangeAttributes, &operands[1..], recursive);
+                self.each(Action::ChangeAttributes, &operands[1..], reach);
             }
             _ if unvetted.is_some() => {}
-            (Targets::WritesAll, Some(_)) => self.each(Action::Write, &operands, false),
+            (Targets::WritesAll, Some(_)) => self.each(Action::Write, &operands, Reach::Named),
             (Targets::WritesLast, Some((last, sources))) if !sources.is_empty() => {
-                self.carry(Action::Read, sources, recursive);
-                self.copied_into(last, sources, recursive);
+                self.carry(Action::Read, sources, reach);
+                self.copied_into(last, sources, reach);
             }
             (Targets::Moves, Some((last, sources))) if !sources.is_empty() => {
-                self.carry(Action::Delete, sources, true);
-                self.copied_into(last, sources, false);
+                self.carry(Action::Delete, sources, Reach::Tree);
+                self.copied_into(last, sources, Reach::Named);
             }
             (Targets::WritesLast | Targets::Moves, Some(_)) => {}
         }
@@ -797,45 +830,45 @@ impl Classifier<'_> {
         per_item.or(unvetted).map_or(Ok(()), Err)
     }
 
-    fn each(&mut self, action: Action, paths: &[String], recursive: bool) {
+    fn each(&mut self, action: Action, paths: &[String], reach: Reach) {
         for path in paths {
-            self.target(action, path, recursive);
+            self.target(action, path, reach);
         }
     }
 
     /// Record `action` on each of a copy's or move's `sources`, and that it lands elsewhere.
-    fn carry(&mut self, action: Action, sources: &[String], recursive: bool) {
+    fn carry(&mut self, action: Action, sources: &[String], reach: Reach) {
         for source in sources {
             for path in self.placed(action, source) {
                 self.carried.push(path.clone());
                 self.effects.push(Effect {
                     action,
                     path,
-                    recursive,
+                    reach,
                 });
             }
         }
     }
 
     /// Record writes of `destination` and of where each source lands if it is a directory.
-    fn copied_into(&mut self, destination: &str, sources: &[String], recursive: bool) {
-        self.target(Action::Write, destination, recursive);
+    fn copied_into(&mut self, destination: &str, sources: &[String], reach: Reach) {
+        self.target(Action::Write, destination, reach);
         for name in sources
             .iter()
             .map(|source| basename(source))
             .filter(|name| !matches!(*name, "" | "." | ".."))
         {
-            self.target(Action::Write, &joined_path(destination, name), recursive);
+            self.target(Action::Write, &joined_path(destination, name), reach);
         }
     }
 
     /// Record an effect on `path` wherever the script's directory places it.
-    fn target(&mut self, action: Action, path: &str, recursive: bool) {
+    fn target(&mut self, action: Action, path: &str, reach: Reach) {
         let placed = self.placed(action, path);
         self.effects.extend(placed.into_iter().map(|path| Effect {
             action,
             path,
-            recursive,
+            reach,
         }));
     }
 
@@ -1009,6 +1042,17 @@ fn vetted_options(
     })
 }
 
+/// How far below a directory operand `program` reads when given `walked`'s options.
+fn operand_reach(program: &ReadOnlyProgram, walked: &Walked<'_>) -> Reach {
+    if walked.gives(program.follows_links) {
+        Reach::LinkedTree
+    } else if walked.gives(program.recursive) {
+        Reach::Tree
+    } else {
+        Reach::Named
+    }
+}
+
 /// Why a read-only program that reads its operands cannot be vetted when a file lists them.
 fn listed_operands(program: &ReadOnlyProgram, walked: &Walked<'_>) -> Option<String> {
     walked.values_of(program.operand_lists).next().map(|list| {
@@ -1034,7 +1078,11 @@ fn edit_args(edit: &EditProgram, args: &[Word], home_changed: bool) -> EditArgs 
     let walked = options::walk(&edit.options, args);
     let mut parsed = EditArgs {
         operands: Vec::new(),
-        recursive: walked.unlisted.is_some() || walked.gives(RECURSIVE_OPTIONS),
+        reach: if walked.unlisted.is_some() || walked.gives(RECURSIVE_OPTIONS) {
+            Reach::Tree
+        } else {
+            Reach::Named
+        },
         unvetted: walked
             .unlisted
             .map(|option| format!("`{} {}` is not a vetted option", edit.name, option.text)),
@@ -1634,7 +1682,13 @@ mod tests {
                 .effects
                 .iter()
                 .filter(|effect| effect.action != Action::Read)
-                .map(|effect| (effect.action, effect.path.as_str(), effect.recursive))
+                .map(|effect| {
+                    (
+                        effect.action,
+                        effect.path.as_str(),
+                        effect.reach.is_recursive(),
+                    )
+                })
                 .collect();
             assert_eq!(&analysis.class, class, "{script:?}");
             assert_eq!(changed, *changes, "{script:?}");

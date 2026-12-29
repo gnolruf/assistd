@@ -44,7 +44,7 @@ pub use file_scope::{ConfinedRoot, FileScope, OpenedInput};
 pub use judge::{JUDGE_TIMEOUT, JudgeModel, JudgedCommand, SafetyJudge, Verdict};
 pub(crate) use path_class::admits_edit;
 pub use path_class::{GuardRoots, PathGuards, PathVerdict};
-pub use review::{Action, Analysis, Class, Confirmation, Effect, analyze, classify};
+pub use review::{Action, Analysis, Class, Confirmation, Effect, Reach, analyze, classify};
 #[cfg(any(test, feature = "test-support"))]
 pub use sandbox::inert_sandbox;
 pub(crate) use sandbox::{ConfinedSpawner, Guarded, is_within_visible_home_entry};
@@ -251,7 +251,7 @@ fn files_read(analysis: &Analysis) -> Vec<String> {
     analysis
         .effects
         .iter()
-        .filter(|effect| effect.action == Action::Read && !effect.recursive)
+        .filter(|effect| effect.action == Action::Read && !effect.reach.is_recursive())
         .map(|effect| effect.path.clone())
         .collect()
 }

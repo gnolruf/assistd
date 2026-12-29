@@ -1602,7 +1602,13 @@ from bash's `/dev/tcp` or `/dev/udp`). The path guards
 then resolve every target: destroying `$HOME`, a personal folder or a
 git work tree is refused in every mode, and touching credentials, an
 owner-only file in `$HOME`, a startup file, a shell profile or a
-directory on `PATH` always asks. What an unvetted command does to a path
+directory on `PATH` always asks. A program that reads a whole tree
+(`grep -r`, `cp -r`) asks for an owner-only file at any depth below it,
+and one that reads through symlinks as well (`grep -R`, `diff -r`, a
+`find` that runs a command) also for a link there that leads to
+credentials or to such a file, with the tree behind any other link
+walked in turn; past 200,000 entries the tree asks unchecked. A glob is
+checked one level below its directory. What an unvetted command does to a path
 it names is unknown, so one that names `$HOME`, a personal folder or a
 directory holding them always asks too, and the script a shell is given
 (`bash -c`, a here-document) is classified for the same refusals. Asking for an unvetted script offers
