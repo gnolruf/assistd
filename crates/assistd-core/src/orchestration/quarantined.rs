@@ -158,7 +158,7 @@ impl Orchestrator {
         permissions: Permissions,
         world: &SubAgentWorld<'_>,
         report_tokens: u32,
-        gate: Arc<dyn ConfirmationGate>,
+        gate: &Arc<dyn ConfirmationGate>,
         turn: &TurnContext,
     ) -> AgentDefinition {
         let tools = self.subagent_tools(world, gate, spec, &permissions, turn);
@@ -199,7 +199,7 @@ impl Orchestrator {
     fn subagent_tools(
         &self,
         world: &SubAgentWorld<'_>,
-        gate: Arc<dyn ConfirmationGate>,
+        gate: &Arc<dyn ConfirmationGate>,
         spec: &AgentSpec,
         permissions: &Permissions,
         turn: &TurnContext,
@@ -209,7 +209,7 @@ impl Orchestrator {
             &self.policy.output,
             quarantine.output_dir(),
         )));
-        let mut commands = quarantine.commands(&self.policy.bash, Arc::clone(&gate));
+        let mut commands = quarantine.commands(&self.policy.bash, Arc::clone(gate));
         if let Some(docs) = &self.policy.docs {
             commands.register(docs.clone());
         }
@@ -218,21 +218,21 @@ impl Orchestrator {
         }
         if let Some(ui) = &self.policy.ui {
             let vision = Arc::clone(&self.policy.vision);
-            commands.register(ui.command(output_cap.spec(), Arc::clone(&gate), vision));
+            commands.register(ui.command(output_cap.spec(), Arc::clone(gate), vision));
         }
         commands.retain(|command| spec.tools.iter().any(|tool| tool.as_str() == command));
         let run = RunTool::new(Arc::new(commands), Arc::clone(&output_cap))
             .with_scratch_dir(&quarantine.home_dir());
         let mut tools = ToolRegistry::with_output_cap(output_cap);
         tools.register(run);
-        if let Some(orchestrator) = self.of_sub_agent(spec, gate, turn) {
+        if let Some(orchestrator) = self.of_sub_agent(spec, Arc::clone(gate), turn) {
             tools.register(RelayTool::over(orchestrator));
         }
         if world.asks_caller {
             tools.register(RaiseToCaller);
         }
         if let Some(offered) = self.mcp_tools(turn) {
-            tools.adopt(offered, |name| permissions.mcp.allows_tool(name));
+            tools.adopt(offered, gate, |name| permissions.mcp.allows_tool(name));
         }
         tools
     }

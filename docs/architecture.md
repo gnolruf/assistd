@@ -1297,7 +1297,8 @@ mode approves but a run does once when the host is one of the task's
 `allowed_hosts`, matched exactly. What the mode and hosts approve runs once,
 logged on `assistd::policy`, and never reaches the allowlist or the
 `approved_*.toml` files. Once the run has read this machine, each fetch is
-parked instead, whatever its host. Anything else is parked: the run turns `NeedsInput`,
+parked instead, whatever its host, and so is each call to a networked MCP server, unless all it read is what that
+remote server returned. Anything else is parked: the run turns `NeedsInput`,
 gives up its lane and request guard (its slot state stays in the slot, or
 in the stash once another holder takes that slot), and the queue snapshot carries the prompt as the run's `PausedPrompt`,
 so a client that subscribes later can still answer it. Questions the run
@@ -1673,7 +1674,16 @@ An approved host is trusted with what the model was told, not with what it
 has read. Once a tool call has read this machine into a history, `web fetch`
 asks about every URL, approved host or not, with no "always allow", and `relay`
 asks before a plan with a web step starts, showing those steps' tasks: either
-could carry what was read. `Tool::reads_host` decides what counts: every tool
+could carry what was read. So does every call to a tool of an MCP server that
+reaches the network (`McpClient::reach`: any `url` entry, and a
+`command` entry without `network = false`), showing its arguments, whatever
+was approved for good. What a `url` server off this machine returned does not
+make calls back to that same server ask: `HostReads` keeps the remote servers
+read from apart from this machine (`Tool::remote_server`), though a record
+read back from saved rows no longer tells them apart. A sub-agent's MCP call also asks when an agent that
+called down to it has read this machine, since its brief could carry that
+(`TurnContext::chain_has_read_host`), and goes through its step's gate, which names
+its task (`Tool::asking`). `Tool::reads_host` decides what counts: every tool
 and `run` command does except `web`, a `cat` of nothing but the saved files of
 relays that held none of this machine's data, a `relay` whose steps are shown
 none of it (no inputs, index or MCP server), `remember`, and the plan-mode
@@ -1745,7 +1755,7 @@ subcommand covers every run of it, and with one only that subcommand. A web
 host is covered by its exact name alone. A write directory covers what an edit
 scope directory would: paths below it, none behind a hidden entry. Prompts no
 mode approves unasked are never covered and still ask one at a time: a
-sensitive path, a fetch after local reads or over plain HTTP, a write too long
+sensitive path, a fetch or a networked MCP call after local reads, a fetch over plain HTTP, a write too long
 to show, a launch with files or a URL, and a script whose programs the
 classifier cannot name. So does anything the plan did not list.
 

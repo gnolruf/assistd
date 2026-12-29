@@ -429,7 +429,9 @@ never a fork.
   task of each sub-agent above it.
 - **This machine's data.** A sub-agent started by one that has read anything
   from this machine counts as having read it: you are asked before its task
-  goes to the web and before each page it fetches. A report from a sub-agent
+  goes to the web, before each page it fetches and before each call to an MCP
+  server that reaches the network, unless all that was read is what that same
+  remote server returned. A report from a sub-agent
   that reaches your files, your index, your windows or an MCP server counts
   as a read for the agent that gets it. A tree that reaches none of those
   fetches unasked.

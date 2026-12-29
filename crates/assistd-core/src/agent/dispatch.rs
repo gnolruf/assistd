@@ -288,7 +288,10 @@ async fn dispatch_tool_call(
     };
     let read_host = tool.reads_host(&call.arguments) || result.read_host;
     if read_host {
-        turn.context.record_host_read();
+        match tool.remote_server() {
+            Some(server) if !result.read_host => turn.context.record_remote_read(server),
+            _ => turn.context.record_host_read(),
+        }
     }
     (result, read_host)
 }

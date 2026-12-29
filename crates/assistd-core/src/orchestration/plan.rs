@@ -1291,7 +1291,7 @@ impl Orchestrator {
             permissions,
             &world,
             links.report_tokens,
-            gate,
+            &gate,
             turn,
         );
         let shown = Shown {

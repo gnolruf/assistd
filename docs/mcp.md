@@ -7,6 +7,21 @@ are offered to the model as `mcp__<server>__<tool>` from the next turn
 after it connects. Each call asks you first until you allow that tool
 for good.
 
+Once the conversation has read files or other data on this machine, every
+call to a server that reaches the network asks again, showing its
+arguments, since they could carry what was read. This holds for tools you
+allowed for good and in every permission mode, and the prompt offers no
+"always allow". A stdio server with `network = false` is exempt: its
+allowed tools keep running unasked.
+
+What an MCP tool returns counts as such data too. The exception is a server
+reached by a `url` that is not on this machine: it already has what it
+returned, so its allowed tools keep running unasked until something else is
+read, which can be a file or another MCP server. A stdio server can read the
+paths you grant it, so its first call may run unasked and the next one ask.
+After a daemon restart, or when you switch branches and back, everything
+read earlier counts as this machine's data.
+
 ```toml
 [mcp]
 enabled = true

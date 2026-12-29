@@ -11,11 +11,11 @@ use assistd_config::McpServerName;
 use assistd_ipc::attachment::MAX_IMAGE_BYTES;
 use assistd_ipc::{Attachment, DefinitionHash, PlannedAction};
 use assistd_tools::{
-    ConfirmSource, ConfirmationRequest, ImageMime, JudgeContext, JudgedClass, MCP_TOOL_NAME_PREFIX,
-    PinnedApprovalGate, Risk, Standing, Summary, Tool, ToolError, ToolOutput, TurnContext,
-    Unattended, VisionGate,
+    ConfirmSource, ConfirmationGate, ConfirmationRequest, ImageMime, JudgeContext, JudgedClass,
+    MCP_TOOL_NAME_PREFIX, PinnedApprovalGate, Risk, Standing, Summary, Tool, ToolError, ToolOutput,
+    TurnContext, Unattended, VisionGate,
 };
-use assistd_utils::text::human_size;
+use assistd_utils::text::{collapse_whitespace, human_size};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -43,6 +43,9 @@ pub use session::Connector;
 pub use stdio::{ServerSpawner, StdioConfig};
 pub use streamable::{HttpAuth, HttpConfig};
 
+const SPOKEN_ARGUMENTS: usize = 4;
+const SPOKEN_ARGUMENT_CHARS: usize = 80;
+
 /// A connection to a single MCP server.
 #[async_trait]
 pub trait McpClient: fmt::Debug + Send + Sync + 'static {
@@ -54,6 +57,11 @@ pub trait McpClient: fmt::Debug + Send + Sync + 'static {
         false
     }
 
+    /// How far a call can carry what it sends.
+    fn reach(&self) -> Reach {
+        Reach::Network
+    }
+
     /// Invoke the server-native tool `name` with `arguments`, the call having been confirmed
     /// for `definition`. Fails with [`McpError::ToolRedefined`] when that was the listed
     /// definition and the server has redefined the tool.
@@ -63,6 +71,17 @@ pub trait McpClient: fmt::Debug + Send + Sync + 'static {
         arguments: Value,
         definition: Definition,
     ) -> Result<CallToolResult, McpError>;
+}
+
+/// How far a call to a server can carry what it sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The server runs here without a network.
+    ThisMachine,
+    /// The server runs here, where it may read this machine, and reaches the network.
+    Network,
+    /// The server runs elsewhere, so its results hold nothing read from this machine.
+    Remote,
 }
 
 /// Which definition of a tool a call reaches.
@@ -94,9 +113,10 @@ impl Unsettled {
 /// Exposes one MCP tool as a [`Tool`] under `registry_name`. Each call asks the user first
 /// until the tool is approved for good, and again once its definition no longer hashes to
 /// `definition`; image results are dropped while `vision` reports no support.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct McpToolAdapter {
     client: Arc<dyn McpClient>,
+    server: McpServerName,
     tool: rmcp::model::Tool,
     definition: DefinitionHash,
     registry_name: String,
@@ -113,14 +133,31 @@ impl McpToolAdapter {
         }
     }
 
+    /// What a remote server returned may go back to that server.
+    fn could_carry_reads(&self, turn: &TurnContext) -> bool {
+        match self.client.reach() {
+            Reach::ThisMachine => false,
+            Reach::Network => turn.chain_has_read_host(),
+            Reach::Remote => turn.chain_has_read_beyond(&self.server),
+        }
+    }
+
     /// Whether the user allows this call with `args` to the `reached` definition. "Always"
-    /// approves the listed definition for good; a redefined one is asked about every time.
+    /// approves the listed definition for good; a redefined one, or a call that could carry
+    /// off what was read from this machine, is asked about every time.
     async fn confirmed(&self, turn: &TurnContext, args: &Value, reached: Definition) -> bool {
         let name = self.registry_name.as_str();
         let unsettled = match (self.approvals.standing(name, &self.definition), reached) {
-            (Standing::Approved, Definition::AsListed) => return true,
-            (Standing::Unapproved, _) => Unsettled::NeverApproved,
-            (Standing::Approved | Standing::Changed, _) => Unsettled::ChangedSinceApproved,
+            (Standing::Approved, Definition::AsListed) => None,
+            (Standing::Unapproved, _) => Some(Unsettled::NeverApproved),
+            (Standing::Approved | Standing::Changed, _) => Some(Unsettled::ChangedSinceApproved),
+        };
+        if self.could_carry_reads(turn) {
+            let request = self.request_after_host_read(args, unsettled);
+            return self.approvals.confirm_once(turn, request).await;
+        }
+        let Some(unsettled) = unsettled else {
+            return true;
         };
         let request = self.request(args, unsettled, reached);
         match reached {
@@ -168,6 +205,32 @@ impl McpToolAdapter {
             source: ConfirmSource::Main,
         }
     }
+
+    fn request_after_host_read(
+        &self,
+        args: &Value,
+        unsettled: Option<Unsettled>,
+    ) -> ConfirmationRequest {
+        let name = self.registry_name.as_str();
+        let clause = unsettled.map_or_default(|unsettled| format!(" that {},", unsettled.clause()));
+        ConfirmationRequest {
+            tool: name.to_string(),
+            script: format!("{args:#}"),
+            matched_pattern: format!(
+                "calls an MCP tool{clause} after files or other data on this machine were read, \
+                 which the arguments could carry"
+            ),
+            summary: call_summary(name).because(format!(
+                "Files or other data on this machine were read first, and the call could carry \
+                 them. {}",
+                spoken_arguments(args)
+            )),
+            always_allow: Vec::new(),
+            risk: Risk::Elevated,
+            unattended: Unattended::Never,
+            source: ConfirmSource::Main,
+        }
+    }
 }
 
 #[async_trait]
@@ -186,6 +249,17 @@ impl Tool for McpToolAdapter {
 
     fn definition(&self) -> Option<DefinitionHash> {
         Some(self.definition.clone())
+    }
+
+    fn remote_server(&self) -> Option<&McpServerName> {
+        (self.client.reach() == Reach::Remote).then_some(&self.server)
+    }
+
+    fn asking(&self, gate: Arc<dyn ConfirmationGate>) -> Option<Box<dyn Tool>> {
+        Some(Box::new(Self {
+            approvals: self.approvals.asking(gate),
+            ..self.clone()
+        }))
     }
 
     /// Always `Ok`: a declined or failed call becomes a failed [`ToolOutput`].
@@ -209,8 +283,8 @@ impl Tool for McpToolAdapter {
 
 /// [`Tool`] entries for every tool `client` exposes, named `mcp__<server_name>__<tool>`, minus
 /// malformed, duplicate or oversized tools and any past the server's count or total-size cap.
-/// Calls ask first unless `approvals` holds the tool's definition; images become a text note
-/// when `vision` says no.
+/// Calls ask first unless `approvals` holds the tool's definition, and always once they could
+/// carry off what was read from this machine; images become a text note when `vision` says no.
 pub async fn adapt_client_as_tools(
     client: Arc<dyn McpClient>,
     server_name: &McpServerName,
@@ -223,6 +297,7 @@ pub async fn adapt_client_as_tools(
         .map(|(registry_name, tool)| {
             Box::new(McpToolAdapter {
                 client: client.clone(),
+                server: server_name.clone(),
                 registry_name,
                 definition: definition_hash(&tool),
                 tool,
@@ -233,7 +308,6 @@ pub async fn adapt_client_as_tools(
         .collect())
 }
 
-/// The result of a call the user declined.
 /// A call of the tool registered as `registry_name`, in a sentence that names its server.
 fn call_summary(registry_name: &str) -> Summary {
     let named = registry_name
@@ -243,6 +317,37 @@ fn call_summary(registry_name: &str) -> Summary {
         Some((server, tool)) => format!("the {server} tool {tool}"),
         None => format!("the tool {registry_name}"),
     })
+}
+
+fn spoken_arguments(args: &Value) -> String {
+    let Some(arguments) = args.as_object().filter(|arguments| !arguments.is_empty()) else {
+        return "It sends no arguments.".to_string();
+    };
+    let mut spoken: Vec<String> = arguments
+        .iter()
+        .take(SPOKEN_ARGUMENTS)
+        .map(|(name, value)| spoken_argument(name, value))
+        .collect();
+    let unnamed = arguments.len().saturating_sub(SPOKEN_ARGUMENTS);
+    if unnamed > 0 {
+        spoken.push(format!("and {unnamed} more arguments"));
+    }
+    format!("It sends {}.", spoken.join("; "))
+}
+
+/// Brackets and backticks become spaces, since speech leaves out what brackets hold.
+fn spoken_argument(name: &str, value: &Value) -> String {
+    let value = match value {
+        Value::String(text) => Cow::Borrowed(text.as_str()),
+        other => Cow::Owned(other.to_string()),
+    };
+    let sayable = |text: &str| collapse_whitespace(&text.replace(['(', ')', '`'], " "));
+    let (name, value) = (sayable(name), sayable(&value));
+    let start: String = value.chars().take(SPOKEN_ARGUMENT_CHARS).collect();
+    match value.chars().count().saturating_sub(SPOKEN_ARGUMENT_CHARS) {
+        0 => format!("{name}: {start}"),
+        left_out => format!("{name}: {start}, and {left_out} more characters"),
+    }
 }
 
 fn declined_output(tool_name: &str) -> ToolOutput {

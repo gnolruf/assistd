@@ -6,7 +6,9 @@ use std::fmt;
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationMetadata, OAuthClientConfig,
 };
-use url::{Host, Url};
+use url::Url;
+
+use assistd_config::mcp::is_loopback_host;
 
 use crate::error::McpError;
 
@@ -148,15 +150,9 @@ pub(crate) fn auth_failure(error: &AuthError) -> McpError {
 /// Whether `endpoint` is a web page or API a browser or client may be sent to: `https`, or
 /// `http` to a loopback host. Anything else from server metadata is refused.
 fn is_web_endpoint(endpoint: &Url) -> bool {
-    let loopback = match endpoint.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(Host::Domain(domain)) => domain == "localhost",
-        None => false,
-    };
     match endpoint.scheme() {
         "https" => true,
-        "http" => loopback,
+        "http" => endpoint.host().as_ref().is_some_and(is_loopback_host),
         _ => false,
     }
 }

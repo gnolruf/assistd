@@ -261,6 +261,11 @@ impl PinnedApprovalGate {
         Self { gate, approvals }
     }
 
+    /// The same approvals, asking `gate` about the rest.
+    pub fn asking(&self, gate: Arc<dyn ConfirmationGate>) -> Self {
+        Self::new(gate, Arc::clone(&self.approvals))
+    }
+
     /// How `definition` stands against the one `name` was approved for.
     pub fn standing(&self, name: &str, definition: &DefinitionHash) -> Standing {
         self.approvals.standing(name, definition)
