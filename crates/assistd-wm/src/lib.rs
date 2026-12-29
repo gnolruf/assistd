@@ -100,6 +100,15 @@ const TERMINAL_CLASSES: &[&str] = &[
     "contour",
     "rio",
     "dev.warp.Warp",
+    "guake",
+    "tilda",
+    "cosmic-term",
+    "com.system76.CosmicTerm",
+    "deepin-terminal",
+    "roxterm",
+    "tabby",
+    "hyper",
+    "assistd-tui",
 ];
 
 /// The tasks of a backend [`start`] connected.

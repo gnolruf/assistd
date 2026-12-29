@@ -2545,12 +2545,43 @@ Nothing asks again after the grant, whatever is pressed. Listing the
 windows asks nothing, and an acting subcommand takes a number that only
 a granted `ui tree` of this turn gave out.
 
-Some windows are never read or acted in, granted or not: a terminal
-emulator (`assistd_wm::is_terminal_class`, which also covers the chat
-window), and a prompt that collects one of the user's secrets, known by
-what its app's name holds (a polkit agent, a pinentry, the prompter of
-a keyring or a wallet, an askpass). `ui windows` lists such a window as
-not readable and `ui tree` refuses it in one line.
+Some windows are never read or acted in, granted or not: a terminal, a
+window that holds one, and a prompt that collects one of the user's
+secrets. A terminal is known in three ways:
+
+- **By its app's name** (`assistd_wm::is_terminal_class`).
+- **By its process.** The process of the window, or one below it that
+  runs the same executable, as the helpers of an Electron app do, has
+  the master side of a pty open. All windows of such an app, an editor
+  for one, are refused until its last terminal is closed.
+- **By what the window shows.** Its tree has an element that is not
+  hidden, as one in a background tab is, and either has the role
+  `terminal` or is the input of xterm.js, which `assistd-accessibility`
+  gives that role by its CSS class: a web page with a shell. The tree
+  is read for this by `ui tree`, `look`, `click` and `scroll`, and
+  before `type` and `key` send, once the window has the focus.
+  Where nothing tells which of its app's trees is the window's, as with
+  two browser windows of one title, `look`, `click` and `scroll` read
+  each it may be, at once, and refuse when any holds a terminal or
+  cannot be read.
+
+The process and the tree are checked after the last prompt the command
+waits on, so a terminal opened while the user was being asked is seen.
+
+What this does not see is a terminal in a web page that is no xterm.js
+and has no role, and one the walk did not read; when the walk left
+anything out and nothing it read has the focus, `key` sends nothing.
+Nor does it see a web page's terminal in a browser that publishes no
+tree: `look`, `click` and `scroll` work on it, while `type` and `key`
+need a tree and send nothing. Refusing it would refuse every browser
+without accessibility, which `look` is for.
+
+A secret prompt is known by what its app's name holds (a polkit agent,
+a pinentry, the prompter of a keyring or a wallet, an askpass, a
+graphical sudo), and a `zenity` or `kdialog` by an option on its command
+line that asks for a password or hides what is typed. `ui windows` lists
+a window known by its name or its process as not readable, and `ui tree`
+refuses each of them in one line.
 
 Nothing `ui` does is open to a sandboxed command. The accessibility bus
 is a socket in the user's runtime directory, and whatever connects to it
@@ -2578,7 +2609,8 @@ were started, and an app that publishes none is simply absent from the
 bus. So the tree column of a window that cannot be read is `no:` and
 the most likely cause, one of five, tried in this order:
 
-- **Never read.** A terminal or a secret prompt, as above.
+- **Never read.** A terminal, an app that runs one or a secret prompt,
+  as above.
 - **Started without `--force-renderer-accessibility`.** The process's
   executable has `chrome_100_percent.pak` beside it, which every
   Chromium-based app has, its command line in `/proc` lacks the flag,
@@ -2761,8 +2793,8 @@ compositor has `WindowPlacement`, which gives the rectangle of a
 window's content and the extent of the layout, and only for a window
 that an output shows with no other window over any of it: the capture
 holds nothing of another window, whose app the user may not have
-granted. The gates are those of `ui tree`: never a terminal or a
-secret prompt, the app's grant, and a refusal in one line when the
+granted. The gates are those of `ui tree`: never a terminal, a window
+that holds one or a secret prompt, the app's grant, and a refusal in one line when the
 model has no vision encoder. `grim` captures the rectangle, or
 `maim -u` on X11, which leaves the pointer out as `grim` does, and the
 rectangle is read again after the capture and must not have changed.

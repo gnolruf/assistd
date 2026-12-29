@@ -11,6 +11,7 @@ use assistd_wm::{Chord, LayoutPoint, OwnSeat, PointerAction, SeatDevices, SeatEr
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
 
+use super::never::{KeysRefused, keys_miss_terminals};
 use super::once_no_prompt_is_open;
 use super::seat::{CUT_OFF_WHILE_SENDING, Keys, SHORTCUT_REACH, Sent, on_the_seat};
 use super::windows::WindowTarget;
@@ -55,6 +56,7 @@ pub(super) enum OwnSendError {
     Seat(SeatError),
     /// The element did not take the focus inside its window.
     Element(AccessibilityError),
+    Refused(KeysRefused),
     /// The field held after the typing what it held before: its app took no key from
     /// the seat.
     NotTaken,
@@ -90,9 +92,9 @@ impl OwnSeatInput {
         }
     }
 
-    /// Send the keys of `sent` to its window from the seat of `turn`'s agent, asking the
-    /// user first for a shortcut new to the turn. Nothing is sent while a prompt is open or
-    /// the window lacks the seat's focus; devices the compositor moved are given up.
+    /// Send the keys of `sent` from the seat of `turn`'s agent, asking first for a shortcut new
+    /// to the turn. Nothing is sent while a prompt is open or the window lacks the seat's focus
+    /// or holds a terminal; devices the compositor moved are given up.
     pub(super) async fn send(
         &self,
         turn: &TurnContext,
@@ -170,6 +172,9 @@ impl OwnSeatInput {
         sent: Sent<'_>,
     ) -> Result<(), OwnSendError> {
         devices.focus(window).await?;
+        keys_miss_terminals(&self.client, sent)
+            .await
+            .map_err(OwnSendError::Refused)?;
         if let Some(element) = sent.element {
             self.client
                 .grab_focus(element)

@@ -74,6 +74,21 @@ impl Failure {
         }
     }
 
+    /// Whether the app answered that it knows no such call. A toolkit may say so of a
+    /// member it lacks as it does of an object that is gone.
+    pub(crate) fn is_unknown_call(&self) -> bool {
+        let (Self::Gone(source) | Self::Answered(source)) = self else {
+            return false;
+        };
+        matches!(
+            **source,
+            fdo::Error::UnknownObject(_)
+                | fdo::Error::UnknownMethod(_)
+                | fdo::Error::UnknownInterface(_)
+                | fdo::Error::NotSupported(_)
+        )
+    }
+
     /// The error of a call on an interface its node has, where a missing
     /// member therefore means a missing node.
     pub(crate) fn on_offered(self, op: &'static str) -> AccessibilityError {

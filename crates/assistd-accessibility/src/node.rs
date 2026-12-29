@@ -1,6 +1,8 @@
 //! A node of an app's accessibility tree: its address on the bus and what
 //! one read of it returns.
 
+use std::collections::HashMap;
+
 use futures_util::future::try_join_all;
 use zbus::names::{BusName, OwnedUniqueName};
 use zbus::proxy::{Builder, CacheProperties, Defaults};
@@ -21,6 +23,10 @@ const VALUE: &str = "Value";
 const INTERFACE_PREFIX: &str = "org.a11y.atspi.";
 
 const MAX_ACTIONS: i32 = 32;
+
+/// The class of the field that takes the keys of xterm.js, the terminal of web pages and
+/// Electron apps.
+const WEB_TERMINAL_CLASS: &str = "xterm-helper-textarea";
 
 /// The address of a node: its app's connection and its object path there.
 /// It names the node only while the app keeps it; a call on one that has
@@ -69,6 +75,8 @@ pub struct Offers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     pub reference: NodeRef,
+    /// The role its app gives it, or [`Role::Terminal`] for the input of a terminal that a
+    /// web page draws.
     pub role: Role,
     pub name: String,
     pub states: StateSet,
@@ -83,7 +91,7 @@ pub(crate) struct NodeRead {
 }
 
 /// Read `reference` with its calls sent together, so the wait is one round
-/// trip, or three for a node with actions.
+/// trip, with one more for a text field and two for a node with actions.
 pub(crate) async fn read_node(
     bus: &Connection,
     reference: &NodeRef,
@@ -103,9 +111,15 @@ pub(crate) async fn read_node(
     } else {
         Vec::new()
     };
+    let role = match Role::from_wire(role).unwrap_or(Role::Unknown) {
+        role if is_text_field(role, states) && is_web_terminal(&accessible).await? => {
+            Role::Terminal
+        }
+        role => role,
+    };
     let node = Node {
         reference: reference.clone(),
-        role: Role::from_wire(role).unwrap_or(Role::Unknown),
+        role,
         name,
         states,
         actions,
@@ -120,6 +134,33 @@ pub(crate) async fn read_node(
         .filter_map(NodeRef::from_wire)
         .collect();
     Ok(NodeRead { node, children })
+}
+
+fn is_text_field(role: Role, states: StateSet) -> bool {
+    states.contains(State::Editable)
+        || (states.contains(State::Focusable) && matches!(role, Role::Entry | Role::Text))
+}
+
+async fn is_web_terminal(accessible: &AccessibleProxy<'_>) -> AccessibilityResult<bool> {
+    let attributes = read_attributes(accessible).await?;
+    Ok(attributes.get("class").is_some_and(|classes| {
+        classes
+            .split_whitespace()
+            .any(|class| class == WEB_TERMINAL_CLASS)
+    }))
+}
+
+async fn read_attributes(
+    accessible: &AccessibleProxy<'_>,
+) -> AccessibilityResult<HashMap<String, String>> {
+    const OP: &str = "reading an element's attributes";
+    match accessible.get_attributes().await {
+        Ok(attributes) => Ok(attributes),
+        Err(error) => match Failure::of(OP, error) {
+            failure if failure.is_unknown_call() => Ok(HashMap::new()),
+            failure => Err(failure.on_offered(OP)),
+        },
+    }
 }
 
 /// The names of the node's first [`MAX_ACTIONS`] actions, asked for one by

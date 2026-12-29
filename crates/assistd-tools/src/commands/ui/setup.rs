@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use assistd_accessibility::{AccessibilityClient, Node, WalkLimits};
 
-use super::grant::NeverTarget;
 use super::lines::{MAX_NAME_CHARS, untrusted_line};
+use super::never::NeverTarget;
 use super::windows::WindowRow;
 use crate::policy::on_blocking_pool;
 
@@ -55,6 +55,9 @@ const UNLISTED_NOTE: &str = "  No setup changes this: the app has several window
     it lists has this title. Read `ui windows` again once the title has settled.\n";
 
 const NEVER_NOTE: &str = "  No setup changes this.\n";
+
+const HOLDS_TERMINAL_NOTE: &str = "  No setup changes this. An app that is no terminal itself \
+    can be read once the user has closed every terminal inside it.\n";
 
 const NOT_THE_AGENTS: &str = "\nNone of these changes is yours to make or to offer to make";
 
@@ -111,7 +114,8 @@ impl NoTree {
             Self::NotOnBus => RESTART_CHANGE.to_owned(),
             Self::RendererOff => RENDERER_CHANGE.to_owned(),
             Self::Unlisted => UNLISTED_NOTE.to_owned(),
-            Self::Never(_) => NEVER_NOTE.to_owned(),
+            Self::Never(NeverTarget::Terminal) => HOLDS_TERMINAL_NOTE.to_owned(),
+            Self::Never(NeverTarget::SecretPrompt) => NEVER_NOTE.to_owned(),
         }
     }
 }
@@ -152,8 +156,7 @@ impl Survey {
         let session_enabled = session_enabled(client).await;
         let mut no_trees = Vec::with_capacity(rows.len());
         for row in rows {
-            let renderer_off = renderer_is_off(client, row).await;
-            no_trees.push(frame_or_cause(row, session_enabled, renderer_off).err());
+            no_trees.push(frame_or_cause(client, row, session_enabled).await.err());
         }
         Self {
             session_enabled,
@@ -245,30 +248,26 @@ pub(super) async fn readable_frame<'a>(
     client: &AccessibilityClient,
     row: &'a WindowRow,
 ) -> Result<&'a Node, NoTree> {
-    let session_enabled = session_enabled(client).await;
-    frame_or_cause(row, session_enabled, renderer_is_off(client, row).await)
+    frame_or_cause(client, row, session_enabled(client).await).await
 }
 
-/// [`readable_frame`] with the session's switch as `session_enabled` has it; `renderer_off`
-/// says the app of `row` is a Chromium-based one whose pages publish nothing.
-fn frame_or_cause(
-    row: &WindowRow,
+/// [`readable_frame`] with the session's switch as `session_enabled` has it.
+async fn frame_or_cause<'a>(
+    client: &AccessibilityClient,
+    row: &'a WindowRow,
     session_enabled: Option<bool>,
-    renderer_off: bool,
-) -> Result<&Node, NoTree> {
-    if let Some(never) = NeverTarget::of_app(&row.app) {
+) -> Result<&'a Node, NoTree> {
+    if let Some(never) = NeverTarget::of_window(row).await {
         return Err(NoTree::Never(never));
     }
-    if renderer_off {
+    if renderer_is_off(client, row).await {
         return Err(NoTree::RendererOff);
     }
-    row.frame
-        .as_ref()
-        .ok_or(match (row.on_bus, session_enabled) {
-            (true, _) => NoTree::Unlisted,
-            (false, Some(false)) => NoTree::SessionOff,
-            (false, _) => NoTree::NotOnBus,
-        })
+    row.frame.own().ok_or(match (row.on_bus, session_enabled) {
+        (true, _) => NoTree::Unlisted,
+        (false, Some(false)) => NoTree::SessionOff,
+        (false, _) => NoTree::NotOnBus,
+    })
 }
 
 /// `org.a11y.Status IsEnabled`; `None` when it could not be read.
@@ -292,7 +291,7 @@ async fn renderer_is_off(client: &AccessibilityClient, row: &WindowRow) -> bool 
     if !on_blocking_pool(move || is_flagless_chromium(pid)).await {
         return false;
     }
-    match &row.frame {
+    match row.frame.own() {
         Some(frame) => {
             let walked = client.tree(&frame.reference, BARE_FRAME_LIMITS).await;
             walked.is_ok_and(|tree| tree.stopped.is_none())

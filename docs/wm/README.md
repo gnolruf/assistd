@@ -107,10 +107,10 @@ session it lists the windows the apps publish themselves, as
 what matters on a canvas: a game, or a browser started without
 accessibility. It runs `grim` on the window's rectangle, or `maim` on
 X11, needs a model with a vision encoder, and is behind the same yes
-for the app as a read. A terminal is refused as it is everywhere in
-`ui`. A window is looked at and clicked only while an output shows it
-and no other window lies over it, so no other window's content is
-attached or clicked. Sway's tree does not list a bar, a launcher or a
+for the app as a read. A terminal, or a window that holds one, is
+refused as it is everywhere in `ui`. A window is looked at and clicked
+only while an output shows it and no other window lies over it, so no
+other window's content is attached or clicked. Sway's tree does not list a bar, a launcher or a
 notification: one drawn over the window is in the image. On i3 the X
 server is asked what it stacks over the window, which holds those too:
 a menu or a notification of another program over any part of the

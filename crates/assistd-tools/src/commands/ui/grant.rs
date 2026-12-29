@@ -1,12 +1,9 @@
-//! The user's grant of an app before `ui` reads or acts in its windows, and the
-//! windows it never reads or acts in, whatever was granted.
+//! The user's grant of an app before `ui` reads or acts in its windows.
 
 use std::collections::BTreeSet;
-use std::fmt;
 use std::sync::Arc;
 
 use assistd_ipc::ConfirmSource;
-use assistd_wm::is_terminal_class;
 use parking_lot::Mutex;
 
 use crate::TurnContext;
@@ -15,49 +12,6 @@ use crate::policy::{
 };
 
 const TOOL: &str = "ui";
-
-/// Lower-case parts of the names of apps that ask the user for a secret.
-const SECRET_PROMPT_MARKS: &[&str] = &[
-    "polkit",
-    "policykit",
-    "pinentry",
-    "gcr-prompter",
-    "keyring",
-    "kwalletd",
-    "askpass",
-];
-
-/// Why the windows of an app are never read or acted in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NeverTarget {
-    Terminal,
-    SecretPrompt,
-}
-
-impl NeverTarget {
-    pub(super) fn of_app(app: &str) -> Option<Self> {
-        let lowered = app.to_lowercase();
-        if is_terminal_class(app) {
-            Some(Self::Terminal)
-        } else if SECRET_PROMPT_MARKS
-            .iter()
-            .any(|mark| lowered.contains(mark))
-        {
-            Some(Self::SecretPrompt)
-        } else {
-            None
-        }
-    }
-}
-
-impl fmt::Display for NeverTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Terminal => "a terminal",
-            Self::SecretPrompt => "a prompt for one of the user's secrets",
-        })
-    }
-}
 
 /// The apps one agent may read and act in until its turn ends. Clones share them.
 #[derive(Debug, Clone, Default)]
@@ -156,38 +110,6 @@ mod tests {
             id: "6",
             app,
             title,
-        }
-    }
-
-    #[test]
-    fn terminals_and_prompts_for_secrets_are_never_targets() {
-        for terminal in ["kitty", "foot", "org.kde.konsole", "com.mitchellh.ghostty"] {
-            assert_eq!(
-                NeverTarget::of_app(terminal),
-                Some(NeverTarget::Terminal),
-                "{terminal}"
-            );
-        }
-        for prompt in [
-            "polkit-gnome-authentication-agent-1",
-            "org.kde.polkit-kde-authentication-agent-1",
-            "hyprpolkitagent",
-            "lxqt-policykit-agent",
-            "Pinentry-gtk-2",
-            "org.gnupg.pinentry-qt",
-            "gcr-prompter",
-            "org.gnome.keyring.SystemPrompter",
-            "kwalletd6",
-            "org.kde.ksshaskpass",
-        ] {
-            assert_eq!(
-                NeverTarget::of_app(prompt),
-                Some(NeverTarget::SecretPrompt),
-                "{prompt}"
-            );
-        }
-        for target in ["firefox", "org.gnome.Nautilus", "zenity", ""] {
-            assert_eq!(NeverTarget::of_app(target), None, "{target}");
         }
     }
 

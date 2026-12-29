@@ -95,9 +95,14 @@ the agent closes or restarts none of your apps unless you tell it to.
   `~/.config/chrome-flags.conf`, one a line. The agent may offer to add
   the line, and `write` asks you as it always does. The cost is some of the
   browser's speed and memory, since it then builds the tree of every page.
-- **Nothing to offer.** A terminal is never read, and a game or another
+- **Nothing to offer.** A terminal is never read, nor is an app while a
+  terminal is open inside it, such as an editor's, and a game or another
   program that draws its window without a toolkit publishes nothing whatever
   is set up.
+
+One terminal can still be seen: a shell in a web page, when the browser was
+started without accessibility. Nothing then tells the agent it is there, so
+an image it takes of the browser shows it. No key reaches it.
 
 ## Your own
 
