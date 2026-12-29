@@ -2560,16 +2560,21 @@ secrets. A terminal is known in three ways:
 - **By what the window shows.** Its tree has an element that is not
   hidden, as one in a background tab is, and either has the role
   `terminal` or is the input of xterm.js, which `assistd-accessibility`
-  gives that role by its CSS class: a web page with a shell. The tree is
-  read for this by `ui tree`, `look`, `click` and `scroll`, and again
-  just before `type` and `key` send, once the window has the focus.
+  gives that role by its CSS class: a web page with a shell. The tree
+  is read for this by `ui tree`, `look`, `click` and `scroll`, and
+  before `type` and `key` send, once the window has the focus.
   Where nothing tells which of its app's trees is the window's, as with
   two browser windows of one title, `look`, `click` and `scroll` read
-  each it may be and refuse when any holds a terminal.
+  each it may be, at once, and refuse when any holds a terminal or
+  cannot be read.
+
+The process and the tree are checked after the last prompt the command
+waits on, so a terminal opened while the user was being asked is seen.
 
 What this does not see is a terminal in a web page that is no xterm.js
-and has no role, and one past the bounds of the walk; when the walk
-stopped short and nothing it read has the focus, `key` sends nothing.
+and has no role, and one the walk did not read, past its bounds or
+below an element that failed to answer; when the walk left anything out
+and nothing it read has the focus, `key` sends nothing.
 Nor does it see a web page's terminal in a browser that publishes no
 tree, as one started without accessibility: `ui look` attaches what
 such a window shows, terminal and all, and `click` and `scroll` act in
@@ -2578,8 +2583,8 @@ would refuse every browser without accessibility, which `look` is for.
 
 A secret prompt is known by what its app's name holds (a polkit agent,
 a pinentry, the prompter of a keyring or a wallet, an askpass, a
-graphical sudo), and a `zenity` or `kdialog` by a password option on its
-command line. `ui windows` lists a window known by its name or its
+graphical sudo), and a `zenity` or `kdialog` by an option on its command
+line that asks for a password or hides what is typed. `ui windows` lists a window known by its name or its
 process as not readable, and `ui tree` refuses each of them in one line.
 
 Nothing `ui` does is open to a sandboxed command. The accessibility bus

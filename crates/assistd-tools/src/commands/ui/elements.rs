@@ -13,6 +13,8 @@ pub(crate) struct ViewedWindow {
     /// The id it was asked for by.
     pub(crate) target: WindowTarget,
     pub(crate) frame: NodeRef,
+    /// The process it belongs to, where the compositor or its app says.
+    pub(crate) pid: Option<u32>,
     pub(crate) app: String,
     pub(crate) title: String,
 }
@@ -117,6 +119,7 @@ mod tests {
         Arc::new(ViewedWindow {
             target: id.parse().expect("a window id"),
             frame: node_ref(":1.7", frame),
+            pid: None,
             app: "firefox".into(),
             title: "Example".into(),
         })

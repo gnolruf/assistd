@@ -173,15 +173,15 @@ impl OwnSeatInput {
         sent: Sent<'_>,
     ) -> Result<(), OwnSendError> {
         devices.focus(window).await?;
+        keys_miss_terminals(&self.client, sent)
+            .await
+            .map_err(OwnSendError::Refused)?;
         if let Some(element) = sent.element {
             self.client
                 .grab_focus(element)
                 .await
                 .map_err(OwnSendError::Element)?;
         }
-        keys_miss_terminals(&self.client, sent)
-            .await
-            .map_err(OwnSendError::Refused)?;
         match (sent.keys, sent.element) {
             (Keys::Chord(chord), _) => Ok(devices.strike(window, chord).await?),
             (Keys::Text(text), Some(field)) => self.type_into(devices, window, field, text).await,

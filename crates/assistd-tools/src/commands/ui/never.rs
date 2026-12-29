@@ -65,7 +65,12 @@ impl NeverTarget {
         if let Some(never) = Self::of_app(&row.app) {
             return Some(never);
         }
-        let pid = row.pid?;
+        Self::of_running(row.pid).await
+    }
+
+    /// What the process `pid` is now, whatever name its app gives.
+    pub(super) async fn of_running(pid: Option<u32>) -> Option<Self> {
+        let pid = pid?;
         on_blocking_pool(move || Self::of_process(pid)).await
     }
 
@@ -91,6 +96,15 @@ impl NeverTarget {
         });
         holds_terminal.then_some(Self::Terminal)
     }
+
+    /// [`Self::Terminal`] when any terminal is in `subtree`, the tree below an element.
+    /// Without the window around it nothing tells a hidden terminal from one scrolled out.
+    pub(super) fn of_subtree(subtree: &Tree) -> Option<Self> {
+        let mut nodes = subtree.nodes.iter();
+        nodes
+            .any(|element| element.node.role == Role::Terminal)
+            .then_some(Self::Terminal)
+    }
 }
 
 impl fmt::Display for NeverTarget {
@@ -111,7 +125,7 @@ pub(super) enum KeysRefused {
     Unreadable(AccessibilityError),
 }
 
-/// Read the window of `sent` as it is now, and refuse the keys unless no terminal in it can
+/// Read the window of `sent` and its process as they are now, and refuse the keys unless no terminal in it can
 /// take them.
 pub(super) async fn keys_miss_terminals(
     client: &AccessibilityClient,
@@ -124,7 +138,11 @@ pub(super) async fn keys_miss_terminals(
     if let Some(never) = NeverTarget::of_tree(&tree) {
         return Err(KeysRefused::Never(never));
     }
-    if sent.element.is_none() && tree.stopped.is_some() && !has_focused_element(&tree) {
+    if let Some(never) = NeverTarget::of_running(sent.window.pid).await {
+        return Err(KeysRefused::Never(never));
+    }
+    let is_partial = tree.stopped.is_some() || tree.unreadable > 0;
+    if sent.element.is_none() && is_partial && !has_focused_element(&tree) {
         return Err(KeysRefused::FocusUnread);
     }
     Ok(())
@@ -147,11 +165,13 @@ fn asks_for_password(arguments: &[u8]) -> bool {
         && arguments.any(is_password_option)
 }
 
-/// Whether `argument` is an option such as `--password`, `--newpassword` or
-/// `--add-password=Label`.
+/// Whether `argument` is an option such as `--password`, `--newpassword`,
+/// `--add-password=Label` or `--hide-text`, which hides what is typed into an entry.
 fn is_password_option(argument: &[u8]) -> bool {
     let name = argument.split(|byte| *byte == b'=').next();
-    name.is_some_and(|name| name.starts_with(b"-") && name.ends_with(b"password"))
+    name.is_some_and(|name| {
+        name == b"--hide-text" || (name.starts_with(b"-") && name.ends_with(b"password"))
+    })
 }
 
 /// Whether the process, or one below it that runs the same executable, as the helpers of an
@@ -255,6 +275,7 @@ mod tests {
         for prompt in [
             "zenity\0--password\0",
             "/usr/bin/zenity\0--forms\0--add-password=Login\0",
+            "zenity\0--entry\0--hide-text\0--text=Passphrase\0",
             "kdialog\0--title\0Mount\0--newpassword\0Key\0",
         ] {
             assert!(asks_for_password(prompt.as_bytes()), "{prompt:?}");
@@ -338,5 +359,10 @@ mod tests {
 
         assert_eq!(NeverTarget::of_tree(&shown), Some(NeverTarget::Terminal));
         assert_eq!(NeverTarget::of_tree(&in_background_tab), None);
+        assert_eq!(
+            NeverTarget::of_subtree(&in_background_tab),
+            Some(NeverTarget::Terminal),
+            "one scrolled out looks the same without the window around it"
+        );
     }
 }

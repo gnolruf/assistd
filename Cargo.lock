@@ -455,6 +455,7 @@ dependencies = [
  "base64 0.23.1",
  "command-fds",
  "encoding_rs",
+ "futures-util",
  "glob",
  "html2text",
  "image",

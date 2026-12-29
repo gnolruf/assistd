@@ -295,15 +295,15 @@ impl SeatInput {
             compositor: compositor.as_ref(),
         };
         self.bring_focus(taken, &while_focused).await?;
+        keys_miss_terminals(&self.client, sent)
+            .await
+            .map_err(SendError::Refused)?;
         if let Some(element) = sent.element {
             self.client
                 .grab_focus(element)
                 .await
                 .map_err(SendError::Element)?;
         }
-        keys_miss_terminals(&self.client, sent)
-            .await
-            .map_err(SendError::Refused)?;
         let (typed, wanted) = match sent.keys {
             Keys::Text(text) => {
                 let typed = keyboard.type_text(text, &while_focused).await;
@@ -555,6 +555,7 @@ mod tests {
         let window = ViewedWindow {
             target: WindowTarget::OfApp { pid: 200, index: 1 },
             frame: node_ref(":1.7", "/inbox"),
+            pid: Some(200),
             app: "firefox".into(),
             title: "Inbox".into(),
         };

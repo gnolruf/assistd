@@ -1,6 +1,8 @@
 //! A node of an app's accessibility tree: its address on the bus and what
 //! one read of it returns.
 
+use std::collections::HashMap;
+
 use futures_util::future::try_join_all;
 use zbus::names::{BusName, OwnedUniqueName};
 use zbus::proxy::{Builder, CacheProperties, Defaults};
@@ -89,7 +91,7 @@ pub(crate) struct NodeRead {
 }
 
 /// Read `reference` with its calls sent together, so the wait is one round
-/// trip, with one more for an editable node and two for a node with actions.
+/// trip, with one more for a text field and two for a node with actions.
 pub(crate) async fn read_node(
     bus: &Connection,
     reference: &NodeRef,
@@ -109,10 +111,11 @@ pub(crate) async fn read_node(
     } else {
         Vec::new()
     };
-    let role = if states.contains(State::Editable) && is_web_terminal(&accessible).await {
-        Role::Terminal
-    } else {
-        Role::from_wire(role).unwrap_or(Role::Unknown)
+    let role = match Role::from_wire(role).unwrap_or(Role::Unknown) {
+        role if is_text_field(role, states) && is_web_terminal(&accessible).await? => {
+            Role::Terminal
+        }
+        role => role,
     };
     let node = Node {
         reference: reference.clone(),
@@ -133,15 +136,34 @@ pub(crate) async fn read_node(
     Ok(NodeRead { node, children })
 }
 
-/// Whether the node is the input of an xterm.js terminal; not when its app does not say
-/// what attributes it has.
-async fn is_web_terminal(accessible: &AccessibleProxy<'_>) -> bool {
-    let attributes = accessible.get_attributes().await.unwrap_or_default();
-    attributes.get("class").is_some_and(|classes| {
+/// Whether a node can take the focus as a field of text does, read-only ones included.
+fn is_text_field(role: Role, states: StateSet) -> bool {
+    states.contains(State::Editable)
+        || (states.contains(State::Focusable) && matches!(role, Role::Entry | Role::Text))
+}
+
+/// Whether the node is the input of an xterm.js terminal.
+async fn is_web_terminal(accessible: &AccessibleProxy<'_>) -> AccessibilityResult<bool> {
+    let attributes = read_attributes(accessible).await?;
+    Ok(attributes.get("class").is_some_and(|classes| {
         classes
             .split_whitespace()
             .any(|class| class == WEB_TERMINAL_CLASS)
-    })
+    }))
+}
+
+/// The node's attributes; none when its app does not implement the call.
+async fn read_attributes(
+    accessible: &AccessibleProxy<'_>,
+) -> AccessibilityResult<HashMap<String, String>> {
+    const OP: &str = "reading an element's attributes";
+    match accessible.get_attributes().await {
+        Ok(attributes) => Ok(attributes),
+        Err(error) => match Failure::of(OP, error) {
+            failure if failure.is_unknown_call() => Ok(HashMap::new()),
+            failure => Err(failure.on_offered(OP)),
+        },
+    }
 }
 
 /// The names of the node's first [`MAX_ACTIONS`] actions, asked for one by
