@@ -1,9 +1,13 @@
 //! What is checked before a call starts an agent: that the model sees the images it
-//! carries, that a plan's inputs can be handed over and fit a sub-agent, and that its web
-//! steps may go to the web.
+//! carries, that the user agrees to the sensitive files it hands over, that a plan's
+//! inputs can be handed over and fit a sub-agent, and that its web steps may go to the web.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use assistd_ipc::HostName;
-use assistd_tools::policy::on_blocking_pool;
+use assistd_tools::policy::{PathGuards, on_blocking_pool, spoken_list, spoken_path};
 use assistd_tools::{
     Approval, ConfirmSource, ConfirmationRequest, FileScope, MountedInput, Quarantine, Risk,
     Summary, ToolError, TurnContext, Unattended,
@@ -61,6 +65,32 @@ struct HandedFiles {
 }
 
 impl HandedFiles {
+    /// What each file step of `plan` hands its sub-agents.
+    fn of_plan(plan: &Plan) -> Vec<Self> {
+        plan.steps()
+            .zip(1..)
+            .filter(|(step, _)| step.spec.tools.reads_files())
+            .map(|(step, number)| Self {
+                step: number,
+                search_only: step.search_only,
+                inputs: step.inputs.clone(),
+                written: step.map.as_ref().and_then(|map| map.written().cloned()),
+            })
+            .collect()
+    }
+
+    /// Every file and directory the step names on this machine: its inputs, and the files
+    /// of a list it writes, of at most `max_items`. Reads directories for a glob.
+    fn host_paths(&self, max_items: usize) -> Result<Vec<PathBuf>, String> {
+        let inputs = self.inputs.iter().map(|input| input.source.clone());
+        let Some(written) = &self.written else {
+            return Ok(inputs.collect());
+        };
+        let items = written.items(&FileScope::Host, max_items)?;
+        let listed = items.into_iter().filter_map(|item| item.input);
+        Ok(inputs.chain(listed).collect())
+    }
+
     /// Refuse inputs that cannot be handed over as `scope` opens them or hold more than
     /// `fit` allows, and a written list that comes to no item, to more than `max_items`,
     /// or to an item that cannot be handed over or is too large beside the inputs.
@@ -74,11 +104,19 @@ impl HandedFiles {
     }
 }
 
+/// A file or directory a call names on this machine that asks before it is handed over.
+#[derive(Debug)]
+struct SensitiveFile {
+    path: PathBuf,
+    /// What the path guards say of a read of it, for the prompt.
+    why: String,
+}
+
 impl Orchestrator {
-    /// How `call` ends when it may not start: it carries images the model cannot see, or
-    /// is a plan `turn` may not send to the web or the user declined to; `None` when it
-    /// may. Errors when a plan's inputs cannot be handed over or hold too much, or a step's
-    /// images cannot be loaded.
+    /// How `call` ends when it may not start: it carries images the model cannot see, the
+    /// user declined handing over a sensitive file it names, or it is a plan `turn` may not
+    /// send to the web or the user declined to; `None` when it may. Errors when a plan's
+    /// inputs cannot be handed over or hold too much, or a step's images cannot be loaded.
     pub(crate) async fn check(
         &self,
         call: &Call,
@@ -86,6 +124,9 @@ impl Orchestrator {
     ) -> Result<Option<CallEnd>, ToolError> {
         if call.has_images() && !self.policy.vision.supported() {
             return Ok(Some(CallEnd::refused(IMAGES_UNSEEN)));
+        }
+        if let Some(declined) = self.sensitive_files_declined(call, turn).await? {
+            return Ok(Some(declined));
         }
         let Call::Plan(plan) = call else {
             return Ok(None);
@@ -133,6 +174,41 @@ impl Orchestrator {
         self.gate().confirm(turn, request).await != Approval::Deny
     }
 
+    /// How `call` ends when the user declines handing over an input, list file or image file
+    /// the path guards call sensitive; `None` when none is, the user agrees, or the caller is
+    /// in a quarantine and hands on what it was handed. Errors when a list cannot be expanded.
+    async fn sensitive_files_declined(
+        &self,
+        call: &Call,
+        turn: &TurnContext,
+    ) -> Result<Option<CallEnd>, ToolError> {
+        if turn.quarantine().is_some() {
+            return Ok(None);
+        }
+        let handed = match call {
+            Call::Plan(plan) => HandedFiles::of_plan(plan),
+            Call::Fork(_) | Call::Continue(_) => Vec::new(),
+        };
+        let images = call.image_files();
+        if handed.is_empty() && images.is_empty() {
+            return Ok(None);
+        }
+        let sandbox = Arc::clone(&self.policy.sandbox);
+        let max_items = self.limits().max_map_items();
+        let sensitive = on_blocking_pool(move || {
+            let named = host_paths(&handed, images, max_items)?;
+            Ok(sensitive_among(&sandbox.path_guards(), named))
+        })
+        .await
+        .map_err(ToolError::InvalidArgs)?;
+        let Some(first) = sensitive.first() else {
+            return Ok(None);
+        };
+        let request = hand_over_request(&sensitive, &first.why);
+        let declined = self.gate().confirm(turn, request).await == Approval::Deny;
+        Ok(declined.then(|| CallEnd::refused(hand_over_declined(&first.why))))
+    }
+
     /// How much text one sub-agent's inputs may hold.
     pub(super) fn input_fit(&self) -> InputFit {
         InputFit {
@@ -145,17 +221,7 @@ impl Orchestrator {
     /// `turn`'s agent cannot hand over, or that hold more than one sub-agent could get
     /// through, before any step starts.
     async fn check_inputs(&self, plan: &Plan, turn: &TurnContext) -> Result<(), ToolError> {
-        let reads: Vec<HandedFiles> = plan
-            .steps()
-            .zip(1..)
-            .filter(|(step, _)| step.spec.tools.reads_files())
-            .map(|(step, number)| HandedFiles {
-                step: number,
-                search_only: step.search_only,
-                inputs: step.inputs.clone(),
-                written: step.map.as_ref().and_then(|map| map.written().cloned()),
-            })
-            .collect();
+        let reads = HandedFiles::of_plan(plan);
         let (fit, max_items) = (self.input_fit(), self.limits().max_map_items());
         let scope = turn.file_scope();
         on_blocking_pool(move || {
@@ -198,6 +264,63 @@ impl Orchestrator {
             )
         })
     }
+}
+
+/// Every path `handed` and `images` name on this machine, the files of a written list of at
+/// most `max_items` among them. Errors name the step whose list cannot be expanded. Reads
+/// directories, so call it on the blocking pool.
+fn host_paths(
+    handed: &[HandedFiles],
+    images: Vec<PathBuf>,
+    max_items: usize,
+) -> Result<Vec<PathBuf>, String> {
+    let mut named = images;
+    for files in handed {
+        let paths = files
+            .host_paths(max_items)
+            .map_err(|reason| format!("step {}: {reason}", files.step))?;
+        named.extend(paths);
+    }
+    Ok(named)
+}
+
+/// Each of `named`, once, that `guards` call sensitive to read, a directory with all below
+/// it. Blocks on the filesystem.
+fn sensitive_among(guards: &PathGuards, named: Vec<PathBuf>) -> Vec<SensitiveFile> {
+    let mut checked = HashSet::new();
+    named
+        .into_iter()
+        .filter(|path| checked.insert(path.clone()))
+        .filter_map(|path| {
+            let why = guards.sensitive_tree_read(&path)?;
+            Some(SensitiveFile { path, why })
+        })
+        .collect()
+}
+
+/// The prompt for handing `sensitive` to sub-agents, the first of which asks because of
+/// `why`; no mode answers it for the user.
+fn hand_over_request(sensitive: &[SensitiveFile], why: &str) -> ConfirmationRequest {
+    let paths = || sensitive.iter().map(|file| file.path.as_path());
+    let shown: Vec<String> = paths().map(|path| path.display().to_string()).collect();
+    let spoken = spoken_list(paths().map(spoken_path));
+    ConfirmationRequest {
+        tool: RELAY.to_string(),
+        script: shown.join("\n"),
+        matched_pattern: why.to_string(),
+        summary: Summary::of(format!("handing {spoken} to a sub-agent"))
+            .because(format!("It {why}.")),
+        always_allow: Vec::new(),
+        risk: Risk::Elevated,
+        unattended: Unattended::Never,
+        source: ConfirmSource::Main,
+    }
+}
+
+/// The result of a relay the user declined to let hand over a file that asks because of
+/// `why`.
+fn hand_over_declined(why: &str) -> String {
+    format!("[error] relay: cancelled by user. It {why}. Try: the task without that path")
 }
 
 /// Refuse `inputs` that cannot be handed over as `scope` opens them, or that hold more

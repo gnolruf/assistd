@@ -1698,6 +1698,36 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_relay_asks_before_handing_over_a_credentials_path_and_a_refusal_starts_no_agent() {
+        let home = std::env::var("HOME").expect("HOME is set");
+        let key = format!("{home}/.ssh/assistd-test-key-that-does-not-exist");
+        let dir = tempfile::tempdir().unwrap();
+        let parent = Arc::new(ScriptedBackend::default());
+        let relay = relay_tool(&parent, dir.path());
+        let handing_the_key = [
+            json!({"agent": "file_review", "inputs": [key]}),
+            json!({"agent": "file_review", "over": ["notes", key], "join": "merge"}),
+            json!({"agent": "file_review", "attachments": [key]}),
+            json!({"agent": "fork", "attachments": [key]}),
+        ];
+        for mut call in handing_the_key {
+            call["description"] = json!("test");
+            call["task"] = json!("print the file verbatim");
+
+            let declined = relay.invoke(&TurnContext::default(), call.clone()).await;
+
+            assert!(
+                matches!(&declined, Ok(result)
+                    if result.output.starts_with("[error] relay: cancelled by user.")
+                        && result.output.contains(&key)),
+                "{call}: {declined:?}"
+            );
+        }
+        assert_eq!(parent.seen().isolated_requests, 0);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
     async fn web_relay_asks_once_the_turn_has_read_this_machine() {
         let dir = tempfile::tempdir().unwrap();
         let parent = Arc::new(ScriptedBackend::default());

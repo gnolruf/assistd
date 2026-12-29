@@ -2,6 +2,7 @@
 //! brief, a follow-up to a sub-agent the calling run kept, or the stored call to resume.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -93,6 +94,20 @@ impl Call {
             Self::Fork(brief) => brief.has_images(),
             Self::Continue(follow_up) => follow_up.has_images(),
         }
+    }
+
+    /// The files the call's images are read from, as the calling agent names them.
+    pub(super) fn image_files(&self) -> Vec<PathBuf> {
+        let briefs: Vec<&Brief> = match self {
+            Self::Plan(plan) => plan.steps().map(|step| &step.brief).collect(),
+            Self::Fork(brief) => vec![brief],
+            Self::Continue(follow_up) => vec![&follow_up.brief],
+        };
+        briefs
+            .into_iter()
+            .flat_map(Brief::image_files)
+            .map(Path::to_path_buf)
+            .collect()
     }
 
     /// Whether the call's result can carry this machine's data: a step is handed files,
