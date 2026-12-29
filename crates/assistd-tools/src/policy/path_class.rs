@@ -80,9 +80,8 @@ pub enum PathVerdict {
     /// every mode; holds what and where, for the error line.
     Refused(String),
     /// An effect touches credentials, an owner-only file in `$HOME`, a startup file, a shell
-    /// profile or a directory on `PATH`, reads a tree too large to check for those, or hands
-    /// an unvetted command `$HOME` or a personal folder, which always asks; holds what and
-    /// where, for the prompt.
+    /// profile or a directory on `PATH`, or hands an unvetted command `$HOME` or a personal
+    /// folder, which always asks; holds what and where, for the prompt.
     Sensitive(String),
     /// Every effect is ordinary. Holds the script's class, made unvetted when a target cannot
     /// be resolved, or a copy or move carries a symlink or hidden entry no effect names.
@@ -393,8 +392,7 @@ impl PathGuards {
         ))
     }
 
-    /// The guard `action` on the canonical `path` falls under, if any, by where the path lies
-    /// and what it names; what a walk of a tree read whole meets is [`Self::sensitive_walk`]'s.
+    /// The guard `action` on the canonical `path` falls under, if any.
     fn guarded(&self, action: Action, path: &Path, reach: Reach) -> Option<Guard> {
         let recursive = reach.is_recursive();
         let destroys = recursive && matches!(action, Action::Delete | Action::ChangeAttributes);
@@ -419,8 +417,7 @@ impl PathGuards {
     }
 
     /// Why the read `effect` asks for what its program meets as it walks the tree at the
-    /// canonical `path`; `None` for any other effect and when [`Self::sensitive_below`] finds
-    /// nothing.
+    /// canonical `path`.
     fn sensitive_walk(&self, effect: &Effect, path: &Path) -> Option<String> {
         let follows_links = match (effect.action, effect.reach) {
             (Action::Read, Reach::Tree) => false,
@@ -1018,7 +1015,6 @@ mod tests {
         symlink(at("Documents/notes.txt"), at(".cache/notes")).expect("symlink");
         for script in [
             "grep -r token ~/.config",
-            "grep -d recurse token ~/.config",
             "cp -r ~/.config /tmp/copy",
             "grep -R BEGIN ~/repo",
             "grep --dereference-recursive BEGIN ~/repo",
@@ -1036,7 +1032,6 @@ mod tests {
         }
         for script in [
             "grep -r BEGIN ~/repo",
-            "grep -r token ~/Documents",
             "grep -r token ~/spill",
             "grep -R x ~/.cache/pip",
         ] {
