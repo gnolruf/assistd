@@ -152,6 +152,14 @@ pub enum Connector {
 }
 
 impl Connector {
+    /// Whether the server can reach beyond this machine, or is itself reached by URL.
+    pub(crate) fn reaches_network(&self) -> bool {
+        match self {
+            Self::Stdio(cfg) => cfg.network,
+            Self::Http(_) => true,
+        }
+    }
+
     /// Open a session and run the initialize handshake; errors if either fails.
     pub(crate) async fn open(&self) -> Result<(Arc<McpPeer>, Lifeline), McpError> {
         match self {

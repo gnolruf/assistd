@@ -366,6 +366,10 @@ impl McpClient for McpServer {
         self.state.lock().relisted.redefines(name)
     }
 
+    fn reaches_network(&self) -> bool {
+        self.connector.reaches_network()
+    }
+
     async fn invoke(
         &self,
         name: &str,

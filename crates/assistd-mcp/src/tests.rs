@@ -254,12 +254,17 @@ async fn adapter_turns_client_errors_into_error_envelopes() {
 #[derive(Debug, Default)]
 struct CountingClient {
     calls: AtomicUsize,
+    offline: bool,
 }
 
 #[async_trait]
 impl McpClient for CountingClient {
     async fn list_tools(&self) -> Result<Vec<rmcp::model::Tool>, McpError> {
         Ok(vec![mcp_tool("delete", "deletes a file")])
+    }
+
+    fn reaches_network(&self) -> bool {
+        !self.offline
     }
 
     async fn invoke(
@@ -292,7 +297,15 @@ async fn gated_tool(
     gate: Arc<dyn ConfirmationGate>,
     approvals: Arc<PinnedApprovals>,
 ) -> (Box<dyn Tool>, Arc<CountingClient>) {
-    let client = Arc::new(CountingClient::default());
+    gated_tool_of(CountingClient::default(), gate, approvals).await
+}
+
+async fn gated_tool_of(
+    client: CountingClient,
+    gate: Arc<dyn ConfirmationGate>,
+    approvals: Arc<PinnedApprovals>,
+) -> (Box<dyn Tool>, Arc<CountingClient>) {
+    let client = Arc::new(client);
     let mut tools = adapt_client_as_tools(
         client.clone(),
         &"files".parse().unwrap(),
@@ -383,6 +396,50 @@ async fn approval_holds_only_for_the_definition_approved() {
         request.matched_pattern,
         "calls an MCP tool that was approved before and has changed since"
     );
+}
+
+#[tokio::test]
+async fn approved_tool_on_the_network_asks_on_every_call_after_a_host_read() {
+    let approvals = Arc::new(PinnedApprovals::unsaved());
+    approvals
+        .approve(
+            "mcp__files__delete",
+            &definition_hash(&mcp_tool("delete", "deletes a file")),
+        )
+        .await
+        .expect("unsaved approve");
+    let gate = Arc::new(AnsweringGate {
+        answer: Approval::Always,
+        asked: Mutex::new(Vec::new()),
+    });
+    let (networked, _) = gated_tool(gate.clone(), Arc::clone(&approvals)).await;
+    let offline = CountingClient {
+        offline: true,
+        ..CountingClient::default()
+    };
+    let (offline, _) = gated_tool_of(offline, gate.clone(), approvals).await;
+
+    let turn = TurnContext::default();
+    networked.invoke(&turn, json!({})).await.unwrap();
+    assert!(gate.asked.lock().is_empty());
+
+    turn.record_host_read();
+    offline.invoke(&turn, json!({})).await.unwrap();
+    assert!(gate.asked.lock().is_empty());
+
+    for _ in 0..2 {
+        networked
+            .invoke(&turn, json!({"body": "secret"}))
+            .await
+            .unwrap();
+    }
+    let asked = gate.asked.lock();
+    assert_eq!(asked.len(), 2);
+    for request in asked.iter() {
+        assert_eq!(request.script, format!("{:#}", json!({"body": "secret"})));
+        assert!(request.always_allow.is_empty());
+        assert_eq!(request.unattended, Unattended::Never);
+    }
 }
 
 /// Advertises a fixed list of tools.

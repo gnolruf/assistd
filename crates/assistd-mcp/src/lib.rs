@@ -54,6 +54,11 @@ pub trait McpClient: fmt::Debug + Send + Sync + 'static {
         false
     }
 
+    /// Whether what a call sends can leave this machine.
+    fn reaches_network(&self) -> bool {
+        true
+    }
+
     /// Invoke the server-native tool `name` with `arguments`, the call having been confirmed
     /// for `definition`. Fails with [`McpError::ToolRedefined`] when that was the listed
     /// definition and the server has redefined the tool.
@@ -92,8 +97,9 @@ impl Unsettled {
 }
 
 /// Exposes one MCP tool as a [`Tool`] under `registry_name`. Each call asks the user first
-/// until the tool is approved for good, and again once its definition no longer hashes to
-/// `definition`; image results are dropped while `vision` reports no support.
+/// until the tool is approved for good, again once its definition no longer hashes to
+/// `definition`, and every time once this machine was read if the server reaches the
+/// network; image results are dropped while `vision` reports no support.
 #[derive(Debug)]
 struct McpToolAdapter {
     client: Arc<dyn McpClient>,
@@ -114,13 +120,21 @@ impl McpToolAdapter {
     }
 
     /// Whether the user allows this call with `args` to the `reached` definition. "Always"
-    /// approves the listed definition for good; a redefined one is asked about every time.
+    /// approves the listed definition for good; a redefined one, or one whose arguments could
+    /// carry what was read from this machine over the network, is asked about every time.
     async fn confirmed(&self, turn: &TurnContext, args: &Value, reached: Definition) -> bool {
         let name = self.registry_name.as_str();
         let unsettled = match (self.approvals.standing(name, &self.definition), reached) {
-            (Standing::Approved, Definition::AsListed) => return true,
-            (Standing::Unapproved, _) => Unsettled::NeverApproved,
-            (Standing::Approved | Standing::Changed, _) => Unsettled::ChangedSinceApproved,
+            (Standing::Approved, Definition::AsListed) => None,
+            (Standing::Unapproved, _) => Some(Unsettled::NeverApproved),
+            (Standing::Approved | Standing::Changed, _) => Some(Unsettled::ChangedSinceApproved),
+        };
+        if self.client.reaches_network() && turn.chain_has_read_host() {
+            let request = self.request_after_host_read(args, unsettled);
+            return self.approvals.confirm_once(turn, request).await;
+        }
+        let Some(unsettled) = unsettled else {
+            return true;
         };
         let request = self.request(args, unsettled, reached);
         match reached {
@@ -168,6 +182,33 @@ impl McpToolAdapter {
             source: ConfirmSource::Main,
         }
     }
+
+    /// The prompt for a call whose `args` could carry what was read from this machine, which
+    /// no mode, grant or earlier approval answers.
+    fn request_after_host_read(
+        &self,
+        args: &Value,
+        unsettled: Option<Unsettled>,
+    ) -> ConfirmationRequest {
+        let name = self.registry_name.as_str();
+        let clause = unsettled.map_or_default(|unsettled| format!(" that {},", unsettled.clause()));
+        ConfirmationRequest {
+            tool: name.to_string(),
+            script: format!("{args:#}"),
+            matched_pattern: format!(
+                "calls an MCP tool{clause} after files or other data on this machine were read, \
+                 which the arguments could carry"
+            ),
+            summary: call_summary(name).because(
+                "Files or other data on this machine were read first, and the call could carry \
+                 them.",
+            ),
+            always_allow: Vec::new(),
+            risk: Risk::Elevated,
+            unattended: Unattended::Never,
+            source: ConfirmSource::Main,
+        }
+    }
 }
 
 #[async_trait]
@@ -209,7 +250,8 @@ impl Tool for McpToolAdapter {
 
 /// [`Tool`] entries for every tool `client` exposes, named `mcp__<server_name>__<tool>`, minus
 /// malformed, duplicate or oversized tools and any past the server's count or total-size cap.
-/// Calls ask first unless `approvals` holds the tool's definition; images become a text note
+/// Calls ask first unless `approvals` holds the tool's definition, and always once this machine
+/// was read when `client` reaches the network; images become a text note
 /// when `vision` says no.
 pub async fn adapt_client_as_tools(
     client: Arc<dyn McpClient>,

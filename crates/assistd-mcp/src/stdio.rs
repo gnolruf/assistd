@@ -41,15 +41,19 @@ pub struct StdioConfig {
     pub request_timeout: Duration,
     /// Server name used in tracing logs.
     pub label: String,
+    /// Whether the server can reach beyond this machine.
+    pub network: bool,
 }
 
 impl StdioConfig {
-    /// Config that starts its server with `spawner` and a 30s request timeout.
+    /// Config that starts its server, taken to reach the network, with `spawner` and a 30s
+    /// request timeout.
     pub fn new(label: impl Into<String>, spawner: ServerSpawner) -> Self {
         Self {
             spawner,
             request_timeout: Duration::from_secs(30),
             label: label.into(),
+            network: true,
         }
     }
 
@@ -59,12 +63,16 @@ impl StdioConfig {
         sandbox: Arc<ServerSandbox>,
         server: SandboxedServer,
     ) -> Self {
+        let network = server.network;
         let server = Arc::new(server);
         let spawner: ServerSpawner = Arc::new(move || {
             let (sandbox, server) = (Arc::clone(&sandbox), Arc::clone(&server));
             Box::pin(async move { sandbox.spawn(&server).await })
         });
-        Self::new(label, spawner)
+        Self {
+            network,
+            ..Self::new(label, spawner)
+        }
     }
 }
 
@@ -73,6 +81,7 @@ impl fmt::Debug for StdioConfig {
         f.debug_struct("StdioConfig")
             .field("request_timeout", &self.request_timeout)
             .field("label", &self.label)
+            .field("network", &self.network)
             .finish_non_exhaustive()
     }
 }
