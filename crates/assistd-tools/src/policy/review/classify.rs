@@ -13,6 +13,7 @@ use super::paths::{
 };
 use super::placeholder::{self, Placeholder, XARGS_ARG_FILE_OPTIONS};
 use super::programs::{self, EditProgram, Operands, ReadOnlyProgram, Targets, Wrapper};
+use super::shells::{ShellScript, shell_script};
 use super::variables::{
     changed_git_variable, changed_sensitive_variable, changes, exported_variable,
 };
@@ -38,9 +39,6 @@ const ENV_CHDIR: &[Flag] = &[Flag::Short('C'), Flag::Long("chdir")];
 
 /// An edit program's options that make it reach every entry below a directory operand.
 const RECURSIVE_OPTIONS: &[Flag] = &[Flag::Short('r'), Flag::Short('R'), Flag::Long("recursive")];
-
-/// Shells that run the script after `-c`, or on their stdin when given no operand.
-const SHELLS: &[&str] = &["ash", "bash", "dash", "ksh", "mksh", "sh", "zsh"];
 
 /// Paths a redirection opens as a network connection to the host and port below them.
 const NETWORK_PATHS: &[&str] = &["/dev/tcp/", "/dev/udp/"];
@@ -82,6 +80,8 @@ pub struct Analysis {
     /// An "always allow" approval vetted a program on neither list, so what the script writes
     /// is not known from its class.
     pub runs_approved: bool,
+    /// Why the script a shell it runs is given cannot be told from that shell's arguments.
+    pub unlocated_script: Option<String>,
 }
 
 /// A file operation a script performs on `path`: as written, with `$HOME` spelled `~`, or
@@ -172,7 +172,7 @@ struct Position<'s> {
 }
 
 /// The directory relative paths are resolved against, as far as the script shows.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Directory {
     /// One of these: `None` is the one the script started in, and the others ones a literal
     /// `cd` entered, as written, joined to any earlier one.
@@ -265,6 +265,7 @@ struct Classifier<'a> {
     /// Something approvals cannot cover leaves the script unvetted.
     unapprovable: bool,
     runs_approved: bool,
+    unlocated_script: Option<String>,
 }
 
 impl Classifier<'_> {
@@ -389,13 +390,42 @@ impl Classifier<'_> {
                 self.target(Action::Unknown, &path, Reach::Tree);
             }
         }
-        let scripts = commands(words, start)
-            .candidates
-            .into_iter()
-            .flat_map(|candidate| shell_scripts(&words[candidate.at..candidate.end], position));
-        for script in scripts {
-            let nested = self.script(script, position.depth + 1);
-            self.vet(nested);
+        for candidate in commands(words, start).candidates {
+            for script in self.shell_scripts(&words[candidate.at..candidate.end], position) {
+                let nested = self.child_script(script, position.depth + 1);
+                self.vet(nested);
+            }
+        }
+    }
+
+    /// Classify a script another shell runs: the variables and directory it changes are its own.
+    fn child_script(&mut self, src: &str, depth: usize) -> Result<(), String> {
+        let directory = self.directory.clone();
+        let home_changed = self.home_changed;
+        let cdpath_changed = self.cdpath_changed;
+        let outcome = self.script(src, depth);
+        self.directory = directory;
+        self.home_changed = home_changed;
+        self.cdpath_changed = cdpath_changed;
+        outcome
+    }
+
+    /// The scripts `command` gives the shell it runs, if it runs one: each of its arguments and
+    /// inputs when any may be the script, which is noted.
+    fn shell_scripts<'s>(&mut self, command: &'s [Word], position: Position<'s>) -> Vec<&'s str> {
+        match shell_script(command) {
+            Some(ShellScript::Inline(script)) => vec![script],
+            Some(ShellScript::Stdin) => position.script.inputs_of(position.cmd).collect(),
+            Some(ShellScript::Unlocated) => {
+                self.unlocated_script
+                    .get_or_insert_with(|| unlocated_script_why(&command[0].text));
+                command[1..]
+                    .iter()
+                    .map(|arg| arg.text.as_str())
+                    .chain(position.script.inputs_of(position.cmd))
+                    .collect()
+            }
+            Some(ShellScript::File) | None => Vec::new(),
         }
     }
 
@@ -932,6 +962,7 @@ impl Classifier<'_> {
                 Vec::new()
             },
             runs_approved: self.runs_approved,
+            unlocated_script: self.unlocated_script,
         }
     }
 }
@@ -960,6 +991,10 @@ fn changed_directory_why(path: &str) -> String {
 
 fn unset_function_why(name: &str) -> String {
     format!("the script may unset the function `{name}`, so what `{name}` runs cannot be known")
+}
+
+fn unlocated_script_why(shell: &str) -> String {
+    format!("runs `{shell}` with arguments that do not show which script it runs")
 }
 
 fn changed_home_why(path: &str) -> String {
@@ -1096,28 +1131,6 @@ fn edit_args(edit: &EditProgram, args: &[Word], home_changed: bool) -> EditArgs 
         }
     }
     parsed
-}
-
-/// The scripts `command` gives the shell it runs, if it runs one: the word after `-c`, else
-/// its inputs when it has no operand.
-fn shell_scripts<'s>(command: &'s [Word], position: Position<'s>) -> Vec<&'s str> {
-    let Some((shell, args)) = command.split_first() else {
-        return Vec::new();
-    };
-    if !SHELLS.contains(&program(&shell.text).as_str()) {
-        return Vec::new();
-    }
-    let command_string = args
-        .iter()
-        .position(|arg| short_options(&arg.text).is_some_and(|cluster| cluster.contains('c')))
-        .and_then(|option| args.get(option + 1));
-    match command_string {
-        Some(script) => vec![script.text.as_str()],
-        None if args.iter().all(|arg| arg.text.starts_with('-')) => {
-            position.script.inputs_of(position.cmd).collect()
-        }
-        None => Vec::new(),
-    }
 }
 
 /// Why nothing `script` runs can be vetted: it changes a variable that decides which programs

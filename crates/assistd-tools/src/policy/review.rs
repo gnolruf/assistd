@@ -16,6 +16,7 @@ mod options;
 mod paths;
 mod placeholder;
 mod programs;
+mod shells;
 mod variables;
 mod wrappers;
 

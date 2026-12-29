@@ -1619,7 +1619,10 @@ cargo's `target`) are not counted. A glob is
 checked one level below its directory. What an unvetted command does to a path
 it names is unknown, so one that names `$HOME`, a personal folder or a
 directory holding them always asks too, and the script a shell is given
-(`bash -c`, a here-document) is classified for the same refusals. Asking for an unvetted script offers
+(`bash -c`, a here-document) is classified for the same refusals. It is
+looked for where the shell would find it, past the shell's options; when they
+do not show which argument it is (`bash $flags '…'`), every argument and
+here-document is classified as the script and the command always asks. Asking for an unvetted script offers
 "always allow" for the programs on neither list, saved in
 `allowed_programs.toml` beside the config and pinned to the file the
 name resolved to; an approval covers one subcommand (`systemctl status …`),
