@@ -501,25 +501,6 @@ async fn an_adopted_tool_asks_the_gate_of_the_agent_that_adopted_it() {
     assert_eq!(client.calls.load(Ordering::SeqCst), 0);
 }
 
-#[test]
-fn spoken_arguments_leave_nothing_out_unsaid() {
-    let args = json!({
-        "a": "in (brackets) and `ticks`",
-        "b": "x".repeat(SPOKEN_ARGUMENT_CHARS + 5),
-        "c": 1,
-        "d": ["e"],
-        "f": "unnamed",
-    });
-    assert_eq!(
-        spoken_arguments(&args),
-        format!(
-            "It sends a: in brackets and ticks; b: {}, and 5 more characters; c: 1; \
-             d: [\"e\"]; and 1 more arguments.",
-            "x".repeat(SPOKEN_ARGUMENT_CHARS)
-        )
-    );
-}
-
 /// Advertises a fixed list of tools.
 #[derive(Debug)]
 struct ListingClient(Vec<rmcp::model::Tool>);

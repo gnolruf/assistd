@@ -154,7 +154,6 @@ pub enum Connector {
 }
 
 impl Connector {
-    /// How far a call to the server can carry what it sends.
     pub(crate) fn reach(&self) -> Reach {
         match self {
             Self::Stdio(cfg) if !cfg.network => Reach::ThisMachine,

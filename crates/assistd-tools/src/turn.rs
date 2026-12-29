@@ -75,7 +75,6 @@ pub trait RelayLog: fmt::Debug + Send + Sync + 'static {
 #[derive(Debug, Clone, Default)]
 pub struct HostReads(Arc<Mutex<ReadSources>>);
 
-/// Where what tool calls read into a history came from.
 #[derive(Debug, Default)]
 struct ReadSources {
     this_machine: bool,

@@ -2839,8 +2839,7 @@ missing, not executable or outside what the sandbox shows, a granted
 path that does not exist or lies in assistd's own directories), or that
 answers 401 or 403 ("needs authorization"), is not retried. Shutdown cancels pending
 retries. Each call asks the user first until that tool is "always
-allowed", and each call to a networked server asks once anything but that remote server's own
-results was read. Like every tool's, their text results are
+allowed". Like every tool's, their text results are
 held to the `[tools.output]` cap by the registry, spilling overflow to
 `<registry-name>-<n>.txt`.
 

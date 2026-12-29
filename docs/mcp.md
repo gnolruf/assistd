@@ -11,9 +11,8 @@ Once the conversation has read files or other data on this machine, every
 call to a server that reaches the network asks again, showing its
 arguments, since they could carry what was read. This holds for tools you
 allowed for good and in every permission mode, and the prompt offers no
-"always allow". Asked out loud, it names the first four arguments, says how
-each begins and tells you how much it left out. A stdio server with
-`network = false` is exempt: its allowed tools keep running unasked.
+"always allow". A stdio server with `network = false` is exempt: its
+allowed tools keep running unasked.
 
 What an MCP tool returns counts as such data too. The exception is a server
 reached by a `url` that is not on this machine: it already has what it

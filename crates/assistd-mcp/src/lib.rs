@@ -43,10 +43,7 @@ pub use session::Connector;
 pub use stdio::{ServerSpawner, StdioConfig};
 pub use streamable::{HttpAuth, HttpConfig};
 
-/// How many arguments of a call a spoken prompt names before it counts the rest.
 const SPOKEN_ARGUMENTS: usize = 4;
-
-/// The most characters of one argument a spoken prompt says.
 const SPOKEN_ARGUMENT_CHARS: usize = 80;
 
 /// A connection to a single MCP server.
@@ -114,9 +111,8 @@ impl Unsettled {
 }
 
 /// Exposes one MCP tool as a [`Tool`] under `registry_name`. Each call asks the user first
-/// until the tool is approved for good, again once its definition no longer hashes to
-/// `definition`, and every time once the call could carry off what was read from this machine;
-/// image results are dropped while `vision` reports no support.
+/// until the tool is approved for good, and again once its definition no longer hashes to
+/// `definition`; image results are dropped while `vision` reports no support.
 #[derive(Debug, Clone)]
 struct McpToolAdapter {
     client: Arc<dyn McpClient>,
@@ -137,7 +133,6 @@ impl McpToolAdapter {
         }
     }
 
-    /// Whether a call in `turn` could carry what was read from this machine over the network.
     /// What a remote server returned may go back to that server.
     fn could_carry_reads(&self, turn: &TurnContext) -> bool {
         match self.client.reach() {
@@ -148,8 +143,8 @@ impl McpToolAdapter {
     }
 
     /// Whether the user allows this call with `args` to the `reached` definition. "Always"
-    /// approves the listed definition for good; a redefined one, or one whose arguments could
-    /// carry what was read from this machine over the network, is asked about every time.
+    /// approves the listed definition for good; a redefined one, or a call that could carry
+    /// off what was read from this machine, is asked about every time.
     async fn confirmed(&self, turn: &TurnContext, args: &Value, reached: Definition) -> bool {
         let name = self.registry_name.as_str();
         let unsettled = match (self.approvals.standing(name, &self.definition), reached) {
@@ -211,8 +206,6 @@ impl McpToolAdapter {
         }
     }
 
-    /// The prompt for a call whose `args` could carry what was read from this machine, which
-    /// no mode, grant or earlier approval answers.
     fn request_after_host_read(
         &self,
         args: &Value,
@@ -326,8 +319,6 @@ fn call_summary(registry_name: &str) -> Summary {
     })
 }
 
-/// What a call with `args` sends, in a sentence short enough to say out loud: each argument by
-/// name with the start of its value, saying how much is left out.
 fn spoken_arguments(args: &Value) -> String {
     let Some(arguments) = args.as_object().filter(|arguments| !arguments.is_empty()) else {
         return "It sends no arguments.".to_string();
@@ -359,7 +350,6 @@ fn spoken_argument(name: &str, value: &Value) -> String {
     }
 }
 
-/// The result of a call the user declined.
 fn declined_output(tool_name: &str) -> ToolOutput {
     ToolOutput::failed(
         format!("[error] {tool_name}: call cancelled by user. Try: a different approach\n"),
