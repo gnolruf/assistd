@@ -1,6 +1,8 @@
 //! The D-Bus interfaces this crate calls: the two the session bus offers
 //! about accessibility, and the AT-SPI interfaces of a node.
 
+use std::collections::HashMap;
+
 use zbus::OwnedObjectPath;
 
 #[zbus::proxy(
@@ -34,6 +36,8 @@ pub(crate) trait Accessible {
     fn get_state(&self) -> zbus::Result<Vec<u32>>;
 
     fn get_interfaces(&self) -> zbus::Result<Vec<String>>;
+
+    fn get_attributes(&self) -> zbus::Result<HashMap<String, String>>;
 }
 
 #[zbus::proxy(interface = "org.a11y.atspi.Action")]

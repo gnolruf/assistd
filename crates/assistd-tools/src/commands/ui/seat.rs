@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
 
 use super::elements::ViewedWindow;
+use super::never::{KeysRefused, keys_miss_terminals};
 use super::once_no_prompt_is_open;
 use super::windows::WindowTarget;
 use crate::TurnContext;
@@ -139,6 +140,7 @@ pub(super) enum SendError {
     },
     /// The element did not take the focus inside its window.
     Element(AccessibilityError),
+    Refused(KeysRefused),
     /// The window lost the focus once `typed` characters had been sent.
     LostFocus {
         typed: usize,
@@ -209,7 +211,8 @@ impl SeatInput {
 
     /// Send the keys of `sent` to its window from the keyboard of `turn`'s agent. The user is
     /// asked for the keyboard when the agent has none, and for a shortcut it has not struck in
-    /// the turn; nothing is sent while a prompt is open or another window has the focus.
+    /// the turn; nothing is sent while a prompt is open, another window has the focus or the
+    /// window holds a terminal.
     pub(super) async fn send(&self, turn: &TurnContext, sent: Sent<'_>) -> Result<(), SendError> {
         let mut used = turn.shared_seat().0.lock().await;
         let SeatUse {
@@ -298,6 +301,9 @@ impl SeatInput {
                 .await
                 .map_err(SendError::Element)?;
         }
+        keys_miss_terminals(&self.client, sent)
+            .await
+            .map_err(SendError::Refused)?;
         let (typed, wanted) = match sent.keys {
             Keys::Text(text) => {
                 let typed = keyboard.type_text(text, &while_focused).await;

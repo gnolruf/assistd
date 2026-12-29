@@ -22,6 +22,10 @@ const INTERFACE_PREFIX: &str = "org.a11y.atspi.";
 
 const MAX_ACTIONS: i32 = 32;
 
+/// The class of the field that takes the keys of xterm.js, the terminal of web pages and
+/// Electron apps.
+const WEB_TERMINAL_CLASS: &str = "xterm-helper-textarea";
+
 /// The address of a node: its app's connection and its object path there.
 /// It names the node only while the app keeps it; a call on one that has
 /// gone fails with [`AccessibilityError::NodeGone`](crate::AccessibilityError::NodeGone).
@@ -69,6 +73,8 @@ pub struct Offers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     pub reference: NodeRef,
+    /// The role its app gives it, or [`Role::Terminal`] for the input of a terminal that a
+    /// web page draws.
     pub role: Role,
     pub name: String,
     pub states: StateSet,
@@ -83,7 +89,7 @@ pub(crate) struct NodeRead {
 }
 
 /// Read `reference` with its calls sent together, so the wait is one round
-/// trip, or three for a node with actions.
+/// trip, with one more for an editable node and two for a node with actions.
 pub(crate) async fn read_node(
     bus: &Connection,
     reference: &NodeRef,
@@ -103,9 +109,14 @@ pub(crate) async fn read_node(
     } else {
         Vec::new()
     };
+    let role = if states.contains(State::Editable) && is_web_terminal(&accessible).await {
+        Role::Terminal
+    } else {
+        Role::from_wire(role).unwrap_or(Role::Unknown)
+    };
     let node = Node {
         reference: reference.clone(),
-        role: Role::from_wire(role).unwrap_or(Role::Unknown),
+        role,
         name,
         states,
         actions,
@@ -120,6 +131,17 @@ pub(crate) async fn read_node(
         .filter_map(NodeRef::from_wire)
         .collect();
     Ok(NodeRead { node, children })
+}
+
+/// Whether the node is the input of an xterm.js terminal; not when its app does not say
+/// what attributes it has.
+async fn is_web_terminal(accessible: &AccessibleProxy<'_>) -> bool {
+    let attributes = accessible.get_attributes().await.unwrap_or_default();
+    attributes.get("class").is_some_and(|classes| {
+        classes
+            .split_whitespace()
+            .any(|class| class == WEB_TERMINAL_CLASS)
+    })
 }
 
 /// The names of the node's first [`MAX_ACTIONS`] actions, asked for one by

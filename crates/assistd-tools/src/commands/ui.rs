@@ -31,6 +31,7 @@ mod elements;
 mod grant;
 mod lines;
 mod look;
+mod never;
 mod output;
 mod own_seat;
 mod seat;
@@ -46,9 +47,10 @@ pub(crate) use own_seat::OwnSeatUse;
 pub(crate) use seat::SharedSeat;
 
 use elements::{Element, Numbered, Shown, ViewedWindow};
-use grant::{AppGrants, AskedWindow, NeverTarget};
+use grant::{AppGrants, AskedWindow};
 use lines::{MAX_NAME_CHARS, Place, SCROLLED_OUT_HEADING, untrusted_line};
 use look::{ContentSize, ImagePoint, PointerOp, Pointing};
+use never::{KeysRefused, NeverTarget};
 use own_seat::{OwnSeatInput, OwnSendError};
 use seat::{Keys, PointError, Pointed, SeatInput, SendError, Sent};
 use setup::{NoTree, Offered, Survey, readable_frame};
@@ -122,8 +124,8 @@ const POINTS_FROM_OWN_SEAT: &str = " `click` and `scroll` use the pointer of you
     with `--seat shared` the user's own pointer; nothing else here moves the user's pointer.";
 
 const SUBCOMMANDS: &str = " The user is \
-    asked before the first read of an app's windows in a turn. Terminals and prompts for \
-    a password are never read. An action waits while the user has a prompt to answer.\n\
+    asked before the first read of an app's windows in a turn. A terminal, a window that \
+    holds one and a prompt for a password are never read. An action waits while the user has a prompt to answer.\n\
     \n\
     Subcommands:\n  \
     windows           TSV: id, app, tree (yes, or no and why the window cannot\n                    \
@@ -589,7 +591,7 @@ impl UiCommand {
     async fn target_row(&self, op: &str, target: WindowTarget) -> Result<WindowRow, CommandError> {
         let (listed, frames) = self.windows(op).await?;
         let row = window_row(target, &listed, &frames).ok_or_else(|| no_window(op, target))?;
-        match NeverTarget::of_app(&row.app) {
+        match NeverTarget::of_window(&row).await {
             Some(never) => Err(never_target(op, target, never)),
             None => Ok(row),
         }
@@ -665,7 +667,30 @@ impl UiCommand {
         };
         self.granted(turn, op, &row, (&window.app, &window.title))
             .await?;
+        for frame in row.frame.candidates() {
+            self.tree_without_terminal(op, target, &frame.reference)
+                .await?;
+        }
         Ok(window)
+    }
+
+    /// The tree below `frame`, which is or may be that of the window `target`, unless a
+    /// terminal is in it.
+    async fn tree_without_terminal(
+        &self,
+        op: &str,
+        target: WindowTarget,
+        frame: &NodeRef,
+    ) -> Result<Tree, CommandError> {
+        let tree = self.client.tree(frame, TREE_LIMITS).await;
+        let tree = tree.map_err(|error| match error {
+            AccessibilityError::NodeGone => no_window(op, target),
+            error => bus_error(op, &error),
+        })?;
+        match NeverTarget::of_tree(&tree) {
+            Some(never) => Err(never_target(op, target, never)),
+            None => Ok(tree),
+        }
     }
 
     fn unreadable_window(&self, op: &str, target: WindowTarget, cause: NoTree) -> CommandError {
@@ -689,14 +714,9 @@ impl UiCommand {
         target: WindowTarget,
     ) -> Result<(Arc<ViewedWindow>, Tree), CommandError> {
         let window = self.granted_window(turn, "tree", target).await?;
-        let tree =
-            self.client
-                .tree(&window.frame, TREE_LIMITS)
-                .await
-                .map_err(|error| match error {
-                    AccessibilityError::NodeGone => no_window("tree", target),
-                    error => bus_error("tree", &error),
-                })?;
+        let tree = self
+            .tree_without_terminal("tree", target, &window.frame)
+            .await?;
         Ok((Arc::new(window), tree))
     }
 
@@ -763,18 +783,25 @@ impl UiCommand {
         Ok(HeldText { text, embedded })
     }
 
-    /// The whole text of the element at `reference`, of which `text` was read: the
-    /// text of each element embedded in it stands in place of its placeholder.
+    /// The whole text of `element`, of which `text` was read: the text of each element
+    /// embedded in it stands in place of its placeholder. Fails when a terminal is among them.
     async fn whole_text(
         &self,
-        reference: &NodeRef,
+        number: u32,
+        element: &Element,
         text: String,
-    ) -> Result<String, AccessibilityError> {
+    ) -> Result<String, CommandError> {
         if HeldText::placeholders(&text) == 0 {
             return Ok(text);
         }
-        let of_element = self.with_embedded(reference, text).await?;
-        let inside = self.client.tree(reference, TREE_LIMITS).await?;
+        let reference = &element.shown.reference;
+        let failed = |error| element_error("text", number, element, &error);
+        let of_element = self.with_embedded(reference, text).await.map_err(failed)?;
+        let inside = self.client.tree(reference, TREE_LIMITS).await;
+        let inside = inside.map_err(failed)?;
+        if let Some(never) = NeverTarget::of_tree(&inside) {
+            return Err(never_target("text", element.window.target, never));
+        }
         let mut held = self
             .held_texts(&inside, |_, node| is_read_for_text(node), self.room.bytes)
             .await;
@@ -873,10 +900,7 @@ impl UiCommand {
                 error => element_error("text", number, &element, &error),
             })?;
         let cut_by_read = held.text.chars().count() < held.characters;
-        let whole = self
-            .whole_text(&element.shown.reference, held.text)
-            .await
-            .map_err(|error| element_error("text", number, &element, &error))?;
+        let whole = self.whole_text(number, &element, held.text).await?;
         let line = untrusted_line(&whole, usize::MAX);
         let shown = &line[..line.floor_char_boundary(self.room.bytes)];
         let mut out = if shown.is_empty() {
@@ -1257,6 +1281,7 @@ impl UiCommand {
         let error = match error {
             OwnSendError::Declined => return not_granted(op),
             OwnSendError::Element(error) => return bus_error(op, &error),
+            OwnSendError::Refused(refused) => return keys_refused(op, target, refused),
             OwnSendError::Seat(error) => error,
             OwnSendError::Unlisted | OwnSendError::NotTaken => SeatError::Unfocused,
         };
@@ -1353,6 +1378,7 @@ impl UiCommand {
                 "asking the user to focus the window, then the same command",
             ),
             SendError::Element(error) => bus_error(op, &error),
+            SendError::Refused(refused) => keys_refused(op, target, refused),
             SendError::LostFocus { typed } => CommandError::failed(
                 format_args!(
                     "{op}: window {target} lost the focus after {typed} keys were sent, and \
@@ -1659,6 +1685,21 @@ fn never_target(op: &str, target: WindowTarget, never: NeverTarget) -> CommandEr
         Hint::Try,
         "another way to do it, or ask the user to do this step",
     )
+}
+
+fn keys_refused(op: &str, target: WindowTarget, refused: KeysRefused) -> CommandError {
+    match refused {
+        KeysRefused::Never(never) => never_target(op, target, never),
+        KeysRefused::FocusUnread => CommandError::failed(
+            format_args!(
+                "{op}: window {target} holds more than could be read, and what has the focus in \
+                 it is in the rest and may be a terminal, so nothing was sent"
+            ),
+            Hint::Use,
+            "ui focus <n> on an element of the window first, then the command again",
+        ),
+        KeysRefused::Unreadable(error) => bus_error(op, &error),
+    }
 }
 
 fn not_granted(op: &str) -> CommandError {

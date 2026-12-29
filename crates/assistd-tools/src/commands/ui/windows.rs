@@ -2,6 +2,7 @@
 //! frame of the same process, or else the frames the apps list themselves.
 
 use std::fmt;
+use std::slice;
 use std::str::FromStr;
 
 use assistd_accessibility::{
@@ -58,8 +59,33 @@ pub(super) struct WindowRow {
     pub(super) pid: Option<u32>,
     /// Whether an app of that process is on the accessibility bus.
     pub(super) on_bus: bool,
-    /// The root of its tree; `None` when it has none that can be read.
-    pub(super) frame: Option<Node>,
+    pub(super) frame: WindowFrame,
+}
+
+/// The root of a window's tree, as far as the accessibility bus tells whose it is.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum WindowFrame {
+    Own(Node),
+    /// The frames of its process it may be, with nothing to tell which; none when the
+    /// process publishes no frame.
+    OneOf(Vec<Node>),
+}
+
+impl WindowFrame {
+    pub(super) fn own(&self) -> Option<&Node> {
+        match self {
+            Self::Own(frame) => Some(frame),
+            Self::OneOf(_) => None,
+        }
+    }
+
+    /// Every frame that is or may be the window's.
+    pub(super) fn candidates(&self) -> &[Node] {
+        match self {
+            Self::Own(frame) => slice::from_ref(frame),
+            Self::OneOf(frames) => frames,
+        }
+    }
 }
 
 /// The frames of one process's apps, in the order the apps list them.
@@ -118,7 +144,7 @@ impl AppFrames {
                 title: frame.name.clone(),
                 pid: Some(self.pid),
                 on_bus: true,
-                frame: Some(frame.clone()),
+                frame: WindowFrame::Own(frame.clone()),
             })
     }
 }
@@ -171,24 +197,31 @@ fn compositor_rows<'a>(
             title: window.title.clone().unwrap_or_default(),
             pid: window.pid,
             on_bus: process.is_some(),
-            frame: process.and_then(|process| frame_of(window, listed, &process.frames).cloned()),
+            frame: process.map_or(WindowFrame::OneOf(Vec::new()), |process| {
+                frame_of(window, listed, &process.frames)
+            }),
         }
     })
 }
 
 /// Which of `frames`, those of its process, is `window`: the only one when the process
-/// has that one window, or else the only one titled as the window is.
-fn frame_of<'a>(window: &Window, listed: &[Window], frames: &'a [Node]) -> Option<&'a Node> {
+/// has that one window, or else the only one titled as the window is. It may be any that
+/// shares its title, or any at all when none does.
+fn frame_of(window: &Window, listed: &[Window], frames: &[Node]) -> WindowFrame {
     let windows_of_process = listed
         .iter()
         .filter(|other| other.pid == window.pid)
         .count();
     if let ([frame], 1) = (frames, windows_of_process) {
-        return Some(frame);
+        return WindowFrame::Own(frame.clone());
     }
     let title = window.title.as_deref().unwrap_or_default();
-    let mut titled = frames.iter().filter(|frame| frame.name == title);
-    titled.next().filter(|_| titled.next().is_none())
+    let titled: Vec<&Node> = frames.iter().filter(|frame| frame.name == title).collect();
+    match titled[..] {
+        [] => WindowFrame::OneOf(frames.to_vec()),
+        [frame] => WindowFrame::Own(frame.clone()),
+        _ => WindowFrame::OneOf(titled.into_iter().cloned().collect()),
+    }
 }
 
 #[cfg(test)]
@@ -229,8 +262,13 @@ mod tests {
 
     fn frames_joined(rows: &[WindowRow]) -> Vec<Option<NodeRef>> {
         rows.iter()
-            .map(|row| row.frame.as_ref().map(|frame| frame.reference.clone()))
+            .map(|row| row.frame.own().map(|frame| frame.reference.clone()))
             .collect()
+    }
+
+    fn candidates(row: &WindowRow) -> Vec<&str> {
+        let frames = row.frame.candidates().iter();
+        frames.map(|frame| frame.name.as_str()).collect()
     }
 
     #[test]
@@ -253,6 +291,7 @@ mod tests {
             window(3, Some(200), "News"),
             window(4, Some(300), "terminal"),
             window(5, None, "Inbox"),
+            window(6, Some(200), "Renamed since"),
         ];
 
         let rows = window_rows(&listed, &frames);
@@ -265,10 +304,14 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             ],
             "the only frame of a one-window process, else the one frame with the title"
         );
         assert_eq!(rows[1].target.to_string(), "2");
+        assert_eq!(candidates(&rows[2]), ["News", "News"]);
+        assert_eq!(candidates(&rows[3]), [""; 0]);
+        assert_eq!(candidates(&rows[5]), ["Inbox", "News", "News"]);
     }
 
     #[test]
