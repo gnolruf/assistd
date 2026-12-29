@@ -65,7 +65,6 @@ struct HandedFiles {
 }
 
 impl HandedFiles {
-    /// What each file step of `plan` hands its sub-agents.
     fn of_plan(plan: &Plan) -> Vec<Self> {
         plan.steps()
             .zip(1..)
@@ -108,15 +107,13 @@ impl HandedFiles {
 #[derive(Debug)]
 struct SensitiveFile {
     path: PathBuf,
-    /// What the path guards say of a read of it, for the prompt.
     why: String,
 }
 
 impl Orchestrator {
-    /// How `call` ends when it may not start: it carries images the model cannot see, the
-    /// user declined handing over a sensitive file it names, or it is a plan `turn` may not
-    /// send to the web or the user declined to; `None` when it may. Errors when a plan's
-    /// inputs cannot be handed over or hold too much, or a step's images cannot be loaded.
+    /// How `call` ends when it may not start: the model cannot see its images, the user
+    /// declined a sensitive file it names, or it is a plan whose web steps `turn` or the user
+    /// bars; `None` when it may. Errors when a plan's inputs or images cannot be handed over.
     pub(crate) async fn check(
         &self,
         call: &Call,

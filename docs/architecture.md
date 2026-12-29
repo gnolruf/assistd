@@ -921,9 +921,7 @@ directories, and asks as well past 200,000 entries. The call asks once,
 showing every such path, and no permission mode or task run answers for the
 user (`Unattended::Never`); a refusal starts no sub-agent. A sub-agent's own
 `relay` is not asked, because its paths resolve only in what it was handed and
-its own home. Neither is a step handed an earlier step's answer through
-`after`, which the runner names, nor one run over a list an earlier step
-left, whose files lie inside what that step was handed or left. A file step is also
+its own home. A file step is also
 refused, before anything starts, when its inputs hold more than twice a
 sub-agent's context budget of text, estimated from file sizes at four bytes a
 token. Counting stops at that limit, so even a tree with a build directory is

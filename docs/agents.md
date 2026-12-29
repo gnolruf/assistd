@@ -262,8 +262,8 @@ where to start, what is out of scope, and what the answer should look like.
   came from. A path that reading directly would ask about (credentials such
   as `~/.ssh`, or a file in your home only you may read), or a directory
   that holds one at any depth, asks before it is handed over, in every
-  permission mode. So does a path you mention with `@`, and an image file
-  named in `attachments`.
+  permission mode. So does a path you mention with `@` for an agent to read,
+  and an image file named in `attachments`.
 - **Images.** `attachments` puts images in the sub-agent's first message: the
   path of an image file, or `user:1` for the first image you sent with the
   turn. It needs a model that sees images. A sub-agent sent an image counts
