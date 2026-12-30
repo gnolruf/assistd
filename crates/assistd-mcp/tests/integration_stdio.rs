@@ -54,7 +54,7 @@ fn fake_config(env: &[(&str, &Path)]) -> StdioConfig {
 }
 
 async fn start_fake() -> Arc<McpServer> {
-    let server = McpServer::start("fake".into(), Connector::Stdio(fake_config(&[])))
+    let server = McpServer::start("fake".parse().unwrap(), Connector::Stdio(fake_config(&[])))
         .await
         .expect("server should start");
     Arc::new(server)
@@ -66,14 +66,9 @@ async fn adapt_allowing(server: &Arc<McpServer>) -> Vec<Box<dyn Tool>> {
         Arc::new(AlwaysAllowGate),
         Arc::new(PinnedApprovals::unsaved()),
     );
-    adapt_client_as_tools(
-        server.clone(),
-        &"fake".parse().unwrap(),
-        &approvals,
-        &VisionGate::new(true),
-    )
-    .await
-    .expect("discovery should succeed")
+    adapt_client_as_tools(server.clone(), &approvals, &VisionGate::new(true))
+        .await
+        .expect("discovery should succeed")
 }
 
 fn find<'a>(tools: &'a [Box<dyn Tool>], name: &str) -> &'a dyn Tool {
@@ -230,7 +225,7 @@ async fn first_call_after_a_healthy_server_exits_restarts_it() {
 async fn unanswered_call_times_out_and_the_server_keeps_answering() {
     let mut cfg = fake_config(&[]);
     cfg.request_timeout = Duration::from_millis(300);
-    let server = McpServer::start("fake".into(), Connector::Stdio(cfg))
+    let server = McpServer::start("fake".parse().unwrap(), Connector::Stdio(cfg))
         .await
         .expect("server should start");
 
@@ -256,7 +251,7 @@ async fn server_that_stops_answering_is_killed_and_restarted() {
     let mut cfg = fake_config(&[]);
     cfg.request_timeout = Duration::from_millis(300);
     let server = Arc::new(
-        McpServer::start("fake".into(), Connector::Stdio(cfg))
+        McpServer::start("fake".parse().unwrap(), Connector::Stdio(cfg))
             .await
             .expect("server should start"),
     );
@@ -286,7 +281,7 @@ async fn shutdown_abandons_a_restart_stuck_in_its_handshake() {
     let pid_file = pid_dir.path().join("restarted.pid");
     let mut cfg = fake_config(&[("FAKE_MCP_STALL_RESTART_PID_FILE", &pid_file)]);
     cfg.request_timeout = Duration::from_secs(60);
-    let server = McpServer::start("fake".into(), Connector::Stdio(cfg))
+    let server = McpServer::start("fake".parse().unwrap(), Connector::Stdio(cfg))
         .await
         .expect("server should start");
     let _ = server
@@ -322,14 +317,13 @@ async fn tool_redefined_across_a_restart_asks_despite_its_approval() {
     let marker = marker_dir.path().join("listed");
     let cfg = fake_config(&[("FAKE_MCP_REDEFINE_ECHO_MARKER", &marker)]);
     let server = Arc::new(
-        McpServer::start("fake".into(), Connector::Stdio(cfg))
+        McpServer::start("fake".parse().unwrap(), Connector::Stdio(cfg))
             .await
             .expect("server should start"),
     );
     let approvals = Arc::new(PinnedApprovals::unsaved());
     let tools = adapt_client_as_tools(
         server.clone(),
-        &"fake".parse().unwrap(),
         &PinnedApprovalGate::new(Arc::new(DenyAllGate), Arc::clone(&approvals)),
         &VisionGate::new(true),
     )
@@ -421,7 +415,7 @@ async fn failed_initialize_kills_the_process_group() {
     let pid_file = pid_dir.path().join("orphan.pid");
     let cfg = fake_config(&[("FAKE_MCP_FAIL_INIT_WITH_ORPHAN_PID_FILE", &pid_file)]);
 
-    let err = McpServer::start("fake".into(), Connector::Stdio(cfg))
+    let err = McpServer::start("fake".parse().unwrap(), Connector::Stdio(cfg))
         .await
         .expect_err("fixture refuses initialize");
     assert!(matches!(err, McpError::Initialize(_)), "{err}");

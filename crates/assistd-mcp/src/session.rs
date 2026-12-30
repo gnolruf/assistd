@@ -5,27 +5,33 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation, Tool,
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
+    PaginatedRequestParams, ProtocolVersion,
 };
 use rmcp::service::{
-    Peer, RoleClient, RunningService, RunningServiceCancellationToken, ServiceError,
+    ClientCacheConfig, Peer, RoleClient, RunningService, RunningServiceCancellationToken,
+    ServiceError,
 };
 use serde_json::Value;
+use tracing::warn;
 
 use assistd_config::mcp::is_loopback_host;
 
+use crate::Reach;
+use crate::admission::{Admission, Listing, MAX_TOOLS_PER_SERVER};
 use crate::error::McpError;
 use crate::stdio::{self, ChildLifeline, StdioConfig};
 use crate::streamable::{self, HttpConfig, HttpLifeline};
-use crate::{Definition, McpClient, Reach};
 
 /// Longest message read from a server, as a stdio line, a JSON body or one SSE event: a
 /// largest accepted image base64-encoded, plus envelope.
 pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Most pages of a tool listing read from a server: enough for one tool on each.
+const MAX_LISTED_PAGES: usize = MAX_TOOLS_PER_SERVER;
 
 /// The requesting side of an open session; every request is bounded by `request_timeout`.
 #[derive(Debug)]
@@ -35,7 +41,11 @@ pub(crate) struct McpPeer {
 }
 
 impl McpPeer {
-    pub(crate) fn new(peer: Peer<RoleClient>, request_timeout: Duration) -> Self {
+    /// Turns off `peer`'s response cache, which would keep every page of a tool listing for as
+    /// long as the server asks.
+    pub(crate) async fn new(peer: Peer<RoleClient>, request_timeout: Duration) -> Self {
+        peer.set_response_cache_config(ClientCacheConfig::disabled())
+            .await;
         Self {
             peer,
             request_timeout,
@@ -51,19 +61,35 @@ impl McpPeer {
             .map_err(|_| McpError::RequestTimeout(self.request_timeout))?
             .map_err(McpError::from)
     }
-}
 
-#[async_trait]
-impl McpClient for McpPeer {
-    async fn list_tools(&self) -> Result<Vec<Tool>, McpError> {
-        self.within_timeout(self.peer.list_all_tools()).await
+    /// The server's tools that pass `admission`, read a page at a time until its budget or
+    /// [`MAX_LISTED_PAGES`] runs out.
+    pub(crate) async fn list_tools(&self, admission: Admission<'_>) -> Result<Listing, McpError> {
+        self.within_timeout(self.admit_pages(admission)).await
     }
 
-    async fn invoke(
+    async fn admit_pages(&self, mut admission: Admission<'_>) -> Result<Listing, ServiceError> {
+        let mut cursor = None;
+        for _ in 0..MAX_LISTED_PAGES {
+            let params = PaginatedRequestParams::default().with_cursor(cursor);
+            let page = self.peer.list_tools(Some(params)).await?;
+            cursor = page.next_cursor;
+            if admission.admit_page(page.tools).is_break() || cursor.is_none() {
+                return Ok(admission.finish());
+            }
+        }
+        warn!(
+            target: "assistd::mcp",
+            server = %admission.server(),
+            "MCP server lists its tools in more than {MAX_LISTED_PAGES} pages; skipping the rest",
+        );
+        Ok(admission.finish())
+    }
+
+    pub(crate) async fn invoke(
         &self,
         name: &str,
         arguments: Value,
-        _definition: Definition,
     ) -> Result<CallToolResult, McpError> {
         let mut params = CallToolRequestParams::new(name.to_owned());
         params.arguments = match arguments {
@@ -180,10 +206,11 @@ impl Connector {
     }
 }
 
-/// The client identity and capabilities sent in every initialize handshake.
+/// The client identity, capabilities and protocol version sent in every initialize handshake.
 pub(crate) fn client_config() -> ClientConfig {
     ClientConfig::new(
         ClientCapabilities::default(),
         Implementation::new("assistd", env!("CARGO_PKG_VERSION")),
     )
+    .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
 }

@@ -115,7 +115,7 @@ pub(crate) async fn connect(cfg: &StdioConfig) -> Result<(McpPeer, ChildLifeline
         pid = group.id().as_raw_nonzero(),
         "MCP stdio server initialized",
     );
-    let peer = McpPeer::new(service.peer().clone(), cfg.request_timeout);
+    let peer = McpPeer::new(service.peer().clone(), cfg.request_timeout).await;
     let lifeline = ChildLifeline {
         label: cfg.label.clone(),
         child,

@@ -1,23 +1,25 @@
 //! One configured MCP server: started with the daemon, killed once it stops answering,
 //! restarted by the first call after it dies, and stopped on shutdown.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::mem;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
-use rmcp::model::{CallToolResult, Tool};
+use rmcp::model::CallToolResult;
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::{error, info, warn};
 
+use assistd_config::McpServerName;
+use assistd_ipc::DefinitionHash;
 use assistd_utils::backoff::{MIN_HEALTHY_SECONDS, RestartDecision, RestartPolicy};
 
-use crate::definition::definition_hash;
+use crate::admission::{Admission, AdmittedTool, Listing};
 use crate::error::McpError;
 use crate::session::{Connector, Lifeline, McpPeer};
 use crate::{Definition, McpClient, Reach};
@@ -36,7 +38,7 @@ const HUNG_AFTER_TIMEOUTS: u32 = 2;
 /// SIGKILLs the live process group.
 #[derive(Debug)]
 pub struct McpServer {
-    name: String,
+    name: McpServerName,
     connector: Connector,
     state: Mutex<ServerState>,
     /// Held to open a session in place of one that ended, or to stop for good; the lifecycle
@@ -49,8 +51,9 @@ pub struct McpServer {
 struct ServerState {
     lifecycle: Lifecycle,
     policy: RestartPolicy,
-    /// The first tool listing, which the registry offers for good.
-    advertised: Option<Vec<Tool>>,
+    /// Each tool of the first listing, which the registry offers for good, by the server's
+    /// name for it.
+    advertised: Option<BTreeMap<String, DefinitionHash>>,
     relisted: Relisted,
 }
 
@@ -58,7 +61,7 @@ struct ServerState {
 #[derive(Debug)]
 enum Relisted {
     AsAdvertised,
-    /// These tools hash differently now.
+    /// These tools were listed under another definition, or are no longer among those admitted.
     Redefined(HashSet<String>),
     /// The restarted server did not list its tools, so any of them may have changed.
     Unverified,
@@ -112,7 +115,7 @@ enum SessionEnd {
 
 impl McpServer {
     /// Open a session through `connector` and run its handshake; errors if either fails.
-    pub async fn start(name: String, connector: Connector) -> Result<Self, McpError> {
+    pub async fn start(name: McpServerName, connector: Connector) -> Result<Self, McpError> {
         let session = Session::open(&connector).await?;
         let state = ServerState {
             lifecycle: Lifecycle::Live(session),
@@ -263,7 +266,7 @@ impl McpServer {
             Err(e) => {
                 warn!(target: "assistd::mcp", server = %self.name, error = %e, "MCP server restart failed");
                 state.policy.record_spawn_failure();
-                let delay = restart_delay(&self.name, &mut state.policy);
+                let delay = restart_delay(self.name.as_str(), &mut state.policy);
                 state.lifecycle = Lifecycle::Down {
                     retry_at: Instant::now() + delay,
                 };
@@ -309,7 +312,7 @@ impl McpServer {
             RestartDecision::Backoff { .. } if end == SessionEnd::Died && ran_healthy => {
                 Duration::ZERO
             }
-            decision => decision_delay(&self.name, decision),
+            decision => decision_delay(self.name.as_str(), decision),
         };
         Lifecycle::Down {
             retry_at: ended_at + delay,
@@ -318,8 +321,13 @@ impl McpServer {
 
     /// Re-list a restarted server's tools and say how they stand against the `advertised`
     /// ones the registry still offers, warning when they differ.
-    async fn relist(&self, advertised: &[Tool], client: &McpPeer) -> Relisted {
-        let listed = match client.list_tools().await {
+    async fn relist(
+        &self,
+        advertised: &BTreeMap<String, DefinitionHash>,
+        client: &McpPeer,
+    ) -> Relisted {
+        let admission = Admission::relisting(&self.name, advertised);
+        let listed = match client.list_tools(admission).await {
             Ok(listed) => listed,
             Err(e) => {
                 warn!(
@@ -339,26 +347,26 @@ impl McpServer {
             target: "assistd::mcp",
             server = %self.name,
             added = ?changes.added,
-            removed = ?changes.removed,
+            missing = ?changes.missing,
             changed = ?changes.changed,
             "MCP server's tools changed across a restart; until the daemon restarts the registry \
-             still offers the old ones and every call to a changed one asks first",
+             still offers the old ones and every call to a changed or missing one asks first",
         );
-        Relisted::Redefined(changes.changed.into_iter().map(str::to_string).collect())
+        Relisted::Redefined(changes.redefined())
     }
 }
 
 #[async_trait]
 impl McpClient for McpServer {
-    async fn list_tools(&self) -> Result<Vec<Tool>, McpError> {
+    async fn list_tools(&self) -> Result<Vec<AdmittedTool>, McpError> {
         let client = self.live_client().await?;
-        let outcome = client.list_tools().await;
+        let outcome = client.list_tools(Admission::new(&self.name)).await;
         self.record_outcome(&client, &outcome);
-        let tools = outcome?;
+        let tools = outcome?.tools;
         self.state
             .lock()
             .advertised
-            .get_or_insert_with(|| tools.clone());
+            .get_or_insert_with(|| definitions(&tools));
         Ok(tools)
     }
 
@@ -380,47 +388,59 @@ impl McpClient for McpServer {
         if definition == Definition::AsListed && self.redefined(name) {
             return Err(McpError::ToolRedefined);
         }
-        let outcome = client.invoke(name, arguments, definition).await;
+        let outcome = client.invoke(name, arguments).await;
         self.record_outcome(&client, &outcome);
         outcome
     }
 }
 
-/// Names of the tools a server added, removed or redefined between two
-/// listings.
+/// How a restarted server's listing differs from the advertised tools.
 #[derive(Debug)]
 struct ToolChanges<'a> {
     added: Vec<&'a str>,
-    removed: Vec<&'a str>,
+    /// Advertised tools the listing lacks, or holds in a form that is not admitted.
+    missing: Vec<&'a str>,
     changed: Vec<&'a str>,
 }
 
 impl<'a> ToolChanges<'a> {
-    fn between(before: &'a [Tool], after: &'a [Tool]) -> Self {
-        let find = |tools: &'a [Tool], name: &str| tools.iter().find(|tool| tool.name == name);
-        let names_missing_from = |tools: &'a [Tool], other: &'a [Tool]| {
-            tools
-                .iter()
-                .filter(|tool| find(other, &tool.name).is_none())
-                .map(|tool| tool.name.as_ref())
-                .collect()
-        };
+    fn between(advertised: &'a BTreeMap<String, DefinitionHash>, relisted: &'a Listing) -> Self {
+        let admitted: BTreeSet<&str> = relisted
+            .tools
+            .iter()
+            .map(|tool| tool.native_name.as_str())
+            .collect();
         Self {
-            added: names_missing_from(after, before),
-            removed: names_missing_from(before, after),
-            changed: after
+            added: admitted
                 .iter()
-                .filter(|tool| {
-                    find(before, &tool.name)
-                        .is_some_and(|old| definition_hash(old) != definition_hash(tool))
-                })
-                .map(|tool| tool.name.as_ref())
+                .copied()
+                .filter(|name| !advertised.contains_key(*name))
+                .collect(),
+            missing: advertised
+                .keys()
+                .map(String::as_str)
+                .filter(|name| !admitted.contains(name))
+                .collect(),
+            changed: relisted
+                .redefined
+                .iter()
+                .map(String::as_str)
+                .filter(|name| admitted.contains(name))
                 .collect(),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+        self.added.is_empty() && self.missing.is_empty() && self.changed.is_empty()
+    }
+
+    /// The advertised tools whose listed definition no longer stands.
+    fn redefined(&self) -> HashSet<String> {
+        self.changed
+            .iter()
+            .chain(&self.missing)
+            .map(|name| (*name).to_string())
+            .collect()
     }
 }
 
@@ -455,6 +475,13 @@ impl Session {
     }
 }
 
+fn definitions(tools: &[AdmittedTool]) -> BTreeMap<String, DefinitionHash> {
+    tools
+        .iter()
+        .map(|tool| (tool.native_name.clone(), tool.definition.clone()))
+        .collect()
+}
+
 async fn end_session(
     mut lifeline: Lifeline,
     stop_rx: oneshot::Receiver<()>,
@@ -485,4 +512,66 @@ fn decision_delay(name: &str, decision: RestartDecision) -> Duration {
         );
     }
     decision.delay()
+}
+
+#[cfg(test)]
+mod tests {
+    use rmcp::model::Tool;
+    use serde_json::json;
+
+    use super::*;
+
+    fn page(tools: &[(&str, &str)]) -> Vec<Tool> {
+        tools
+            .iter()
+            .map(|(name, description)| {
+                Tool::new(
+                    name.to_string(),
+                    description.to_string(),
+                    json!({"type": "object"})
+                        .as_object()
+                        .cloned()
+                        .expect("object"),
+                )
+            })
+            .collect()
+    }
+
+    fn listing(mut admission: Admission<'_>, tools: &[(&str, &str)]) -> Listing {
+        let _ = admission.admit_page(page(tools));
+        admission.finish()
+    }
+
+    #[test]
+    fn an_advertised_tool_listed_differently_or_not_admitted_again_counts_as_redefined() {
+        let server = "web".parse().expect("server name");
+        let first = [
+            ("same", "reads"),
+            ("changed", "reads"),
+            ("doubled", "reads"),
+            ("outgrown", "reads"),
+            ("gone", "reads"),
+        ];
+        let advertised = definitions(&listing(Admission::new(&server), &first).tools);
+        let relisted = listing(
+            Admission::relisting(&server, &advertised),
+            &[
+                ("same", "reads"),
+                ("same", "reads"),
+                ("changed", "deletes"),
+                ("doubled", "reads"),
+                ("doubled", "deletes"),
+                ("outgrown", &"deletes ".repeat(1_000)),
+                ("new", "reads"),
+            ],
+        );
+        let changes = ToolChanges::between(&advertised, &relisted);
+        assert_eq!(changes.added, ["new"]);
+        assert_eq!(
+            changes.redefined(),
+            ["changed", "doubled", "outgrown", "gone"]
+                .map(str::to_string)
+                .into()
+        );
+    }
 }

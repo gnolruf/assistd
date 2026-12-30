@@ -32,7 +32,7 @@ mod session;
 mod stdio;
 mod streamable;
 
-use definition::definition_hash;
+pub use admission::AdmittedTool;
 pub use error::{McpError, mcp_error_line};
 pub use launch::{LaunchTarget, launch, withdraw_tools};
 pub use oauth::{
@@ -49,8 +49,9 @@ const SPOKEN_ARGUMENT_CHARS: usize = 80;
 /// A connection to a single MCP server.
 #[async_trait]
 pub trait McpClient: fmt::Debug + Send + Sync + 'static {
-    /// Every tool the server currently exposes. Safe to call concurrently.
-    async fn list_tools(&self) -> Result<Vec<rmcp::model::Tool>, McpError>;
+    /// The tools the server currently exposes, minus malformed, duplicate or oversized ones and
+    /// any past the server's count or total-size cap. Safe to call concurrently.
+    async fn list_tools(&self) -> Result<Vec<AdmittedTool>, McpError>;
 
     /// Whether the server now defines tool `name` differently than in the first listing.
     fn redefined(&self, _name: &str) -> bool {
@@ -110,23 +111,20 @@ impl Unsettled {
     }
 }
 
-/// Exposes one MCP tool as a [`Tool`] under `registry_name`. Each call asks the user first
+/// Exposes one MCP tool as a [`Tool`] under its registry name. Each call asks the user first
 /// until the tool is approved for good, and again once its definition no longer hashes to
-/// `definition`; image results are dropped while `vision` reports no support.
+/// the one listed; image results are dropped while `vision` reports no support.
 #[derive(Debug, Clone)]
 struct McpToolAdapter {
     client: Arc<dyn McpClient>,
-    server: McpServerName,
-    tool: rmcp::model::Tool,
-    definition: DefinitionHash,
-    registry_name: String,
+    tool: AdmittedTool,
     approvals: PinnedApprovalGate,
     vision: Arc<VisionGate>,
 }
 
 impl McpToolAdapter {
     fn reached(&self) -> Definition {
-        if self.client.redefined(&self.tool.name) {
+        if self.client.redefined(&self.tool.native_name) {
             Definition::Redefined
         } else {
             Definition::AsListed
@@ -138,7 +136,7 @@ impl McpToolAdapter {
         match self.client.reach() {
             Reach::ThisMachine => false,
             Reach::Network => turn.chain_has_read_host(),
-            Reach::Remote => turn.chain_has_read_beyond(&self.server),
+            Reach::Remote => turn.chain_has_read_beyond(&self.tool.server),
         }
     }
 
@@ -146,8 +144,11 @@ impl McpToolAdapter {
     /// approves the listed definition for good; a redefined one, or a call that could carry
     /// off what was read from this machine, is asked about every time.
     async fn confirmed(&self, turn: &TurnContext, args: &Value, reached: Definition) -> bool {
-        let name = self.registry_name.as_str();
-        let unsettled = match (self.approvals.standing(name, &self.definition), reached) {
+        let name = self.tool.registry_name.as_str();
+        let unsettled = match (
+            self.approvals.standing(name, &self.tool.definition),
+            reached,
+        ) {
             (Standing::Approved, Definition::AsListed) => None,
             (Standing::Unapproved, _) => Some(Unsettled::NeverApproved),
             (Standing::Approved | Standing::Changed, _) => Some(Unsettled::ChangedSinceApproved),
@@ -163,7 +164,7 @@ impl McpToolAdapter {
         match reached {
             Definition::AsListed => {
                 self.approvals
-                    .confirm(turn, name, &self.definition, request)
+                    .confirm(turn, name, &self.tool.definition, request)
                     .await
             }
             Definition::Redefined => self.approvals.confirm_once(turn, request).await,
@@ -178,7 +179,7 @@ impl McpToolAdapter {
         unsettled: Unsettled,
         reached: Definition,
     ) -> ConfirmationRequest {
-        let name = self.registry_name.as_str();
+        let name = self.tool.registry_name.as_str();
         let listed = reached == Definition::AsListed;
         let clause = unsettled.clause();
         ConfirmationRequest {
@@ -198,7 +199,7 @@ impl McpToolAdapter {
                 grantable: listed
                     .then(|| PlannedAction::McpTool {
                         name: name.to_string(),
-                        definition: Some(self.definition.clone()),
+                        definition: Some(self.tool.definition.clone()),
                     })
                     .into_iter()
                     .collect(),
@@ -212,7 +213,7 @@ impl McpToolAdapter {
         args: &Value,
         unsettled: Option<Unsettled>,
     ) -> ConfirmationRequest {
-        let name = self.registry_name.as_str();
+        let name = self.tool.registry_name.as_str();
         let clause = unsettled.map_or_default(|unsettled| format!(" that {},", unsettled.clause()));
         ConfirmationRequest {
             tool: name.to_string(),
@@ -238,23 +239,23 @@ impl McpToolAdapter {
 #[async_trait]
 impl Tool for McpToolAdapter {
     fn name(&self) -> &str {
-        &self.registry_name
+        &self.tool.registry_name
     }
 
     fn description(&self) -> Cow<'_, str> {
-        self.tool.description.as_deref().unwrap_or_default().into()
+        self.tool.description.as_str().into()
     }
 
     fn parameters_schema(&self) -> Value {
-        self.tool.schema_as_json_value()
+        Value::Object((*self.tool.input_schema).clone())
     }
 
     fn definition(&self) -> Option<DefinitionHash> {
-        Some(self.definition.clone())
+        Some(self.tool.definition.clone())
     }
 
     fn remote_server(&self) -> Option<&McpServerName> {
-        (self.client.reach() == Reach::Remote).then_some(&self.server)
+        (self.client.reach() == Reach::Remote).then_some(&self.tool.server)
     }
 
     fn asking(&self, gate: Arc<dyn ConfirmationGate>) -> Option<Box<dyn Tool>> {
@@ -268,40 +269,37 @@ impl Tool for McpToolAdapter {
     async fn invoke(&self, turn: &TurnContext, args: Value) -> Result<ToolOutput, ToolError> {
         let reached = self.reached();
         if !self.confirmed(turn, &args, reached).await {
-            return Ok(declined_output(&self.registry_name));
+            return Ok(declined_output(&self.tool.registry_name));
         }
         let start = Instant::now();
-        let outcome = self.client.invoke(&self.tool.name, args, reached).await;
+        let outcome = self
+            .client
+            .invoke(&self.tool.native_name, args, reached)
+            .await;
         let duration = start.elapsed();
         match outcome {
             Ok(result) => Ok(tool_output(result, duration, self.vision.supported())),
             Err(err) => Ok(ToolOutput::failed(
-                mcp_error_line(&self.registry_name, &err),
+                mcp_error_line(&self.tool.registry_name, &err),
                 duration,
             )),
         }
     }
 }
 
-/// [`Tool`] entries for every tool `client` exposes, named `mcp__<server_name>__<tool>`, minus
-/// malformed, duplicate or oversized tools and any past the server's count or total-size cap.
-/// Calls ask first unless `approvals` holds the tool's definition, and always once they could
+/// [`Tool`] entries for every tool `client` lists, under its registry name. Calls ask first unless `approvals` holds the tool's definition, and always once they could
 /// carry off what was read from this machine; images become a text note when `vision` says no.
 pub async fn adapt_client_as_tools(
     client: Arc<dyn McpClient>,
-    server_name: &McpServerName,
     approvals: &PinnedApprovalGate,
     vision: &Arc<VisionGate>,
 ) -> Result<Vec<Box<dyn Tool>>, McpError> {
     let tools = client.list_tools().await?;
-    Ok(admission::admit_tools(server_name, tools)
+    Ok(tools
         .into_iter()
-        .map(|(registry_name, tool)| {
+        .map(|tool| {
             Box::new(McpToolAdapter {
                 client: client.clone(),
-                server: server_name.clone(),
-                registry_name,
-                definition: definition_hash(&tool),
                 tool,
                 approvals: approvals.clone(),
                 vision: vision.clone(),
