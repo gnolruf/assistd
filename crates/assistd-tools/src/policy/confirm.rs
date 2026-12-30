@@ -711,10 +711,9 @@ impl ConfirmRouter {
         verdict.await.ok()
     }
 
-    /// Put `questions` to the user and await the answers, in order and with no timeout: shown
-    /// to the client, asked out loud in a headless turn, or parked in a task run. Questions
-    /// past the last answer went unanswered; `None` when nobody can answer, or they leave first.
-    /// An answer lets what the user declined before be asked about again.
+    /// Put `questions` to the user and await the answers, in order and with no timeout.
+    /// Questions past the last answer went unanswered; `None` when nobody can answer, or they
+    /// leave first. An answer lets what the user declined before be asked about again.
     pub async fn raise(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
         let _open = self.open_prompts.open();
         let answers = match &self.answerer {
@@ -831,9 +830,9 @@ impl ConfirmRouter {
             && !self.granted(req)
     }
 
-    /// Approve `req` once when a headless turn's grant or the mode lets it run unasked;
-    /// otherwise prompt the client and await the answer, for a task run settle it by the
-    /// task's allowances or park it, or for a headless turn ask it out loud. Every failure is [`Approval::Deny`].
+    /// Approve `req` once when a headless turn's grant, the mode or the task's allowances let
+    /// it run unasked; otherwise ask the client, park the task run, or ask out loud in a
+    /// headless turn. Every failure is [`Approval::Deny`].
     pub(crate) async fn ask(&self, mut req: ConfirmationRequest) -> Answer {
         self.label(&mut req.source);
         if self.planning() {
@@ -952,7 +951,6 @@ impl ConfirmRouter {
         }
     }
 
-    /// The client's answer to `req`; `None` when it gave none.
     async fn ask_client(&self, req: ConfirmationRequest) -> Option<Answer> {
         let (prompt, answer) = self.register(&req)?;
         let event = Event::new(

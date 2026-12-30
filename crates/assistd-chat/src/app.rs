@@ -219,7 +219,6 @@ pub(super) enum AlwaysAllow {
 }
 
 impl AlwaysAllow {
-    /// The offer to allow `names` for good; `None` when there are none.
     pub(super) fn for_good(names: Vec<String>) -> Option<Self> {
         (!names.is_empty()).then_some(Self::ForGood(names))
     }

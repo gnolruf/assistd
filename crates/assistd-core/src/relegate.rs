@@ -417,7 +417,6 @@ fn confirmation(task: &OneOffTask) -> ConfirmationRequest {
     }
 }
 
-/// Why a run that may work in the windows of `apps` is asked about, said out loud.
 fn spoken_reason(apps: &[AppName]) -> String {
     if apps.is_empty() {
         return "It works with no one watching.".to_owned();
@@ -468,8 +467,6 @@ fn no_such_run(run: TaskRunId) -> ToolOutput {
     )
 }
 
-/// The names given as `argument`, none when it was left out; refused when one is not a name of
-/// its kind.
 fn each_named<T>(names: Option<Vec<String>>, argument: &'static str) -> Result<Vec<T>, ToolError>
 where
     T: TryFrom<String, Error: Display>,

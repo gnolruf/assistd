@@ -124,7 +124,6 @@ pub enum Decline {
     StandsForSubAgent,
 }
 
-/// How a prompt of the turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Settled {
     Approved(Approval),

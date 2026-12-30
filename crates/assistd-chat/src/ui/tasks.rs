@@ -704,7 +704,6 @@ fn kept_runs_span(editor: &TaskEditor, theme: &Theme) -> Span<'static> {
     }
 }
 
-/// The names a task allows on one line, or `none`.
 fn names_summary<T: ToString>(names: &[T], theme: &Theme) -> Span<'static> {
     if names.is_empty() {
         return Span::styled("none", theme.meta_style());

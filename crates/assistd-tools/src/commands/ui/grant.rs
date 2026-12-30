@@ -53,10 +53,9 @@ impl AppGrants {
         }
     }
 
-    /// Whether the agent of `turn` may read and act in `asked`: its app was granted to it
-    /// earlier in the turn or approved for good, or the user grants it now, for every window
-    /// of the app until the turn ends. An app with no name is asked about every time. In
-    /// a task run an approval for good does not count, only what the task allows.
+    /// Whether the agent of `turn` may read and act in `asked`, asking the user when its app
+    /// is not granted yet; a grant covers the app's windows until the turn ends. An app with no
+    /// name is asked about every time, and an approval for good does not count in a task run.
     pub(super) async fn granted(&self, turn: &TurnContext, asked: AskedWindow<'_>) -> bool {
         let Some(app) = asked.app else {
             return self.approved.confirm_once(turn, request(asked)).await;

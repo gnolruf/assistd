@@ -1798,9 +1798,7 @@ A plain no holds for the rest of the turn or task run, for the main agent and ev
 sub-agent (`ConfirmRouter::already_declined`): the same command, any fetch that asks for
 the same web host's approval, and any window of the same app are then denied without a prompt. The result
 of the declined call says that the no stands, and so does the result of the
-call that started the sub-agent, since a report is read as untrusted. `enter_plan_mode` and
-`relegate` ask with `TurnContext::ask_explaining_no` instead, since their own results say what
-to do after a no. A prompt nobody answered, its client gone included, and one declined with a
+call that started the sub-agent, since a report is read as untrusted. A prompt nobody answered, its client gone included, and one declined with a
 message are not remembered. The user lifts every no of the turn by
 answering a raised question, setting the permission mode or accepting a plan;
 the next turn starts with none.

@@ -21,13 +21,11 @@ use super::run::Turn;
 /// Leads what the user said when declining a prompt, in the declined call's result.
 const DECLINED_WITH_MESSAGE: &str = "The user declined and said: ";
 
-/// Told of a call denied because the user said no to what it asked.
 const DECLINE_STANDS: &str = "The user declined this. It stays declined for every agent, a \
      continued one included, until the user's next message, and asking again in any form is \
      refused without asking them. Do what does not need it. If nothing is left to do, stop and \
      say that the user declined it.";
 
-/// Told of a call whose sub-agent was denied because the user said no to what it asked.
 const DECLINE_STANDS_FOR_SUB_AGENT: &str = "The user declined something a sub-agent asked for \
      during this call. It stays declined for every agent until the user's next message. Do not \
      hand out or continue work that needs it, and do not do it another way: say what was not \

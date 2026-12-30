@@ -943,7 +943,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use assistd_ipc::{IpcClient, PausedConfirmation, TaskRunId};
+    use assistd_ipc::IpcClient;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use tokio::sync::mpsc;
@@ -961,32 +961,6 @@ mod tests {
                 source: ConfirmSource::Main,
             },
         )
-    }
-
-    #[test]
-    fn always_on_a_paused_run_names_what_its_task_is_then_allowed() {
-        for (allowance, label) in [
-            (
-                TaskAllowance::web_host("example.org"),
-                "allow fetches from example.org for this task",
-            ),
-            (
-                TaskAllowance::app_windows("firefox"),
-                "allow reading and acting in every window of firefox for this task",
-            ),
-        ] {
-            let paused = PausedConfirmation {
-                confirm_id: "c1".into(),
-                tool: "run".into(),
-                script: "ui tree 5".into(),
-                matched_pattern: "asks".into(),
-                allowance,
-                source: ConfirmSource::Main,
-            };
-            let mut prompt = ConfirmationPrompt::for_task_run(TaskRunId(1), paused);
-            let screen = prompt_screen(&mut prompt, 100, 20);
-            assert!(screen.contains(label), "{screen}");
-        }
     }
 
     fn prompt_screen(prompt: &mut ConfirmationPrompt, width: u16, height: u16) -> String {

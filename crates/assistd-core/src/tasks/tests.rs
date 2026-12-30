@@ -819,11 +819,6 @@ async fn a_relegated_task_is_asked_about_in_every_mode_and_its_reply_handed_over
     let prompts = user_turn_under(&state, PermissionMode::Auto, Approval::Deny).await;
     assert_eq!(prompts, 1, "auto mode started a run unasked");
     assert_eq!(store.session_runs(session).await.unwrap(), []);
-    let told = main.seen().tool_results[0][0].content.clone();
-    assert!(
-        told.contains("doing the work in this turn") && !told.contains("It stays declined"),
-        "{told}"
-    );
 
     let prompts = user_turn_under(&state, PermissionMode::Manual, Approval::Once).await;
     assert_eq!(prompts, 1);

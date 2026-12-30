@@ -229,7 +229,6 @@ pub enum TaskAllowance {
 }
 
 impl TaskAllowance {
-    /// One allowance for each of `hosts` and `apps`.
     pub fn for_each_of(hosts: &[HostName], apps: &[AppName]) -> Vec<Self> {
         let hosts = hosts.iter().cloned().map(|host| Self::WebHost { host });
         let apps = apps.iter().cloned().map(|app| Self::AppWindows { app });

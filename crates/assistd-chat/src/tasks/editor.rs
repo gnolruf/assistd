@@ -1,6 +1,5 @@
-//! The task editor: a task's name, prompt, agent, permission mode, allowed hosts and
-//! apps, announce flag, kept runs, triggers and enabled flag, saved through the daemon, which checks each
-//! trigger as written.
+//! The task editor: a form over a task's settings and triggers, saved through the daemon,
+//! which checks each trigger as written.
 
 use assistd_config::ListItem;
 use assistd_ipc::{
@@ -79,7 +78,6 @@ pub(crate) enum EditorMode {
     ConfirmRemoveTrigger(usize),
 }
 
-/// Whether a list box stays open after a key.
 enum ListBox {
     Open,
     Closed,
@@ -103,7 +101,6 @@ pub(crate) struct TaskEditor {
     agent: Option<String>,
     permission: PermissionMode,
     hosts: Vec<HostName>,
-    /// The apps in whose windows runs work unasked.
     apps: Vec<AppName>,
     offers: RunOffers,
     announce: bool,
@@ -603,12 +600,10 @@ impl TaskEditor {
         list_values(&self.hosts)
     }
 
-    /// The allowed apps as the list box's entries.
     pub(crate) fn app_entries(&self) -> Vec<toml::Value> {
         list_values(&self.apps)
     }
 
-    /// Show why a list box refused a key, or close it when it is done.
     fn finish_list_key(&mut self, applied: Result<ListBox, String>) {
         self.error = match applied {
             Ok(ListBox::Open) => None,
@@ -704,8 +699,6 @@ fn list_values<T: ToString>(listed: &[T]) -> Vec<toml::Value> {
         .collect()
 }
 
-/// Carry out `action` of the list box `list` on the names it edits; errors with why the
-/// entry is refused.
 fn apply_list_action<T>(
     action: ListAction,
     listed: &mut Vec<T>,
