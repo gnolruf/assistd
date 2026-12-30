@@ -2,11 +2,12 @@
 //! the last viewport height, the input's wrap width, and the confirmation
 //! prompt's clamped scroll.
 
+use std::iter;
 use std::time::Instant;
 
 use assistd_ipc::{
-    ConfirmSource, DocumentActivity, PermissionMode, PresenceState, TaskAllowance, TaskRunState,
-    TurnStats, VoiceCaptureState,
+    ConfirmSource, ConfirmTerm, DocumentActivity, PermissionMode, PresenceState, TaskAllowance,
+    TaskRunState, TurnStats, VoiceCaptureState,
 };
 use assistd_utils::terminal_text::escape_controls_single_line;
 use chrono::{DateTime, Utc};
@@ -49,6 +50,11 @@ const CONFIRM_BORDER_ROWS: usize = 2;
 /// Transcript rows kept above the confirmation prompt however tall it is.
 const TRANSCRIPT_MIN_ROWS: usize = 3;
 const SCRIPT_INDENT: &str = "  ";
+/// Columns between the longest label of a prompt's terms and their values.
+const TERM_GAP: usize = 2;
+/// Fewest rows a prompt's terms scroll in: one of them and the marker.
+const TERMS_MIN_ROWS: usize = 2;
+const YES_WITHHELD: &str = "Yes (PgDn to see all it allows first)";
 const MESSAGE_PLACEHOLDER: &str = "No, and tell the agent (type what to do instead)";
 /// Rows of a relay's task a confirmation prompt shows before cutting it.
 const RELAY_TASK_ROWS: usize = 3;
@@ -370,9 +376,9 @@ fn render_confirmation_dock(
     theme: &Theme,
 ) -> Rect {
     let width = usize::from(area.width.saturating_sub(2));
-    let max_body_rows =
-        usize::from(area.height).saturating_sub(TRANSCRIPT_MIN_ROWS + CONFIRM_BORDER_ROWS);
-    let body = confirmation_body(prompt, width, max_body_rows, theme);
+    let drawable_rows = usize::from(area.height).saturating_sub(CONFIRM_BORDER_ROWS);
+    let max_body_rows = drawable_rows.saturating_sub(TRANSCRIPT_MIN_ROWS);
+    let body = confirmation_body(prompt, width, max_body_rows, drawable_rows, theme);
     let tool = escape_controls_single_line(&prompt.request.tool);
     let accent = theme.warning_style();
     let title = match prompt.request.source {
@@ -406,30 +412,38 @@ fn render_prompt_dock(
     output_area
 }
 
-/// Who asks when it is a relay, the reason, the script, and the numbered
-/// choices, in at most `max_rows` rows unless even one script row would not fit.
+/// Who asks when it is a relay, the reason, the terms and script, and the numbered
+/// choices, in at most `max_rows` of the `drawable_rows` unless the least the terms and
+/// script need would not fit. The reason gives way when terms would not fit under it.
 fn confirmation_body(
     prompt: &mut ConfirmationPrompt,
     width: usize,
     max_rows: usize,
+    drawable_rows: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let reason_style = Style::default().add_modifier(Modifier::BOLD);
-    let mut body = relay_source_rows(&prompt.request.source, width, theme);
-    body.extend(indented_rows(
+    let mut reason = indented_rows(
         "",
         &prompt.request.matched_pattern,
-        reason_style,
+        Style::default().add_modifier(Modifier::BOLD),
         width,
-    ));
-    body.push(Line::default());
-    let choices = confirm_choice_rows(prompt, width, theme);
-    let rows_around_script = body.len() + 2 + choices.len();
-    let script_budget = max_rows.saturating_sub(rows_around_script).max(1);
-    body.extend(script_rows(prompt, width, script_budget, theme));
+    );
+    reason.push(Line::default());
+    let mut body = relay_source_rows(&prompt.request.source, width, theme);
+    let rows_below = 2 + confirm_choice_rows(prompt, width, theme).len();
+    let has_terms = !prompt.request.terms.is_empty();
+    let least_rows = if has_terms { TERMS_MIN_ROWS } else { 1 };
+    if !has_terms || body.len() + reason.len() + least_rows + rows_below <= max_rows {
+        body.extend(reason);
+    }
+    let budget = max_rows
+        .saturating_sub(body.len() + rows_below)
+        .max(least_rows);
+    let drawable = drawable_rows.saturating_sub(body.len());
+    body.extend(detail_rows(prompt, width, budget, drawable, theme));
     body.push(Line::default());
     body.push(Line::from("Do you want to proceed?"));
-    body.extend(choices);
+    body.extend(confirm_choice_rows(prompt, width, theme));
     body
 }
 
@@ -472,39 +486,58 @@ fn relay_task_rows(task: &str, max_rows: usize, width: usize) -> Vec<Line<'stati
     rows
 }
 
-/// The script in at most `budget` rows: the first few behind a marker
-/// while collapsed, or a window at the prompt's scroll while expanded.
-/// Clamps the scroll to the last full window.
-fn script_rows(
+/// The terms, then the script, in at most `budget` rows, of which the first `drawable` reach
+/// the screen: all the terms and the script's first few rows behind a marker while collapsed,
+/// or a window at the prompt's scroll while expanded or when the terms alone do not fit.
+/// Clamps the scroll to the last full window, and to the first term row not shown yet.
+fn detail_rows(
     prompt: &mut ConfirmationPrompt,
     width: usize,
     budget: usize,
+    drawable: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let rows = wrapped_script(
-        &prompt.request.script,
-        width.saturating_sub(SCRIPT_INDENT.len()),
-    );
+    let mut rows = term_rows(&prompt.request.terms, width, theme);
+    let term_count = rows.len();
+    if term_count > 0 {
+        rows.push(Line::default());
+    }
+    let rows_above_script = rows.len();
+    let script_width = width.saturating_sub(SCRIPT_INDENT.len());
+    let script = wrapped_script(&prompt.request.script, script_width);
+    rows.extend(script.into_iter().map(script_line));
     let shown = if prompt.expanded {
         budget
     } else {
-        budget.min(CONFIRM_COLLAPSED_ROWS)
+        budget.min(rows_above_script + CONFIRM_COLLAPSED_ROWS)
     };
-    if rows.len() <= shown {
-        prompt.scroll = 0;
-        return rows.into_iter().map(script_line).collect();
-    }
-    let window = shown.saturating_sub(1);
+    let window = if rows.len() <= shown {
+        rows.len()
+    } else {
+        shown.saturating_sub(1)
+    };
     let hidden = rows.len() - window;
-    let first = if prompt.expanded {
-        prompt.scroll.min(hidden)
+    let scrolls = prompt.expanded || term_count > window;
+    let unseen = prompt.terms_shown.first_unseen(width);
+    prompt.scroll = if scrolls {
+        prompt.scroll.min(hidden).min(unseen.unwrap_or(hidden))
     } else {
         0
     };
-    prompt.scroll = first;
-    let marker = if prompt.expanded {
+    let first = prompt.scroll;
+    let drawn = first..first + window.min(drawable);
+    prompt.terms_shown = prompt.terms_shown.after_drawing(drawn, term_count, width);
+    if hidden == 0 {
+        return rows;
+    }
+    let marker = if scrolls {
+        let collapse = if prompt.expanded {
+            " · Tab to collapse"
+        } else {
+            ""
+        };
         format!(
-            "rows {}–{} of {} · PgUp/PgDn to scroll · Tab to collapse",
+            "rows {}–{} of {} · PgUp/PgDn to scroll{collapse}",
             first + 1,
             first + window,
             rows.len()
@@ -512,17 +545,37 @@ fn script_rows(
     } else {
         format!("… +{hidden} more rows (Tab to expand)")
     };
-    let mut lines: Vec<Line<'static>> = rows
-        .into_iter()
-        .skip(first)
-        .take(window)
-        .map(script_line)
-        .collect();
+    let mut lines: Vec<Line<'static>> = rows.into_iter().skip(first).take(window).collect();
     lines.push(Line::from(Span::styled(
         format!("{SCRIPT_INDENT}{marker}"),
         theme.warning_style(),
     )));
     lines
+}
+
+/// Each term's label in a column of its own, beside its values on rows of their own; no
+/// value reaches the label column, however it wraps.
+fn term_rows(terms: &[ConfirmTerm], width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let longest_label = terms.iter().map(|term| display_width(&term.label)).max();
+    let label_cols = longest_label.unwrap_or(0) + TERM_GAP;
+    let value_cols = width.saturating_sub(label_cols);
+    let mut rows = Vec::new();
+    for term in terms {
+        let values = if term.values.is_empty() {
+            vec!["none".to_string()]
+        } else {
+            term.values
+                .iter()
+                .flat_map(|value| hard_wrap(&escape_controls_single_line(value), value_cols))
+                .collect()
+        };
+        let labels = iter::once(term.label.as_str()).chain(iter::repeat(""));
+        rows.extend(labels.zip(values).map(|(label, value)| {
+            let label = Span::styled(format!("{label:<label_cols$}"), theme.accent_style());
+            Line::from(vec![label, Span::raw(value)])
+        }));
+    }
+    rows
 }
 
 /// Each script line hard-wrapped to `width`, with control and invisible
@@ -545,6 +598,7 @@ fn confirm_choice_rows(
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     choice_rows(&prompt.choices, width, theme, |choice| match choice {
+        withheld if prompt.withholds(withheld) => YES_WITHHELD.to_string(),
         ConfirmChoice::Once => "Yes".to_string(),
         ConfirmChoice::Always => always_label(&prompt.request),
         ConfirmChoice::Deny => "No (Esc)".to_string(),
@@ -955,6 +1009,7 @@ mod tests {
             "c1".into(),
             ConfirmationRequest {
                 tool: "bash".into(),
+                terms: Vec::new(),
                 script: script.into(),
                 matched_pattern: "rm -rf".into(),
                 always: None,
@@ -1031,6 +1086,62 @@ mod tests {
         let clamped = prompt.scroll;
         prompt_screen(&mut prompt, 100, 30);
         assert_eq!(prompt.scroll, clamped);
+    }
+
+    fn relegate_prompt(apps: &[&str], name: &str) -> ConfirmationPrompt {
+        let term = |label: &str, values: &[&str]| ConfirmTerm {
+            label: label.into(),
+            values: values.iter().map(ToString::to_string).collect(),
+        };
+        let request = ConfirmationRequest {
+            terms: vec![
+                term("mode", &["auto"]),
+                term("hosts", &[]),
+                term("apps", apps),
+                term("name", &[name]),
+            ],
+            ..confirmation_prompt(&numbered_script(20)).request
+        };
+        ConfirmationPrompt::new("c1".into(), request)
+    }
+
+    #[test]
+    fn a_padded_name_never_starts_a_row_where_the_labels_stand() {
+        for width in 20..100 {
+            for padding in 0..100 {
+                let name = format!("x{}mode: manual", "-".repeat(padding));
+                let terms = relegate_prompt(&["firefox"], &name).request.terms;
+                let rows = term_rows(&terms, width, &Theme::default());
+                let labels: Vec<_> = rows
+                    .iter()
+                    .map(|row| row.spans[0].content.trim_end())
+                    .filter(|label| !label.is_empty())
+                    .collect();
+                assert_eq!(labels, ["mode", "hosts", "apps", "name"]);
+                assert!(rows.iter().all(|row| row.width() <= width));
+            }
+        }
+    }
+
+    #[test]
+    fn a_yes_waits_until_every_term_was_on_screen_at_any_height() {
+        let apps = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"];
+        for height in 4..40 {
+            let mut prompt = relegate_prompt(&apps, "tidy");
+            let mut seen = String::new();
+            for _ in 0..12 {
+                assert!(prompt.withholds(ConfirmChoice::Once), "height {height}");
+                seen.push_str(&prompt_screen(&mut prompt, 60, height));
+                if !prompt.withholds(ConfirmChoice::Once) {
+                    break;
+                }
+                prompt.scroll += 10;
+            }
+            assert!(!prompt.withholds(ConfirmChoice::Once), "height {height}");
+            for shown in apps.iter().chain(&["auto", "none", "tidy"]) {
+                assert!(seen.contains(shown), "{shown} unseen at height {height}");
+            }
+        }
     }
 
     #[test]

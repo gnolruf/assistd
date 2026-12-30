@@ -7,12 +7,13 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, Component, ComponentReadiness, ConfirmSource, DocumentActivity, DocumentPass,
-    DocumentPassCounts, DocumentRootStatus, ListenPhase, McpServerState, McpTransportKind,
-    ModeRecommendation, OfferedAgent, PageTranscriptionStatus, PermissionMode, Plan, PresenceState,
-    Question, RelayStepEnd, RelayStepPlan, RelayVerdict, SearchPlace, StartupComponent, StatusKind,
-    StatusSeverity, TaskId, TaskName, TaskPrompt, TaskQueueSnapshot, TaskRunId, TaskRunRecord,
-    TaskRunState, TaskRunSummary, TaskSpec, TokenRevocation, ToolReport, VoiceCaptureState,
+    AgentId, Component, ComponentReadiness, ConfirmSource, ConfirmTerm, DocumentActivity,
+    DocumentPass, DocumentPassCounts, DocumentRootStatus, ListenPhase, McpServerState,
+    McpTransportKind, ModeRecommendation, OfferedAgent, PageTranscriptionStatus, PermissionMode,
+    Plan, PresenceState, Question, RelayStepEnd, RelayStepPlan, RelayVerdict, SearchPlace,
+    StartupComponent, StatusKind, StatusSeverity, TaskId, TaskName, TaskPrompt, TaskQueueSnapshot,
+    TaskRunId, TaskRunRecord, TaskRunState, TaskRunSummary, TaskSpec, TokenRevocation, ToolReport,
+    VoiceCaptureState,
 };
 
 /// Kinds of [`Event`] carried on the daemon-wide broadcast bus, selectable by a
@@ -299,6 +300,9 @@ pub enum EventBody {
     ConfirmRequest {
         confirm_id: String,
         tool: String,
+        /// What a yes agrees to besides the script.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        terms: Vec<ConfirmTerm>,
         script: String,
         /// Why confirmation is needed, for display.
         matched_pattern: String,

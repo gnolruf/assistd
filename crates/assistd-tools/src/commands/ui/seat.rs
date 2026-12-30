@@ -506,6 +506,7 @@ fn shortcut_request(sent: Sent<'_>, shortcut: Chord) -> ConfirmationRequest {
 pub(super) fn on_the_seat(script: &str, why: String, what: String) -> ConfirmationRequest {
     ConfirmationRequest {
         tool: TOOL.to_owned(),
+        terms: Vec::new(),
         script: script.to_owned(),
         matched_pattern: why,
         summary: Summary::of(what),

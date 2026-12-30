@@ -1560,7 +1560,7 @@ pub(crate) fn paused_prompt(snapshot: TaskQueueSnapshot) -> Option<PausedPrompt>
 /// The command a paused run in `snapshot` waits on the user to allow.
 pub(crate) fn paused_confirmation(snapshot: TaskQueueSnapshot) -> Option<PausedConfirmation> {
     match paused_prompt(snapshot)? {
-        PausedPrompt::Confirmation(confirmation) => Some(confirmation),
+        PausedPrompt::Confirmation(confirmation) => Some(*confirmation),
         PausedPrompt::Questions { .. } => None,
     }
 }

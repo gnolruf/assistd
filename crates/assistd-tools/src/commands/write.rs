@@ -587,6 +587,7 @@ fn confirmation_request(
     };
     ConfirmationRequest {
         tool: "write".to_string(),
+        terms: Vec::new(),
         script,
         matched_pattern,
         summary: write_summary(path, &preview.amount, confirmation),

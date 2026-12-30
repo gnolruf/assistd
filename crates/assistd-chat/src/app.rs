@@ -2,14 +2,15 @@
 //! only; I/O lives in the `spawn_*` methods and the attach loader.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use assistd_config::ConfigIssue;
 use assistd_ipc::{
-    Attachment, ComponentReadiness, ConfirmSource, DocumentActivity, Event, Handoff, ImageMime,
-    IpcClient, OfferedAgent, PausedConfirmation, PermissionMode, PresenceState, Request,
+    Attachment, ComponentReadiness, ConfirmSource, ConfirmTerm, DocumentActivity, Event, Handoff,
+    ImageMime, IpcClient, OfferedAgent, PausedConfirmation, PermissionMode, PresenceState, Request,
     TaskAllowance, TaskQueueSnapshot, TaskRunId, TaskRunSummary, VoiceCaptureState,
 };
 use assistd_utils::token_counter::TokenCounter;
@@ -199,6 +200,8 @@ impl ConfirmAnswer {
 pub(super) struct ConfirmationRequest {
     /// Tool name, e.g. `"bash"`.
     pub tool: String,
+    /// What a yes agrees to besides the script.
+    pub terms: Vec<ConfirmTerm>,
     /// Verbatim script the tool is about to execute.
     pub script: String,
     /// Why the command needs confirmation, for display.
@@ -245,8 +248,47 @@ pub(super) struct ConfirmationPrompt {
     /// Every script row is shown, scrolled to `scroll`, rather than the
     /// first few.
     pub expanded: bool,
-    /// First script row shown while expanded; each frame clamps it.
+    /// First row of the terms and script shown while they scroll; each frame clamps it.
     pub scroll: usize,
+    pub terms_shown: TermsShown,
+}
+
+/// How much of a prompt's terms has been on screen, from the first row down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TermsShown {
+    All,
+    /// The first `rows` of them, wrapped to `width`.
+    Part {
+        rows: usize,
+        width: usize,
+    },
+}
+
+impl TermsShown {
+    /// The first row not shown yet when wrapped to `width`; `None` once all have been.
+    pub(super) fn first_unseen(self, width: usize) -> Option<usize> {
+        match self {
+            Self::All => None,
+            Self::Part { rows, width: drawn } => Some(if drawn == width { rows } else { 0 }),
+        }
+    }
+
+    /// This after a frame that drew `drawn` of the `total` rows, wrapped to `width`.
+    pub(super) fn after_drawing(self, drawn: Range<usize>, total: usize, width: usize) -> Self {
+        let Some(unseen) = self.first_unseen(width) else {
+            return Self::All;
+        };
+        let rows = if drawn.contains(&unseen) {
+            drawn.end
+        } else {
+            unseen
+        };
+        if rows >= total {
+            Self::All
+        } else {
+            Self::Part { rows, width }
+        }
+    }
 }
 
 impl ConfirmationPrompt {
@@ -260,6 +302,7 @@ impl ConfirmationPrompt {
     pub(super) fn for_task_run(run: TaskRunId, prompt: PausedConfirmation) -> Self {
         let request = ConfirmationRequest {
             tool: prompt.tool,
+            terms: prompt.terms,
             script: prompt.script,
             matched_pattern: prompt.matched_pattern,
             always: prompt.allowance.map(AlwaysAllow::ForTask),
@@ -276,6 +319,11 @@ impl ConfirmationPrompt {
             .chain(always)
             .chain([ConfirmChoice::Deny, ConfirmChoice::Tell])
             .collect();
+        let terms_shown = if request.terms.is_empty() {
+            TermsShown::All
+        } else {
+            TermsShown::Part { rows: 0, width: 0 }
+        };
         Self {
             request,
             confirm_id,
@@ -283,7 +331,14 @@ impl ConfirmationPrompt {
             choices: ChoiceList::on_first_row(choices, ConfirmChoice::Deny),
             expanded: false,
             scroll: 0,
+            terms_shown,
         }
+    }
+
+    /// Whether `choice` is a yes and some of what it agrees to has not been on screen.
+    pub(super) fn withholds(&self, choice: ConfirmChoice) -> bool {
+        let agrees = matches!(choice, ConfirmChoice::Once | ConfirmChoice::Always);
+        agrees && self.terms_shown != TermsShown::All
     }
 
     /// The answer `choice` gives, with the message typed when it tells the agent.

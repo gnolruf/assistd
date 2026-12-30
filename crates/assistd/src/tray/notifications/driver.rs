@@ -388,14 +388,15 @@ mod tests {
                         task: TaskId(1),
                         task_name: "digest".to_string().try_into().unwrap(),
                         state: TaskRunState::NeedsInput,
-                        prompt: Some(PausedPrompt::Confirmation(PausedConfirmation {
+                        prompt: Some(PausedPrompt::Confirmation(Box::new(PausedConfirmation {
                             confirm_id: confirm_id.into(),
                             tool: "bash".into(),
+                            terms: Vec::new(),
                             script: "rm x".into(),
                             matched_pattern: "rm".into(),
                             allowance: None,
                             source: assistd_ipc::ConfirmSource::Main,
-                        })),
+                        }))),
                         started_at: None,
                     }],
                     lanes: Vec::new(),

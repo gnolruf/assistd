@@ -310,6 +310,7 @@ impl assistd_tools::Tool for FetchTool {
         let host = args["host"].as_str().unwrap_or_default().to_string();
         let request = ConfirmationRequest {
             tool: "web".into(),
+            terms: Vec::new(),
             script: format!("web fetch https://{host}"),
             matched_pattern: format!("fetches from {host}, which is not yet approved"),
             summary: Summary::of("a fetch"),
@@ -350,6 +351,7 @@ impl assistd_tools::Tool for UnvettedScriptTool {
     ) -> Result<ToolOutput, ToolError> {
         let request = ConfirmationRequest {
             tool: "bash".into(),
+            terms: Vec::new(),
             script: "make inbox-digest".into(),
             matched_pattern: "`make` is not vetted".into(),
             summary: Summary::of("a shell command"),

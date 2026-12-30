@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::{AnswerTo, App, ConfirmAnswer, ConfirmChoice, ConfirmationPrompt, ConfirmationRequest};
 use crate::choice_list::ChoiceKey;
 
-/// Script rows one PgUp/PgDn moves an expanded prompt.
+/// Rows one PgUp/PgDn moves an expanded prompt.
 const PROMPT_SCROLL_STEP: usize = 10;
 
 /// How long typing must pause after a prompt opens before a key answers it.
@@ -62,7 +62,7 @@ impl App {
         }
         match prompt {
             PausedPrompt::Confirmation(confirmation) => {
-                self.open_task_run_confirmation(run, confirmation);
+                self.open_task_run_confirmation(run, *confirmation);
             }
             PausedPrompt::Questions {
                 raise_id,
@@ -138,12 +138,14 @@ impl App {
     }
 
     /// The choice list takes the keys that pick an answer or type the message for the agent;
-    /// Tab and PgUp/PgDn expand and scroll the script.
+    /// Tab and PgUp/PgDn expand and scroll the script. A yes counts only once every term has
+    /// been on screen.
     pub(super) fn on_confirmation_key(&mut self, ev: KeyEvent) {
         let Some(prompt) = self.confirmation.as_mut() else {
             return;
         };
         match prompt.choices.on_key(ev) {
+            ChoiceKey::Answered(choice) if prompt.withholds(choice) => {}
             ChoiceKey::Answered(choice) => self.resolve_confirmation(choice),
             ChoiceKey::Taken => {}
             ChoiceKey::Passed => match ev.code {

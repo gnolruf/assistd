@@ -145,6 +145,7 @@ impl WebCommand {
             .hosts
             .confirm(turn, host, || ConfirmationRequest {
                 tool: NAME.to_string(),
+                terms: Vec::new(),
                 script: format!("web fetch {url}"),
                 matched_pattern: format!("fetches from {host}, which is not yet approved"),
                 summary: fetch_summary(host),
@@ -163,6 +164,7 @@ impl WebCommand {
                 turn,
                 ConfirmationRequest {
                     tool: NAME.to_string(),
+                    terms: Vec::new(),
                     script: format!("web fetch {url}"),
                     matched_pattern: format!(
                         "fetches from {host} after files or other data on this machine were \
@@ -189,6 +191,7 @@ impl WebCommand {
                 turn,
                 ConfirmationRequest {
                     tool: NAME.to_string(),
+                    terms: Vec::new(),
                     script: format!("web fetch {url}"),
                     matched_pattern: format!(
                         "fetches from {host} over unencrypted HTTP, which anything on the network \

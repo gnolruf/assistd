@@ -342,6 +342,7 @@ fn open_prompt_offering(app: &mut App, always_allow: Vec<String>) {
         "c1".into(),
         ConfirmationRequest {
             tool: "bash".into(),
+            terms: Vec::new(),
             script: "rm -rf /tmp/junk".into(),
             matched_pattern: "rm -rf".into(),
             always: AlwaysAllow::for_good(always_allow),

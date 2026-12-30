@@ -183,6 +183,7 @@ impl McpToolAdapter {
         let clause = unsettled.clause();
         ConfirmationRequest {
             tool: name.to_string(),
+            terms: Vec::new(),
             script: format!("{args:#}"),
             matched_pattern: format!("calls an MCP tool that {clause}"),
             summary: call_summary(name),
@@ -215,6 +216,7 @@ impl McpToolAdapter {
         let clause = unsettled.map_or_default(|unsettled| format!(" that {},", unsettled.clause()));
         ConfirmationRequest {
             tool: name.to_string(),
+            terms: Vec::new(),
             script: format!("{args:#}"),
             matched_pattern: format!(
                 "calls an MCP tool{clause} after files or other data on this machine were read, \

@@ -36,7 +36,7 @@ pub use documents::{
 };
 pub use event::{Event, EventBody, EventKind, Role, TurnStats};
 pub use mcp::{McpServerState, McpTransportKind, TokenRevocation};
-pub use permission::{ConfirmSource, PermissionMode, PlanMode, PlanVerdict};
+pub use permission::{ConfirmSource, ConfirmTerm, PermissionMode, PlanMode, PlanVerdict};
 pub use presence::{DownloadProgress, PresenceState, PresenceTarget};
 pub use question::{Question, QuestionAnswer, RAISE_TOOL};
 pub use readiness::{ComponentReadiness, StartupComponent, StartupReadiness};

@@ -16,8 +16,8 @@ use tracing::{info, warn};
 
 use assistd_config::defaults::CONFIRMATION_PROMPT_SECS;
 use assistd_ipc::{
-    ConfirmSource, Event, EventBody, PermissionMode, PlanVerdict, PlannedAction, Question,
-    QuestionAnswer, TaskAllowance, TaskId,
+    ConfirmSource, ConfirmTerm, Event, EventBody, PermissionMode, PlanVerdict, PlannedAction,
+    Question, QuestionAnswer, TaskAllowance, TaskId,
 };
 
 use super::grant::{TurnGrant, spoken_needs};
@@ -42,6 +42,8 @@ pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(CONFIRMATION_PROMPT_SE
 pub struct ConfirmationRequest {
     /// Tool name, e.g. `"bash"`.
     pub tool: String,
+    /// What a yes agrees to besides the script.
+    pub terms: Vec<ConfirmTerm>,
     /// Verbatim script the tool is about to execute.
     pub script: String,
     /// Why the command needs confirmation, for display.
@@ -434,6 +436,7 @@ struct TaskRunAsks {
 #[derive(Debug)]
 struct DeclinedRequest {
     tool: String,
+    terms: Vec<ConfirmTerm>,
     script: String,
     allowance: Option<TaskAllowance>,
 }
@@ -442,13 +445,15 @@ impl DeclinedRequest {
     fn of(req: &ConfirmationRequest) -> Self {
         Self {
             tool: req.tool.clone(),
+            terms: req.terms.clone(),
             script: req.script.clone(),
             allowance: req.unattended.allowance(),
         }
     }
 
     fn stands_for(&self, req: &ConfirmationRequest) -> bool {
-        let same_command = self.tool == req.tool && self.script == req.script;
+        let same_command =
+            self.tool == req.tool && self.terms == req.terms && self.script == req.script;
         same_command || (self.allowance.is_some() && self.allowance == req.unattended.allowance())
     }
 }
@@ -958,6 +963,7 @@ impl ConfirmRouter {
             EventBody::ConfirmRequest {
                 confirm_id: prompt.id.clone(),
                 tool: req.tool.clone(),
+                terms: req.terms.clone(),
                 script: req.script.clone(),
                 matched_pattern: req.matched_pattern.clone(),
                 always_allow: req.always_allow.clone(),
@@ -1166,6 +1172,7 @@ mod tests {
     fn sample_request() -> ConfirmationRequest {
         ConfirmationRequest {
             tool: "bash".into(),
+            terms: Vec::new(),
             script: "rm -rf foo".into(),
             matched_pattern: "rm -rf".into(),
             summary: Summary::of("a shell command"),
@@ -1475,6 +1482,7 @@ mod tests {
     fn windows_of(app: &str, script: &str) -> ConfirmationRequest {
         ConfirmationRequest {
             tool: "ui".into(),
+            terms: Vec::new(),
             script: script.into(),
             unattended: Unattended::AppWindows(app.into()),
             ..sample_request()
@@ -1545,6 +1553,14 @@ mod tests {
             [Decline::Said("close the tab first".into()), Decline::Stands]
         );
         assert!(router.already_declined(&sample_request()));
+        let other_terms = ConfirmationRequest {
+            terms: vec![ConfirmTerm {
+                label: "hosts".into(),
+                values: vec!["other.example".into()],
+            }],
+            ..sample_request()
+        };
+        assert!(!router.already_declined(&other_terms));
 
         let question = Question {
             text: "Run it after all?".into(),

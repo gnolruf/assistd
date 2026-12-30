@@ -191,14 +191,15 @@ impl PromptParking for TaskRunParking {
             pattern = %req.matched_pattern,
             "task run paused to confirm a command"
         );
-        let prompt = PausedPrompt::Confirmation(PausedConfirmation {
+        let prompt = PausedPrompt::Confirmation(Box::new(PausedConfirmation {
             confirm_id,
             tool: req.tool,
+            terms: req.terms,
             script: req.script,
             matched_pattern: req.matched_pattern,
             allowance,
             source: req.source,
-        });
+        }));
         self.pause_until(prompt, answered)
             .await
             .unwrap_or(Approval::Deny.into())
