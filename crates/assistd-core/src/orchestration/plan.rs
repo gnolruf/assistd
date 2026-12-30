@@ -92,10 +92,17 @@ const NO_REPORT_HEADING: &str = "[no report from the runs below. Each line is th
      own: the run, then why it failed. Use: the reports above and the files saved, and \
      relay only the work that is missing]";
 
+/// Heads the files a map step's globs matched that no sub-agent was given.
+const LEFT_OUT_HEADING: &str = "[left out of a map step: its glob matches the paths below, but \
+     no sub-agent was given them, because each holds a line break, an invisible character or a \
+     chat-template token. Each line is the daemon's own: the step, then the path, escaped. \
+     Tell the user they were left out unless you read them yourself]";
+
 /// Ends the failures of a call no report came back from, when a run had saved files.
 const SAVED_USE: &str = "Use: the files saved, and relay only the work that is missing";
 
-/// Most failed parts of map steps that one call's result lists.
+/// Most failed parts of map steps, and most files left out of them, that one call's
+/// result lists.
 const MAX_PARTS_LISTED: usize = 12;
 
 /// What a run is told of a report held until a sub-agent's questions are answered.
@@ -1053,7 +1060,11 @@ impl Orchestrator {
         tracing::Span::current().record("agents", plan.agents());
         info!(target: "assistd::relay", "relay started");
         let mut touched = Vec::new();
-        let outcome = self.run_steps(plan, turn, &mut touched).await;
+        let left_out = left_out_of_maps(&plan, turn).await;
+        let outcome = self
+            .run_steps(plan, turn, &mut touched)
+            .await
+            .map(|returned| returned.leaving_out(left_out));
         if let Err(error) = &outcome {
             info!(target: "assistd::relay", %error, "relay ended without a report");
         }
@@ -1448,6 +1459,36 @@ fn handed_from(
         }
     }
     (handed, missing)
+}
+
+/// What tells the caller which files the globs of `plan`'s map steps match that no
+/// sub-agent is given; `None` when there is none.
+async fn left_out_of_maps(plan: &Plan, turn: &TurnContext) -> Option<String> {
+    let lists: Vec<(usize, Written)> = (1..)
+        .zip(plan.steps())
+        .filter_map(|(number, step)| Some((number, step.map.as_ref()?.written()?.clone())))
+        .collect();
+    let scope = turn.file_scope();
+    let left_out: Vec<String> = on_blocking_pool(move || {
+        lists
+            .iter()
+            .flat_map(|(number, list)| {
+                let paths = list.left_out(&scope).into_iter();
+                paths.map(|path| format!("{}: {path:?}", step_named(*number)))
+            })
+            .collect()
+    })
+    .await;
+    let listed = left_out.get(..MAX_PARTS_LISTED).unwrap_or(&left_out);
+    let unlisted = left_out.len() - listed.len();
+    let more = (unlisted > 0).then(|| format!("\nand {unlisted} more"));
+    (!left_out.is_empty()).then(|| {
+        format!(
+            "{LEFT_OUT_HEADING}\n{}{}",
+            listed.join("\n"),
+            more.unwrap_or_default()
+        )
+    })
 }
 
 /// For each of `parts`, how many reports the join it is handed to takes; 0 for the last,

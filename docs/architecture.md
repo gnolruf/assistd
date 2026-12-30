@@ -718,15 +718,16 @@ names. When the run has reported, the runner copies that directory to
 `relay-<uuid>.out/` beside the saved answer: regular files only, opened
 without following a symlink (`out` itself included), at most 64 files and
 64 MiB together, 16 directories deep, as owner-only copies. A file whose name
-is not plain text, or holds a control character or a chat-template token, is
-not kept, since its name would have to be shown. The report lists each kept
-file's path and size under the `artifacts` line, and a `left behind` line
-names what was not kept and why; both are written by the runner. The copies
-are the sub-agent's bytes, unsanitised and unquoted: untrusted, as the
-report's header says of everything a relay produced. A step handed a report
-is handed its kept directory as an input beside the saved answer. The directory
-lives and dies with its answer file: `/undo`, task-run pruning and the
-start-up sweep delete both.
+is not plain text, or holds a control or invisible format character or a
+chat-template token (`assistd_utils::path::is_showable`), is not kept, since
+its name would have to be shown. The report lists each kept file's path and
+size under the `artifacts` line, and a `left behind` line names what was not
+kept and why; both are written by the runner. The copies are the sub-agent's
+bytes, unsanitised and unquoted: untrusted, as the report's header says of
+everything a relay produced. A step handed a report is handed its kept
+directory as an input beside the saved answer. The directory lives and dies
+with its answer file: `/undo`, task-run pruning and the start-up sweep delete
+both.
 
 Relays save under one of two directories. A relay holds nothing of this
 machine when the history that called it had read none of it, nor any history
@@ -901,41 +902,44 @@ file nor a directory, or two given one `as` refuse the whole plan, so a
 mistake in a late step costs no earlier step's work. Each input is a
 `MountedInput`, a path and the name it is shown under: its `as`, else its
 file name, prefixed with its directory's name when another input has the same
-one, and the sub-agent's prompt lists each name with the path it came from. A
-step's `attachments` are loaded as its sub-agent's run starts, a path through
-the capped image loader and `user:N` from the images the `TurnContext` holds
-of the user's turn, and go with the task as the first message; a call that
-carries any is refused while the `VisionGate` says the model sees none. A
-plan's are also loaded once before its first step starts, so an image a late
-step cannot be sent refuses the whole plan as a bad input does. A
-sub-agent sent an image starts as having read this machine. Before any of
-these checks opens a file, a call made outside a quarantine puts every path
-it names on this machine through the path guards
-(`PathGuards::sensitive_tree_read`): each of `inputs`, each path and glob
-match of a written `over`, and each image file among the `attachments` of a
-plan, a fork or a follow-up. A file asks when `cat` of it would. A directory
-asks when it holds a credentials tree, or an owner-only file at any
-depth: the walk follows no symlink, since one that leaves the directory
-resolves to nothing inside a quarantine, skips the scratch and spill
-directories and tagged caches outside `$HOME`, and asks as well past
-200,000 entries. The call asks once,
-showing every such path, and no permission mode or task run answers for the
-user (`Unattended::Never`); a refusal starts no sub-agent. A sub-agent's own
-`relay` is not asked, because its paths resolve only in what it was handed and
-its own home. A file step is also
-refused, before anything starts, when its inputs hold more than twice a
-sub-agent's context budget of text, estimated from file sizes at four bytes a
-token. Counting stops at that limit, so even a tree with a build directory is
-measured in milliseconds. The refusal names the largest entries of the inputs,
-so the model can split the work, and a step that sets `search_only` (it greps
-rather than reads its inputs through) skips the check. The tool description
-states the budget and asks for relays of about half of it, one per natural part
-such as a crate or module, with independent parts as steps of one plan that
-name no earlier step, and a wide fan-out ended by one step that joins it. Each call
-creates a fresh `Quarantine` under `~/.cache/assistd/relays` (emptied at daemon
-start), gives the sub-agent a registry holding `run` over the quarantine's
-commands and whatever its permissions add, and sends its requests to the slot
-of the lane its run has a seat on.
+one, and the sub-agent's prompt lists each name with the path it came from. An
+input whose path or name fails `is_showable` is therefore refused. A path a
+map's glob matches that fails it is left out instead, and the call's result
+names it, escaped, in a note of the daemon's own; a glob that matches no other
+path is refused. System prompts also have their chat-template tokens
+neutralised when they are sent. A step's `attachments` are loaded as its
+sub-agent's run starts, a path through the capped image loader and `user:N`
+from the images the `TurnContext` holds of the user's turn, and go with the
+task as the first message; a call that carries any is refused while the
+`VisionGate` says the model sees none. A plan's are also loaded once before
+its first step starts, so an image a late step cannot be sent refuses the
+whole plan as a bad input does. A sub-agent sent an image starts as having
+read this machine. Before any of these checks opens a file, a call made
+outside a quarantine puts every path it names on this machine through the path
+guards (`PathGuards::sensitive_tree_read`): each of `inputs`, each path and
+glob match of a written `over`, and each image file among the `attachments` of
+a plan, a fork or a follow-up. A file asks when `cat` of it would. A directory
+asks when it holds a credentials tree, or an owner-only file at any depth: the
+walk follows no symlink, since one that leaves the directory resolves to
+nothing inside a quarantine, skips the scratch and spill directories and
+tagged caches outside `$HOME`, and asks as well past 200,000 entries. The call
+asks once, showing every such path, and no permission mode or task run answers
+for the user (`Unattended::Never`); a refusal starts no sub-agent. A
+sub-agent's own `relay` is not asked, because its paths resolve only in what
+it was handed and its own home. A file step is also refused, before anything
+starts, when its inputs hold more than twice a sub-agent's context budget of
+text, estimated from file sizes at four bytes a token. Counting stops at that
+limit, so even a tree with a build directory is measured in milliseconds. The
+refusal names the largest entries of the inputs, so the model can split the
+work, and a step that sets `search_only` (it greps rather than reads its
+inputs through) skips the check. The tool description states the budget and
+asks for relays of about half of it, one per natural part such as a crate or
+module, with independent parts as steps of one plan that name no earlier step,
+and a wide fan-out ended by one step that joins it. Each call creates a fresh
+`Quarantine` under `~/.cache/assistd/relays` (emptied at daemon start), gives
+the sub-agent a registry holding `run` over the quarantine's commands and
+whatever its permissions add, and sends its requests to the slot of the lane
+its run has a seat on.
 
 A sub-agent's run, a plan's step or a follow-up, takes a seat before it
 starts and keeps it until it has reported. The seat is a lane of the run's

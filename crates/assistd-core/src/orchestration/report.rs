@@ -502,15 +502,23 @@ pub(super) struct StepReport {
 }
 
 /// What a call returns to its caller: the report of its one run, or of each sink of a
-/// plan in step order, and what says which of the plan's runs gave none.
+/// plan in step order, what says which of the plan's runs gave none, and what says which
+/// files its map steps left out.
 #[derive(Debug)]
 pub(super) struct Returned {
     reports: Vec<StepReport>,
     /// Follows the reports when a run gave none.
     lacking: Option<String>,
+    /// Follows those when a map step left files out.
+    left_out: Option<String>,
 }
 
 impl Returned {
+    /// These reports followed by `left_out`, which names the files map steps left out.
+    pub(super) fn leaving_out(self, left_out: Option<String>) -> Self {
+        Self { left_out, ..self }
+    }
+
     /// These reports followed by `lacking`, which names the runs that gave none.
     pub(super) fn lacking(self, lacking: String) -> Self {
         Self {
@@ -521,7 +529,7 @@ impl Returned {
 
     /// The result as tool-result text: the reports within `budget_tokens`, sharing it as
     /// [`render_sharing`] gives them unless one came back alone; then what names the runs
-    /// that gave none, and what to do about a report that fell short.
+    /// that gave none and the files left out, and what to do about a report that fell short.
     pub(super) fn render(&self, budget_tokens: u32) -> String {
         let reports = match (self.reports.as_slice(), &self.lacking) {
             ([only], None) => only.report.render(budget_tokens),
@@ -530,14 +538,17 @@ impl Returned {
                 format!("{}\n\n{lacking}", render_sharing(sinks, budget_tokens))
             }
         };
-        self.advice()
+        self.left_out
+            .as_deref()
+            .into_iter()
+            .chain(self.advice())
             .fold(reports, |shown, advice| format!("{shown}\n\n{advice}"))
     }
 
     /// What the caller can do about a report that stopped short, about one that asks and
     /// about one whose run compacted its history, each said once however many reports it
     /// holds for.
-    fn advice(&self) -> impl Iterator<Item = &'static str> {
+    fn advice(&self) -> impl Iterator<Item = &str> {
         let reports = || self.reports.iter().map(|shown| &shown.report);
         let partial = reports().any(|report| matches!(report.status, RelayStatus::Partial(_)));
         let asking = reports().any(RelayReport::asks);
@@ -566,6 +577,7 @@ impl FromIterator<StepReport> for Returned {
         Self {
             reports: reports.into_iter().collect(),
             lacking: None,
+            left_out: None,
         }
     }
 }
