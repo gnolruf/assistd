@@ -7,7 +7,7 @@ use std::time::Duration;
 use http::HeaderMap;
 use reqwest::redirect;
 use rmcp::ServiceExt;
-use rmcp::model::ClientConfig;
+use rmcp::model::{ClientConfig, ProtocolVersion};
 use rmcp::service::{ClientInitializeError, RoleClient, RunningService};
 use rmcp::transport::auth::AuthClient;
 use rmcp::transport::streamable_http_client::{
@@ -118,7 +118,7 @@ pub(crate) async fn connect(cfg: &HttpConfig) -> Result<(McpPeer, HttpLifeline),
         origin = %cfg.origin(),
         "MCP Streamable HTTP server initialized",
     );
-    let peer = McpPeer::new(service.peer().clone(), cfg.request_timeout);
+    let peer = McpPeer::new(service.peer().clone(), cfg.request_timeout).await;
     let lifeline = HttpLifeline {
         service: OpenService::new(service),
     };
@@ -140,6 +140,8 @@ async fn authorized(
     Ok(AuthClient::new(http, manager))
 }
 
+/// Run the initialize handshake; errors if it fails or settles on a protocol version without
+/// one, at which `rmcp`'s transport keeps the schema of every tool ever listed.
 async fn initialize<C>(
     cfg: &HttpConfig,
     client: C,
@@ -157,10 +159,26 @@ where
         .max_sse_event_size(MAX_MESSAGE_BYTES)
         .reinit_on_expired_session(false);
     let transport = StreamableHttpClientTransport::with_client(client, transport_config);
-    tokio::time::timeout(cfg.request_timeout, client_config().serve(transport))
+    let service = tokio::time::timeout(cfg.request_timeout, client_config().serve(transport))
         .await
         .map_err(|_| McpError::RequestTimeout(cfg.request_timeout))?
-        .map_err(initialize_error)
+        .map_err(initialize_error)?;
+    match service.peer().peer_info() {
+        Some(server) if !server.protocol_version.has_initialize() => {
+            Err(unsupported_version(server.protocol_version.clone()))
+        }
+        _ => Ok(service),
+    }
+}
+
+fn unsupported_version(offered: ProtocolVersion) -> McpError {
+    let supported = ProtocolVersion::known_up_to(&ProtocolVersion::LATEST_WITH_INITIALIZE);
+    McpError::Initialize(Box::new(
+        ClientInitializeError::NoCompatibleProtocolVersion {
+            client_supported: supported.to_vec(),
+            server_supported: vec![offered],
+        },
+    ))
 }
 
 /// The [`McpError`] for a failed HTTP request, or `None` when `error` came from another

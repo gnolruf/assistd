@@ -68,8 +68,8 @@ async fn start_and_offer(
     connector: &Connector,
     target: &LaunchTarget,
 ) -> Result<Arc<McpServer>, McpError> {
-    let server = Arc::new(McpServer::start(name.to_string(), connector.clone()).await?);
-    match adapt_client_as_tools(server.clone(), name, &target.approvals, &target.vision).await {
+    let server = Arc::new(McpServer::start(name.clone(), connector.clone()).await?);
+    match adapt_client_as_tools(server.clone(), &target.approvals, &target.vision).await {
         Ok(tools) => {
             info!(target: "assistd::mcp", server = %name, tools = tools.len(), "MCP server ready");
             target.catalog.extend(tools);

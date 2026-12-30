@@ -99,7 +99,7 @@ async fn serve_echo(json_response: bool) -> (Url, AbortOnDropHandle<()>) {
 
 async fn start(url: Url) -> Result<McpServer, McpError> {
     McpServer::start(
-        "remote".into(),
+        "remote".parse().unwrap(),
         Connector::Http(Box::new(HttpConfig::new("remote", url))),
     )
     .await
@@ -130,7 +130,7 @@ async fn lists_and_calls_tools_and_survives_an_oversized_reply() {
             .await
             .unwrap()
             .into_iter()
-            .map(|tool| tool.name)
+            .map(|tool| tool.native_name)
             .collect();
         assert_eq!(names, ["echo", "flood"], "json_response = {json_response}");
         assert_eq!(echo(&server, "hi").await.as_deref(), Some("hi"));
@@ -346,7 +346,7 @@ fn oauth_config(client_id: &str, tokens: &Path) -> OAuthConfig {
 async fn start_oauth(url: Url, client_id: &str, tokens: &Path) -> Result<McpServer, McpError> {
     let mut http = HttpConfig::new("remote", url);
     http.auth = HttpAuth::OAuth(oauth_config(client_id, tokens));
-    McpServer::start("remote".into(), Connector::Http(Box::new(http))).await
+    McpServer::start("remote".parse().unwrap(), Connector::Http(Box::new(http))).await
 }
 
 /// The `redirect_uri` and `state` an authorization URL carries.
