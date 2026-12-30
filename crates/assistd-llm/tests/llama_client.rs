@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
@@ -22,8 +22,8 @@ use assistd_config::{ChatConfig, ModelConfig, TimeoutsConfig};
 use assistd_ipc::StatusKind;
 use assistd_llm::{
     HealthSnapshot, HealthWaitError, LlamaClient, LlamaClientError, LlmBackend, LlmError, LlmEvent,
-    LlmHealthProbe, OneShotReply, ReadyState, SlotAssignment, StepOutcome, Thinking, ToolCall,
-    ToolResultPayload, TurnBackend,
+    LlmHealthProbe, OneShotReply, ReadyState, SlotAssignment, SlotDir, SlotStash, StepOutcome,
+    Thinking, ToolCall, ToolResultPayload, TurnBackend,
 };
 
 const MAX_REQUEST_HEADER_BYTES: usize = 128 * 1024;
@@ -1100,6 +1100,242 @@ async fn step_refused_as_over_the_context_window_drops_old_history_and_retries_o
         7,
         "a second refusal is not retried again"
     );
+}
+
+fn named_tool(name: &str) -> Value {
+    json!({
+        "type": "function",
+        "function": {"name": name, "parameters": {"type": "object"}},
+    })
+}
+
+fn offered_tools(request: &CapturedRequest) -> Vec<&str> {
+    request.body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect()
+}
+
+fn schema_refusal() -> StreamResponse {
+    StreamResponse::HttpError(500, "JSON schema error".into())
+}
+
+fn ok_reply() -> StreamResponse {
+    StreamResponse::Deltas(vec!["ok".into()])
+}
+
+async fn scripted_client(responses: Vec<StreamResponse>) -> (Script, LlamaClient) {
+    let script = Script::new();
+    for response in responses {
+        script.push_stream(response).await;
+    }
+    let (port, _server) = spawn_fake(script.clone()).await;
+    (script, build_client(&client_spec(port)))
+}
+
+/// Run one step that offers `tools` and return the messages of its `ToolsWithdrawn` events.
+async fn withdrawals(backend: &dyn LlmBackend, tools: Vec<Value>) -> Vec<String> {
+    backend.push_user("question".into(), vec![]).await.unwrap();
+    let (tx, mut rx) = mpsc::channel(32);
+    backend.step(tools, tx).await.unwrap();
+    drain(&mut rx)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            LlmEvent::Status {
+                event: StatusKind::ToolsWithdrawn,
+                message,
+                ..
+            } => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tool_the_server_refuses_is_left_out_from_then_on_and_each_client_reports_it_once() {
+    let (script, client) = scripted_client(vec![
+        schema_refusal(),
+        ok_reply(),
+        schema_refusal(),
+        ok_reply(),
+        schema_refusal(),
+        schema_refusal(),
+        ok_reply(),
+    ])
+    .await;
+    let tools: Vec<Value> = ["run", "bad", "search"].map(named_tool).into();
+    let sub_agent = client
+        .isolated_backend("sub".into(), SlotAssignment::Unassigned)
+        .unwrap();
+
+    for reporting in [&client as &dyn LlmBackend, sub_agent.as_ref()] {
+        let reported = withdrawals(reporting, tools.clone()).await;
+        assert!(
+            matches!(reported.as_slice(), [message] if message.ends_with(": bad")),
+            "{reported:?}"
+        );
+    }
+    assert!(withdrawals(&client, tools).await.is_empty());
+
+    let captured = script.captured().await;
+    let offered: Vec<_> = captured.iter().map(offered_tools).collect();
+    assert_eq!(
+        offered,
+        [
+            vec!["run", "bad", "search"],
+            vec![],
+            vec!["run", "bad", "search"],
+            vec!["run"],
+            vec!["run", "bad"],
+            vec!["bad"],
+            vec![],
+            vec!["run", "search"],
+            vec!["run", "search"],
+            vec!["run", "search"],
+            vec!["run", "search"],
+        ]
+    );
+    assert!(captured[8].body.to_string().contains("question"));
+}
+
+#[tokio::test]
+async fn a_passing_server_error_during_the_search_withdraws_no_working_tool() {
+    let passing_error = StreamResponse::HttpError(500, "decode failed".into());
+    let (script, client) = scripted_client(vec![
+        schema_refusal(),
+        ok_reply(),
+        schema_refusal(),
+        passing_error,
+        ok_reply(),
+        ok_reply(),
+        schema_refusal(),
+        schema_refusal(),
+        ok_reply(),
+    ])
+    .await;
+
+    let reported = withdrawals(&client, ["run", "bad"].map(named_tool).into()).await;
+
+    assert!(
+        matches!(reported.as_slice(), [message] if message.ends_with(": bad")),
+        "{reported:?}"
+    );
+    let captured = script.captured().await;
+    assert_eq!(offered_tools(captured.last().unwrap()), ["run"]);
+}
+
+#[tokio::test]
+async fn a_restart_during_the_search_is_reported_as_one_and_keeps_the_user_message() {
+    let script = Script::new();
+    for response in [
+        schema_refusal(),
+        StreamResponse::StallAfterDeltas(vec![]),
+        ok_reply(),
+    ] {
+        script.push_stream(response).await;
+    }
+    let (port, _server) = spawn_fake(script.clone()).await;
+    let mut spec = client_spec(port);
+    spec.timeouts.stream_inactivity_secs = 1;
+    spec.chat.request_timeout_secs = nz64(1);
+    let probe = ScriptedProbe::serving();
+    let client = build_probed_client(&spec, &probe);
+    client.push_user("question".into(), vec![]).await.unwrap();
+
+    let (tx, _rx) = mpsc::channel(32);
+    let restart_during_the_search = async {
+        while script.captured().await.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        probe.set(Some(ReadyState::Ready), Some(5151));
+    };
+    let (step, ()) = tokio::join!(
+        client.step(vec![named_tool("run")], tx.clone()),
+        restart_during_the_search
+    );
+    assert!(
+        matches!(step, Err(LlmError::ServerRestarting(_))),
+        "{step:?}"
+    );
+
+    client.step(vec![named_tool("run")], tx).await.unwrap();
+    let replayed = script.captured().await.pop().unwrap();
+    assert!(replayed.body.to_string().contains("question"));
+}
+
+#[tokio::test]
+async fn the_search_restores_the_cached_prompt_of_the_only_slot() {
+    let slot_action_done = || StreamResponse::RawFrames(vec!["{}".into()]);
+    let script = Script::new();
+    for response in [
+        schema_refusal(),
+        slot_action_done(),
+        schema_refusal(),
+        slot_action_done(),
+    ] {
+        script.push_stream(response).await;
+    }
+    let (port, _server) = spawn_fake(script.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let stash = SlotStash::new(
+        ([127, 0, 0, 1], port).into(),
+        None,
+        "test-model".into(),
+        SlotDir::new(dir.path().to_path_buf()),
+        None,
+        watch::channel(NonZeroU32::MIN).1,
+    )
+    .unwrap();
+    let client = build_client(&client_spec(port)).with_slot_stash(Arc::new(stash));
+    client.push_user("question".into(), vec![]).await.unwrap();
+
+    let (tx, _rx) = mpsc::channel(32);
+    client.step(vec![named_tool("run")], tx).await.unwrap_err();
+
+    let captured = script.captured().await;
+    let paths: Vec<&str> = captured
+        .iter()
+        .map(|request| request.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/v1/chat/completions",
+            "/slots/0?action=save",
+            "/v1/chat/completions",
+            "/slots/0?action=restore",
+        ]
+    );
+    assert!(captured[2].body.get("id_slot").is_none());
+}
+
+#[tokio::test]
+async fn a_refusal_the_tools_did_not_cause_fails_the_step_and_withdraws_none() {
+    let script = Script::new();
+    script
+        .push_stream(StreamResponse::HttpError(500, "template error".into()))
+        .await;
+    script
+        .push_stream(StreamResponse::Deltas(vec!["ok".into()]))
+        .await;
+    let (port, _server) = spawn_fake(script.clone()).await;
+    let client = build_client(&client_spec(port));
+    client.push_user("question".into(), vec![]).await.unwrap();
+    let (tx, _rx) = mpsc::channel(32);
+
+    let err = client
+        .step(vec![named_tool("run")], tx.clone())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("template error"), "{err}");
+
+    client.push_user("again".into(), vec![]).await.unwrap();
+    client.step(vec![named_tool("run")], tx).await.unwrap();
+    let captured = script.captured().await;
+    assert_eq!(offered_tools(captured.last().unwrap()), ["run"]);
 }
 
 #[tokio::test]

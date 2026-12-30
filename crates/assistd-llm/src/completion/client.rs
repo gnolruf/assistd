@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::mem::take;
 use std::num::NonZeroU32;
+use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use super::history::{
     AssistantMessage, History, Message, Role, Summarizer, SummaryRequest, ToolCallRecord,
     UserMessage, approx_tokens_bytes, ensure_budget,
 };
+use super::refused_tools::{RefusedTools, tool_names};
 use super::sse::{SseEvent, SseLineReader};
 use super::think_splitter::{Segment, ThinkSplitter};
 use super::wire;
@@ -44,6 +46,8 @@ const TOOL_CALL_MARKUP: &str = "<tool_call>";
 /// Sampling temperature of a summarization call: low, so a summary keeps to
 /// what was said.
 const SUMMARY_TEMPERATURE: f32 = 0.3;
+/// The user message of a request that only asks whether the server takes its tools.
+const TOOL_PROBE_PROMPT: &str = "hi";
 
 /// HTTP streaming client backed by a locally-managed llama-server. The history lock
 /// is held only while state is mutated, never across the HTTP stream, a compaction summary or
@@ -64,6 +68,7 @@ pub struct LlamaClient {
     /// Changes only between requests, when the client moves to another slot. Shared with
     /// the client's forks.
     slot: Arc<parking_lot::Mutex<SlotBinding>>,
+    refused_tools: RefusedTools,
 }
 
 impl LlamaClient {
@@ -93,6 +98,7 @@ impl LlamaClient {
             history: Mutex::new(history),
             health,
             slot: Arc::default(),
+            refused_tools: RefusedTools::default(),
         })
     }
 
@@ -109,6 +115,15 @@ impl LlamaClient {
     async fn claim_slot(&self) {
         if let Some((stash, slot, holder)) = self.shared_slot() {
             stash.switch_to(slot, holder).await;
+        }
+    }
+
+    /// Run `requests`, which name no slot, keeping the cached prompt of the slot's holder
+    /// when they can only land on it.
+    async fn outside_held_slot<F: Future>(&self, requests: F) -> F::Output {
+        match self.shared_slot() {
+            Some((stash, ..)) if stash.is_only_slot() => stash.preserve_across(requests).await,
+            _ => requests.await,
         }
     }
 
@@ -415,6 +430,125 @@ impl LlamaClient {
         Ok(outcome)
     }
 
+    /// `tools` without those the server has refused, telling the turn which are left out the
+    /// first time this client leaves them out.
+    async fn without_refused_tools(
+        &self,
+        tools: Vec<Value>,
+        tx: &mpsc::Sender<LlmEvent>,
+    ) -> Vec<Value> {
+        let (offered, left_out) = self.refused_tools.split(tools);
+        let unreported = self.refused_tools.unreported(left_out);
+        if unreported.is_empty() {
+            return offered;
+        }
+        let withdrawn = LlmEvent::Status {
+            severity: StatusSeverity::Warning,
+            component: Component::Llm,
+            event: StatusKind::ToolsWithdrawn,
+            message: format!(
+                "Left out tools whose schema the model server cannot use: {}",
+                tool_names(&unreported)
+            ),
+        };
+        if tx.send(withdrawn).await.is_ok() {
+            self.refused_tools.mark_reported(unreported);
+        }
+        offered
+    }
+
+    /// Record which of `tools` the server refuses requests over, as far as it can be told.
+    /// Fails only when the server restarts meanwhile.
+    async fn find_refused_tools(&self, tools: &[Value]) -> LlmResult<()> {
+        match self
+            .outside_held_slot(self.search_refused_tools(tools.to_vec()))
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(LlamaClientError::Restarted) => Err(LlmError::ServerRestarting(
+                "llama-server restarted while its refusal of the offered tools was examined".into(),
+            )),
+            Err(err) => {
+                warn!(
+                    target: "assistd::completion",
+                    "the search for tools llama-server refuses did not finish: {err}"
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Record each tool at fault as it is found. The server names none, so each is found as
+    /// the last of the shortest refused prefix, and must then be refused alone.
+    async fn search_refused_tools(&self, mut tools: Vec<Value>) -> Result<(), LlamaClientError> {
+        if self.refuses_tools(&[]).await? {
+            return Ok(());
+        }
+        let mut accepted = 0;
+        while accepted < tools.len() && self.refuses_tools(&tools).await? {
+            let suspect = self.last_of_refused_prefix(&tools, accepted).await?;
+            if self.is_at_fault(&tools[suspect]).await? {
+                let refused = tools.remove(suspect);
+                warn!(
+                    target: "assistd::completion",
+                    tool = %tool_names(slice::from_ref(&refused)),
+                    "llama-server cannot use the schema of this tool; no longer offering it"
+                );
+                self.refused_tools.add(refused);
+                accepted = suspect;
+            } else if self.refuses_tools(&tools[..=suspect]).await? {
+                return Ok(());
+            } else {
+                accepted = suspect + 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// The index of the tool that ends the shortest refused prefix of `tools`, all of which
+    /// are refused together and the first `accepted` of which are not.
+    async fn last_of_refused_prefix(
+        &self,
+        tools: &[Value],
+        mut accepted: usize,
+    ) -> Result<usize, LlamaClientError> {
+        let mut refused_len = tools.len();
+        while refused_len - accepted > 1 {
+            let middle = accepted.midpoint(refused_len);
+            if self.refuses_tools(&tools[..middle]).await? {
+                refused_len = middle;
+            } else {
+                accepted = middle;
+            }
+        }
+        Ok(accepted)
+    }
+
+    /// Whether the server refuses `tool` alone while still serving a request without tools.
+    async fn is_at_fault(&self, tool: &Value) -> Result<bool, LlamaClientError> {
+        Ok(self.refuses_tools(slice::from_ref(tool)).await? && !self.refuses_tools(&[]).await?)
+    }
+
+    /// Whether the server refuses a one-token request offering `tools`. Fails when the
+    /// request ends in any other error.
+    async fn refuses_tools(&self, tools: &[Value]) -> Result<bool, LlamaClientError> {
+        let mut payload = self.base_request(vec![wire::ChatMessage::plain(
+            Role::User.as_wire(),
+            wire::ContentBody::Text(TOOL_PROBE_PROMPT.into()),
+        )]);
+        offer_tools(&mut payload, tools);
+        payload.max_tokens = 1;
+        payload.id_slot = None;
+        match self.stream_unobserved(serde_json::to_vec(&payload)?).await {
+            StreamOutcome::Ok(_) | StreamOutcome::ClientDisconnected(_) => Ok(false),
+            StreamOutcome::PreEmitError(err) if err.is_refusal() => Ok(true),
+            StreamOutcome::PreEmitError(err) | StreamOutcome::PartialAfterEmit { err, .. } => {
+                Err(err)
+            }
+            StreamOutcome::ServerRestart { .. } => Err(LlamaClientError::Restarted),
+        }
+    }
+
     /// Record the prompt size the server measured for a request estimated at
     /// `estimated_tokens`; a refusal naming no size counts as a full window.
     fn calibrate(&self, history: &mut History, estimated_tokens: u32, outcome: &StreamOutcome) {
@@ -657,7 +791,16 @@ impl TurnBackend for LlamaClient {
     }
 
     async fn step(&self, tools: Vec<Value>, tx: mpsc::Sender<LlmEvent>) -> LlmResult<StepOutcome> {
+        let mut tools = self.without_refused_tools(tools, &tx).await;
         let mut outcome = self.attempt_step(&tools, &tx).await?;
+        if !tools.is_empty() && outcome.is_refusal() {
+            let offered = tools.len();
+            self.find_refused_tools(&tools).await?;
+            tools = self.without_refused_tools(tools, &tx).await;
+            if tools.len() < offered {
+                outcome = self.attempt_step(&tools, &tx).await?;
+            }
+        }
         if outcome.is_context_overflow() {
             self.truncate_after_overflow(&tx).await;
             outcome = self.attempt_step(&tools, &tx).await?;
@@ -753,11 +896,8 @@ impl LlmBackend for LlamaClient {
             }
             serde_json::to_vec(&payload).map_err(|e| LlmError::Client(LlamaClientError::Json(e)))?
         };
-        let request = self.stream_text(body_bytes, "complete_oneshot");
-        match self.shared_slot() {
-            Some((stash, ..)) if stash.is_only_slot() => stash.preserve_across(request).await,
-            _ => request.await,
-        }
+        self.outside_held_slot(self.stream_text(body_bytes, "complete_oneshot"))
+            .await
     }
 
     async fn recent_user_messages(&self, limit: usize) -> Vec<String> {
@@ -801,6 +941,7 @@ impl LlmBackend for LlamaClient {
             history: Mutex::new(History::new(system_prompt)),
             health: self.health.clone(),
             slot: Arc::new(parking_lot::Mutex::new(self.slot.lock().assign(slot))),
+            refused_tools: self.refused_tools.for_another_client(),
         }))
     }
 
@@ -815,6 +956,7 @@ impl LlmBackend for LlamaClient {
             history: Mutex::new(history),
             health: self.health.clone(),
             slot: Arc::clone(&self.slot),
+            refused_tools: self.refused_tools.for_another_client(),
         }))
     }
 
@@ -868,7 +1010,8 @@ struct ContinuationSummarizer<'a> {
 #[async_trait]
 impl Summarizer for ContinuationSummarizer<'_> {
     /// Ask with the request's tools first, so the cached prompt is reused; a
-    /// reply that calls a tool or is empty is asked again with no tools offered.
+    /// reply that calls a tool or is empty, or a refused request, is asked again with no
+    /// tools offered.
     async fn summarize(&self, request: SummaryRequest<'_>) -> Result<String, LlamaClientError> {
         self.client.claim_slot().await;
         let SummaryRequest {
@@ -880,7 +1023,11 @@ impl Summarizer for ContinuationSummarizer<'_> {
             wire::ContentBody::Text(instruction.as_str().into()),
         ));
         match self.request_summary(messages.clone(), self.tools).await {
-            Err(LlamaClientError::Summarize(reason)) if !self.tools.is_empty() => {
+            Err(reason)
+                if !self.tools.is_empty()
+                    && (reason.is_refusal()
+                        || matches!(reason, LlamaClientError::Summarize(_))) =>
+            {
                 warn!(
                     target: "assistd::completion",
                     %reason,
@@ -1062,6 +1209,10 @@ enum StreamOutcome {
 }
 
 impl StreamOutcome {
+    fn is_refusal(&self) -> bool {
+        matches!(self, Self::PreEmitError(err) if err.is_refusal())
+    }
+
     fn is_context_overflow(&self) -> bool {
         matches!(
             self,

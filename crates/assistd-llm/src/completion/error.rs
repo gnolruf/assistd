@@ -33,3 +33,17 @@ pub enum LlamaClientError {
     #[error("llama-server restarted during the request")]
     Restarted,
 }
+
+impl LlamaClientError {
+    /// Whether the server answered that it cannot serve the request as sent. It gives a tool
+    /// schema it cannot convert either status.
+    pub(super) fn is_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::Server {
+                status: 400 | 500,
+                ..
+            }
+        )
+    }
+}

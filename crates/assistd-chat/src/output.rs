@@ -462,6 +462,9 @@ impl OutputPane {
             StatusKind::OutputTruncated => self.push_info(&format!(
                 "[{component} response hit the token limit; retrying…]"
             )),
+            StatusKind::ToolsWithdrawn if component == Component::Llm => {
+                self.push_info(&format!("[{component}: {message}]"));
+            }
             _ if severity == StatusSeverity::Error => {
                 self.push_info(&format!("[{component}: {message}]"));
             }

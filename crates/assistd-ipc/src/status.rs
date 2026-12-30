@@ -81,7 +81,8 @@ pub enum StatusKind {
     Replaying,
     /// Recovery failed; the turn will not complete.
     Degraded,
-    /// The tool schema was withdrawn so the model answers from what it has.
+    /// Tools were withdrawn: all of them so the model answers from what it has, or those the
+    /// LLM server cannot use.
     ToolsWithdrawn,
     /// The model's response hit the output-token limit and was discarded;
     /// the step is being retried.
