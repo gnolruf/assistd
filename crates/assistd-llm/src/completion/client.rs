@@ -46,7 +46,6 @@ const TOOL_CALL_MARKUP: &str = "<tool_call>";
 /// Sampling temperature of a summarization call: low, so a summary keeps to
 /// what was said.
 const SUMMARY_TEMPERATURE: f32 = 0.3;
-/// The user message of a request that only asks whether the server takes its tools.
 const TOOL_PROBE_PROMPT: &str = "hi";
 
 /// HTTP streaming client backed by a locally-managed llama-server. The history lock
@@ -524,7 +523,6 @@ impl LlamaClient {
         Ok(accepted)
     }
 
-    /// Whether the server refuses `tool` alone while still serving a request without tools.
     async fn is_at_fault(&self, tool: &Value) -> Result<bool, LlamaClientError> {
         Ok(self.refuses_tools(slice::from_ref(tool)).await? && !self.refuses_tools(&[]).await?)
     }

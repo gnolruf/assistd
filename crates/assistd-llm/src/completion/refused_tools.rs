@@ -44,7 +44,6 @@ impl RefusedTools {
     }
 }
 
-/// The names of `tools`, comma-separated.
 pub(super) fn tool_names(tools: &[Value]) -> String {
     let names: Vec<&str> = tools
         .iter()
