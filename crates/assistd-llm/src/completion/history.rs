@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use assistd_config::{ChatConfig, ModelConfig};
 use assistd_ipc::{Attachment, CompactionCut};
+use assistd_utils::text::neutralise_template_tokens;
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -538,13 +539,15 @@ impl History {
         out
     }
 
-    /// The system prompt with any summary appended, as one message.
+    /// The system prompt with any summary appended, as one message free of chat-template
+    /// tokens.
     fn system_head_message(&self) -> Option<wire::ChatMessage<'_>> {
         let summary = self.summary().map(summary_text);
-        let head = match (self.system_prompt.as_str(), summary) {
+        let prompt = neutralise_template_tokens(&self.system_prompt);
+        let head = match (prompt.as_ref(), summary) {
             ("", None) => return None,
             ("", Some(summary)) => Cow::Owned(summary),
-            (prompt, None) => Cow::Borrowed(prompt),
+            (_, None) => prompt,
             (prompt, Some(summary)) => Cow::Owned(format!("{prompt}\n\n{summary}")),
         };
         Some(wire::ChatMessage::plain(

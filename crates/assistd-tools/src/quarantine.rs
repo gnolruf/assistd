@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use assistd_search::SearxngClient;
-use assistd_utils::path::{free_name, is_plain_file_name};
+use assistd_utils::path::{free_name, is_plain_file_name, is_showable};
 
 use crate::command::CommandRegistry;
 use crate::commands::{
@@ -41,8 +41,13 @@ pub enum QuarantineError {
         #[source]
         source: io::Error,
     },
-    #[error("input {} cannot be shown as {name:?}, which is not a plain file name", path.display())]
+    #[error("input {path:?} cannot be shown as {name:?}, which is not a plain file name")]
     InputName { path: PathBuf, name: OsString },
+    #[error(
+        "input {path:?}, shown as {name:?}, cannot be handed over: its path or name holds a \
+         line break, an invisible character or a chat-template token"
+    )]
+    Unshowable { path: PathBuf, name: OsString },
     #[error("more than one input is named {0:?}")]
     DuplicateInput(OsString),
     #[error("cannot hand over input {}: {source}", path.display())]
@@ -121,8 +126,8 @@ impl Quarantine {
     }
 
     /// Open each of `inputs` as the agent whose paths resolve in `from` names it. Refuses a
-    /// name that is not a plain file name or is shared, and an input that agent cannot
-    /// hand on. Touches the filesystem, so call it on the blocking pool.
+    /// name that is shared or no plain file name, a path or name that is not showable, and an
+    /// input that agent cannot hand on. Blocks on the filesystem.
     pub fn open_inputs(
         inputs: &[MountedInput],
         from: &FileScope,
@@ -302,12 +307,19 @@ fn make_dirs_writable(dir: &Path) {
     }
 }
 
-/// Refuse a name that is not one normal path component, and two inputs sharing a name.
+/// Refuse a name that is not one normal path component, a path or name that is not showable,
+/// and two inputs sharing a name.
 fn check_input_names(inputs: &[MountedInput]) -> Result<(), QuarantineError> {
     let mut seen = HashSet::new();
     inputs.iter().try_for_each(|input| {
         if !is_plain_file_name(&input.name) {
             return Err(QuarantineError::InputName {
+                path: input.source.clone(),
+                name: input.name.clone(),
+            });
+        }
+        if !is_showable(&input.source) || !is_showable(Path::new(&input.name)) {
+            return Err(QuarantineError::Unshowable {
                 path: input.source.clone(),
                 name: input.name.clone(),
             });

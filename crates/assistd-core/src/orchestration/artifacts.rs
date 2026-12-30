@@ -13,10 +13,10 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
 use assistd_tools::policy::on_blocking_pool;
+use assistd_utils::path::is_showable;
 use assistd_utils::text::human_size;
 
 use super::answers::create_saved_file;
-use super::report::sanitised;
 
 /// Most files of one run that are kept.
 pub(super) const MAX_KEPT_FILES: usize = 64;
@@ -164,7 +164,7 @@ impl Keeping {
     fn keep_dir(&mut self, dir: &OwnedFd, below: &Path, depth: usize) {
         for name in self.entry_names(dir) {
             let path = below.join(&name);
-            if !showable(&path) {
+            if !is_showable(&path) {
                 self.files.left_unnamed += 1;
                 continue;
             }
@@ -273,13 +273,6 @@ pub(super) async fn keep_out(out: PathBuf, kept_dir: PathBuf) -> OutFiles {
 fn open_beneath(dir: &OwnedFd, name: &OsStr, flags: OFlags) -> rustix::io::Result<OwnedFd> {
     let flags = flags | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NOCTTY;
     rustix::fs::openat(dir, name, flags, Mode::empty())
-}
-
-/// Whether `path` can be listed in a result as it is: text that holds no control
-/// character and nothing a result's sanitising would change.
-fn showable(path: &Path) -> bool {
-    path.to_str()
-        .is_some_and(|text| !text.chars().any(char::is_control) && sanitised(text) == text)
 }
 
 #[cfg(test)]

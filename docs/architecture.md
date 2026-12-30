@@ -718,7 +718,8 @@ names. When the run has reported, the runner copies that directory to
 `relay-<uuid>.out/` beside the saved answer: regular files only, opened
 without following a symlink (`out` itself included), at most 64 files and
 64 MiB together, 16 directories deep, as owner-only copies. A file whose name
-is not plain text, or holds a control character or a chat-template token, is
+fails `assistd_utils::path::is_showable` (a line break, an invisible
+character or a chat-template token) is
 not kept, since its name would have to be shown. The report lists each kept
 file's path and size under the `artifacts` line, and a `left behind` line
 names what was not kept and why; both are written by the runner. The copies
@@ -901,7 +902,11 @@ file nor a directory, or two given one `as` refuse the whole plan, so a
 mistake in a late step costs no earlier step's work. Each input is a
 `MountedInput`, a path and the name it is shown under: its `as`, else its
 file name, prefixed with its directory's name when another input has the same
-one, and the sub-agent's prompt lists each name with the path it came from. A
+one, and the sub-agent's prompt lists each name with the path it came from.
+An input whose path or name fails `is_showable` is therefore refused, in a
+handoff too. Such a path that a map's glob or an earlier step's list names is left
+out instead, and the call's result names it, escaped, as untrusted text; a
+glob or list that comes to no other item is refused. A
 step's `attachments` are loaded as its sub-agent's run starts, a path through
 the capped image loader and `user:N` from the images the `TurnContext` holds
 of the user's turn, and go with the task as the first message; a call that
