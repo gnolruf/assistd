@@ -65,15 +65,15 @@ pub(super) struct Layout {
     /// Quarantine inputs, bound over `flags` from their descriptors.
     inputs: Vec<InputBind>,
     /// What follows the seccomp filter so that it wins: `bwrap_extra_args` with the locks
-    /// over its writable binds, then the watched paths' locks and the working directory.
+    /// in its writable binds, then the working directory.
     late_flags: Vec<OsString>,
     pub(super) mounts: Mounts,
 }
 
 impl Layout {
     /// A host-profile command's sandbox with `home` as `$HOME`. Flag order is load-bearing: a later
-    /// mount covers an earlier one, so locks follow the writable binds they are in, `extra_args`
-    /// follows the profile, and `locked` follows both. Blocks on the filesystem.
+    /// mount covers an earlier one, so locks, `locked` among them, follow the writable binds they
+    /// are in, once in the profile and again in `extra_args` after it. Blocks on the filesystem.
     pub(super) fn host(
         info: &SandboxInfo,
         home: Option<String>,
@@ -90,6 +90,8 @@ impl Layout {
         flags.extend(os_strings(shared_flags(&info.shared)));
         flags.extend(os_strings(command_dirs.lock_flags()));
         flags.extend(os_strings(protection_flags(&info.protected, &writable)));
+        let profile_mounts = Mounts::of(&as_os_strs(&flags));
+        flags.extend(os_strings(lock_flags(locked, &profile_mounts)));
         let mut late_flags = match access {
             HomeAccess::Writable => {
                 let kept = KeptPaths::read(
@@ -97,13 +99,13 @@ impl Layout {
                     &info.host_path,
                     &startup_paths(home.as_ref(), &info.unit_dirs),
                     &info.protected,
+                    locked,
                 );
                 guarded_extra_args(&info.extra_args, &kept)
             }
             HomeAccess::ReadOnly => os_strings(read_only_extra_args(&info.extra_args)),
         };
         let mut mounts = Mounts::of(&as_os_strs(flags.iter().chain(&late_flags)));
-        late_flags.extend(os_strings(lock_flags(locked, &mounts)));
         let home_dir = home.as_ref().map(|home| Path::new(&home.dir));
         if let Some(dir) = host_working_dir(std::env::current_dir().ok(), &mounts, home_dir) {
             late_flags.extend(["--chdir".into(), dir.clone().into_os_string()]);
@@ -577,7 +579,7 @@ mod tests {
             let argv = argv_of(
                 &sandboxed_command(&info.programs, &layout, "true", [""; 0]).expect("command"),
             );
-            let position_of = |bind: [&str; 3]| argv.windows(3).position(|w| w == bind);
+            let position_of = |bind: [&str; 3]| argv.windows(3).rposition(|w| w == bind);
             let bound = position_of(user_bind).expect("the user's bind");
             assert_eq!(
                 position_of(lock).is_some_and(|lock| lock > bound),

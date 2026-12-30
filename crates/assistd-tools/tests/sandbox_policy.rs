@@ -11,9 +11,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 
+use assistd_ipc::TaskId;
 use assistd_tools::chain::Word;
 use assistd_tools::commands::{BashCommand, BashPolicyCfg, WriteCommand, WritePolicyCfg};
-use assistd_tools::policy::{ToolSandbox, probe_sandbox};
+use assistd_tools::policy::{ToolSandbox, WatchedPath, probe_sandbox};
 use assistd_tools::test_support::{AlwaysAllowGate, DenyAllGate, bash_policy, inert_sandbox};
 use assistd_tools::{
     Allowlist, Approval, CommandInput, ConfirmationGate, ConfirmationRequest, FileScope, Protected,
@@ -599,6 +600,82 @@ async fn bwrap_keeps_protected_dirs_read_only_under_an_extra_writable_bind() {
     let kept = std::fs::read_to_string(config.join("config.toml")).unwrap();
     assert_eq!(kept, "kept", "{out:?}");
     assert!(root.join("beside").exists(), "{out:?}");
+}
+
+#[tokio::test]
+async fn bwrap_locks_an_overlay_without_hiding_its_lower_layer() {
+    let host = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = host.path().canonicalize().unwrap();
+    for dir in ["lower/bin", "upper/bin", "work", "merged"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("lower/bin/below"), "below").unwrap();
+    std::fs::write(root.join("upper/bin/above"), "above").unwrap();
+    std::fs::write(root.join("tool"), "tool").unwrap();
+    let path_of = |path: &str| root.join(path).display().to_string();
+    let extra_args = [
+        "--overlay-src".to_string(),
+        path_of("lower"),
+        "--overlay".to_string(),
+        path_of("upper"),
+        path_of("work"),
+        path_of("merged"),
+        "--ro-bind".to_string(),
+        path_of("tool"),
+        path_of("merged/bin/tool"),
+    ];
+    let protected = Protected {
+        dirs: vec![root.join("upper/bin")],
+        ..Protected::default()
+    };
+    let Some(sandbox) = bwrap_protecting(protected, extra_args.into()) else {
+        return;
+    };
+    let script = format!(
+        "cd {}; cat bin/below bin/above bin/tool; echo x > bin/planted; echo ok > beside",
+        path_of("merged")
+    );
+
+    let cmd = bash_with(Arc::new(AlwaysAllowGate), sandbox);
+    let out = run_rendered(&cmd, input(&script)).await;
+
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(shown.contains("belowabovetool"), "{out:?}");
+    assert!(!root.join("upper/bin/planted").exists(), "{out:?}");
+    assert!(root.join("upper/beside").exists(), "{out:?}");
+}
+
+#[tokio::test]
+async fn bwrap_keeps_a_watched_path_read_only_where_an_extra_bind_shows_it() {
+    let host = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = host.path().canonicalize().unwrap();
+    let inbox = root.join("notes/inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    let shown = root.join("shown");
+    std::fs::create_dir(&shown).unwrap();
+    let bind = [
+        "--bind".to_string(),
+        root.join("notes").display().to_string(),
+        shown.display().to_string(),
+    ];
+    let Some(sandbox) = bwrap_with(bind.into()) else {
+        return;
+    };
+    sandbox.watched.replace(vec![WatchedPath {
+        task: TaskId(1),
+        task_name: "sort inbox".into(),
+        path: inbox.clone(),
+    }]);
+    let script = format!(
+        "cd {}; echo x > inbox/new; echo ok > beside",
+        shown.display()
+    );
+
+    let cmd = bash_with(Arc::new(AlwaysAllowGate), sandbox);
+    let out = run_rendered(&cmd, input(&script)).await;
+
+    assert!(!inbox.join("new").exists(), "{out:?}");
+    assert!(root.join("notes/beside").exists(), "{out:?}");
 }
 
 /// Returns early when the host home has no entry an edit could write.

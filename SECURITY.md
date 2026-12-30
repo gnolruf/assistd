@@ -55,9 +55,10 @@ the patched release is out.
 - **Safety judge.** A one-shot model verdict in Auto mode; it asks the
   user whenever it is unsure, fails or times out.
 - **Sandbox.** Every command runs under bubblewrap, with a read-only
-  root, no network unless configured, and assistd's own config
-  and the program directories (those on `PATH`, `~/*/bin`) read-only,
-  also inside a configured extra bind. Such a bind also keeps read-only
+  root, no network unless configured, and assistd's own config,
+  data and state, the paths tasks watch and the program directories (those on
+  `PATH`, `~/bin`, `~/.local/bin` and any existing `~/*/bin`) read-only,
+  also inside a configured extra bind or overlay. Such a bind also keeps read-only
   what runs unasked: autostart entries, `environment.d`, systemd user
   units and `~/.config/systemd`, and existing shell profiles. A symlink
   inside it can still be replaced, whatever it points to, and a missing

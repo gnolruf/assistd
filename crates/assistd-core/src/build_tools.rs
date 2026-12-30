@@ -132,12 +132,13 @@ pub struct BuiltTools {
     pub sub_agents: OfferedAgents,
 }
 
-/// The tool sandbox for `config` (config dir and `answers` read-only, scratch and spill
-/// dirs shared), or why the model gets no tools. Creates the scratch dir; errors if it or
-/// the config dir cannot be set up, or a required `bwrap` is missing.
+/// The tool sandbox for `config` (config dirs, the canonical `own_dirs` and `answers`
+/// read-only, scratch and spill dirs shared), or why the model gets no tools. Creates the
+/// scratch dir; errors if it or a config dir cannot be set up, or a required `bwrap` is missing.
 pub fn probe_tool_sandbox(
     config: &Config,
     config_path: &Path,
+    own_dirs: &[PathBuf],
     answers: &AnswerDirs,
 ) -> Result<ToolSandbox, BuildToolsError> {
     let config_dir = canonical_config_dir(config_path)?;
@@ -146,11 +147,12 @@ pub fn probe_tool_sandbox(
         sandbox_request(config.tools.bash.sandbox),
         config.tools.bash.bwrap_extra_args.clone(),
         Protected {
-            dirs: vec![
-                config_dir,
-                answers.read_host.clone(),
-                answers.host_free.clone(),
-            ],
+            dirs: [
+                &[config_dir, agents_config_dir(config_path)?],
+                own_dirs,
+                &[answers.read_host.clone(), answers.host_free.clone()],
+            ]
+            .concat(),
             host_free: vec![answers.host_free.clone()],
             sockets: vec![assistd_ipc::socket_path()],
         },
@@ -601,6 +603,17 @@ fn canonical_config_dir(config_path: &Path) -> Result<PathBuf, BuildToolsError> 
     std::fs::canonicalize(config_path)
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf))
+        .ok_or_else(|| BuildToolsError::ConfigDir {
+            path: config_path.to_path_buf(),
+        })
+}
+
+/// The canonical directory `config_path` itself is in, which the agent files are loaded
+/// beside; not [`canonical_config_dir`] when the config file is a symlink.
+fn agents_config_dir(config_path: &Path) -> Result<PathBuf, BuildToolsError> {
+    std::path::absolute(config_path)
+        .ok()
+        .and_then(|path| std::fs::canonicalize(path.parent()?).ok())
         .ok_or_else(|| BuildToolsError::ConfigDir {
             path: config_path.to_path_buf(),
         })

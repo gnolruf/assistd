@@ -1,10 +1,12 @@
 //! Tool wiring for the daemon: the sandbox probe, then the tool registry
 //! and the MCP servers to start, neither of which exists without a sandbox.
 
-use std::path::Path;
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use assistd_config::{AgentCatalog, AgentSpec, Config};
 use assistd_core::planner::PlanningTools;
 use assistd_core::{BuildToolsDeps, McpServerStatus, OfferedAgents, RelayDeps};
@@ -22,6 +24,8 @@ use super::embed_init::EmbeddingHandles;
 use super::mcp_init::{self, McpFleet};
 use super::memory_init::MemorySubsystem;
 use super::wm_init::WindowSubsystem;
+
+const OWN_DIR_MODE: u32 = 0o700;
 
 /// The built-in tools the model is offered from startup, and the MCP
 /// servers whose tools join them once each has connected.
@@ -65,8 +69,10 @@ pub(super) fn init(
     config_path: &Path,
     deps: ToolDeps<'_>,
 ) -> Result<ToolsSubsystem> {
-    let sandbox = match assistd_core::probe_tool_sandbox(config, config_path, &deps.relay.answers)?
-    {
+    let own_dirs = own_dirs()?;
+    let probed =
+        assistd_core::probe_tool_sandbox(config, config_path, &own_dirs, &deps.relay.answers)?;
+    let sandbox = match probed {
         ToolSandbox::Bwrap(sandbox) => sandbox,
         ToolSandbox::Disabled(reason) => {
             return Ok(ToolsSubsystem {
@@ -130,6 +136,25 @@ pub(super) fn init(
         sandbox: Ok(sandbox),
         open_prompts,
     })
+}
+
+/// assistd's data and state directories, symlinks resolved. Creates a missing one owner-only,
+/// since the sandbox can protect only what exists.
+fn own_dirs() -> Result<Vec<PathBuf>> {
+    [dirs::data_dir(), dirs::state_dir()]
+        .into_iter()
+        .map(|user_dir| {
+            let dir = user_dir
+                .context("no user data or state directory to protect from commands")?
+                .join("assistd");
+            DirBuilder::new()
+                .recursive(true)
+                .mode(OWN_DIR_MODE)
+                .create(&dir)
+                .with_context(|| format!("cannot create {}", dir.display()))?;
+            std::fs::canonicalize(&dir).with_context(|| format!("cannot resolve {}", dir.display()))
+        })
+        .collect()
 }
 
 /// The sub-agents `relay` offers: the built-ins and the agent files beside the config at

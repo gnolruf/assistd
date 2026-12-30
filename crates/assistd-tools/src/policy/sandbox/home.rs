@@ -8,6 +8,9 @@ use rustix::fs::Access;
 
 use super::HomeAccess;
 
+/// The directories below `$HOME` that login shells conventionally add to `PATH`.
+const LOGIN_COMMAND_DIRS: [&str; 2] = ["bin", ".local/bin"];
+
 /// A usable `$HOME`: an absolute path resolving to a directory other than
 /// `/`, with its visible (non-dot) entries listed once per command.
 #[derive(Debug)]
@@ -127,6 +130,13 @@ impl SandboxHome {
             .filter_map(Result::ok)
             .map(|entry| entry.path());
         self.real_command_dirs(host_path, entries)
+    }
+
+    /// [`LOGIN_COMMAND_DIRS`] in this home, existing or not.
+    pub(super) fn login_command_dirs(&self) -> Vec<PathBuf> {
+        LOGIN_COMMAND_DIRS
+            .map(|dir| Path::new(&self.dir).join(dir))
+            .into()
     }
 
     fn real_command_dirs(

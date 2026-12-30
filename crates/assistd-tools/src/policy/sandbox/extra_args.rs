@@ -1,12 +1,14 @@
 //! `bwrap_extra_args` as a command gets them: with nothing writable in them, or with what
 //! commands must not change locked inside each writable bind.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::Protected;
 use super::home::{SandboxHome, ancestors_between, command_dir_placeholders, existing_paths};
 use crate::policy::path_class::StartupPaths;
+use crate::policy::watched::LockedPaths;
 
 /// The flags that bind a host path writable, each with its read-only form.
 const WRITABLE_BINDS: [(&str, &str); 3] = [
@@ -19,6 +21,25 @@ const WRITABLE_BINDS: [(&str, &str); 3] = [
 /// which bwrap cannot also make read-only.
 const DEVICE_BINDS: [&str; 2] = ["--dev-bind", "--dev-bind-try"];
 
+/// The flags that mount something other than a writable host path at their second argument.
+const OTHER_TWO_OPERAND_MOUNTS: [&str; 5] = [
+    "--ro-bind",
+    "--ro-bind-try",
+    "--ro-bind-fd",
+    "--bind-data",
+    "--ro-bind-data",
+];
+
+/// The flags whose one argument is where they mount.
+const ONE_OPERAND_MOUNTS: [&str; 6] = [
+    "--tmpfs",
+    "--dev",
+    "--proc",
+    "--mqueue",
+    "--tmp-overlay",
+    "--ro-overlay",
+];
+
 /// What commands must not change wherever a bind shows it.
 #[derive(Debug)]
 pub(super) struct KeptPaths {
@@ -27,49 +48,104 @@ pub(super) struct KeptPaths {
     /// Those of `run_from` that exist, home's `bin` directories and the shell profiles, symlinks
     /// resolved.
     run_unasked: Vec<PathBuf>,
-    /// Symlinks resolved, like `sockets`.
-    protected_dirs: Vec<PathBuf>,
+    /// The protected directories and the watched paths, symlinks resolved, like `sockets`.
+    protected: Vec<PathBuf>,
     sockets: Vec<PathBuf>,
 }
 
 impl KeptPaths {
-    /// The directories of `host_path`, `home`'s `bin` directories, `startup` and `protected`.
-    /// Blocks on the filesystem.
+    /// The directories of `host_path`, `home`'s `bin` directories, `startup`, `protected` and
+    /// `watched`. Blocks on the filesystem.
     pub(super) fn read(
         home: Option<&SandboxHome>,
         host_path: &[PathBuf],
         startup: &StartupPaths,
         protected: &Protected,
+        watched: &LockedPaths,
     ) -> Self {
-        let run_from = [host_path, &startup.dirs].concat();
+        let login_dirs = home.map_or_default(SandboxHome::login_command_dirs);
+        let run_from = [host_path, &startup.dirs, &login_dirs].concat();
         let mut run_unasked = home.map_or_else(
             || existing_paths(&run_from),
             |home| home.all_command_dirs(&run_from),
         );
         run_unasked.extend(existing_paths(&startup.shell_profiles));
+        let watched: Vec<PathBuf> = watched.paths().map(Path::to_path_buf).collect();
         Self {
             run_from,
             run_unasked,
-            protected_dirs: existing_paths(&protected.dirs),
+            protected: existing_paths(&[&protected.dirs[..], &watched].concat()),
             sockets: existing_paths(&protected.sockets),
         }
     }
 }
 
+/// What a [`Lock`] mounts over a path.
+#[derive(Debug)]
+enum Cover {
+    /// The host directory, writable: a mount point cannot be renamed.
+    RenameGuard(PathBuf),
+    /// The host path, read-only.
+    ReadOnly(PathBuf),
+    /// An empty read-only directory.
+    Empty,
+    /// These directories merged as an overlay does, bottom first, read-only.
+    Merged(Vec<PathBuf>),
+    /// `/dev/null`, over a socket.
+    Null,
+}
+
+/// One mount that keeps commands from changing what a writable mount shows at `at`.
+#[derive(Debug)]
+struct Lock {
+    at: PathBuf,
+    cover: Cover,
+}
+
+impl Lock {
+    /// The flags that mount the lock, and whether it is writable until a `--remount-ro`, as
+    /// one must be while bwrap creates mount points in it.
+    fn mount_flags(self, holds_later_mounts: bool) -> (Vec<OsString>, bool) {
+        let Self { at, cover } = self;
+        match cover {
+            Cover::RenameGuard(dir) => (bind_flags("--bind", dir, at), false),
+            Cover::ReadOnly(path) if holds_later_mounts => (bind_flags("--bind", path, at), true),
+            Cover::ReadOnly(path) => (bind_flags("--ro-bind", path, at), false),
+            Cover::Null => (bind_flags("--ro-bind", "/dev/null".into(), at), false),
+            Cover::Empty => (vec!["--tmpfs".into(), at.into()], true),
+            Cover::Merged(layers) => {
+                let mut flags: Vec<OsString> = layers
+                    .into_iter()
+                    .flat_map(|layer| ["--overlay-src".into(), layer.into()])
+                    .collect();
+                flags.extend(["--tmp-overlay".into(), at.into()]);
+                (flags, true)
+            }
+        }
+    }
+}
+
+fn bind_flags(flag: &str, source: PathBuf, at: PathBuf) -> Vec<OsString> {
+    vec![flag.into(), source.into(), at.into()]
+}
+
 /// A host path mounted writable, which may be elsewhere than at its own path.
 #[derive(Debug)]
 struct WritableMount {
-    /// Symlinks resolved, as bwrap does.
+    /// Where writes land: an overlay's upper directory. Symlinks resolved, as bwrap does.
     source: PathBuf,
     dest: PathBuf,
+    /// An overlay's read-only layers, bottom first; none for a bind.
+    lower_layers: Vec<PathBuf>,
 }
 
 impl WritableMount {
     /// `None` when `source` does not exist, so bwrap mounts nothing.
-    fn new(source: &Path, dest: &str) -> Option<Self> {
+    fn new(source: &Path, dest: &str, lower_layers: Vec<PathBuf>) -> Option<Self> {
         Some(Self {
             source: std::fs::canonicalize(source).ok()?,
             dest: PathBuf::from(dest),
+            lower_layers,
         })
     }
 
@@ -79,52 +155,118 @@ impl WritableMount {
         Some(self.dest.components().chain(below.components()).collect())
     }
 
-    /// Mounts over what this one shows of `kept`: self-binds of the ancestors, so that a
-    /// command cannot rename one and rebuild what is beneath, then the read-only mounts.
-    fn lock_flags(&self, kept: &KeptPaths) -> Vec<PathBuf> {
+    /// The mounts over what this one shows of `kept`, in the order they go in.
+    fn locks(&self, kept: &KeptPaths) -> Vec<Lock> {
         let placeholders =
             command_dir_placeholders(&kept.run_from, &kept.run_unasked, |real_dir| {
                 real_dir.starts_with(&self.source)
             });
+        let mut locks = if self.lower_layers.is_empty() {
+            self.bind_locks(kept, &placeholders)
+        } else {
+            self.overlay_locks(kept, &placeholders)
+        };
+        locks.extend(kept.sockets.iter().filter_map(|socket| {
+            Some(Lock {
+                at: self.shown_at(socket)?,
+                cover: Cover::Null,
+            })
+        }));
+        locks
+    }
+
+    /// Self-binds of the ancestors, so that a command cannot rename one and rebuild what is
+    /// beneath, then the read-only mounts.
+    fn bind_locks(&self, kept: &KeptPaths, placeholders: &[PathBuf]) -> Vec<Lock> {
         let rename_guards = self
-            .rename_guards(kept, &placeholders)
+            .rename_guards(kept, placeholders)
             .into_iter()
-            .filter_map(|dir| Some(["--bind".into(), dir.clone(), self.shown_at(&dir)?]));
-        let run_unasked = kept
-            .run_unasked
-            .iter()
-            .filter_map(|dir| self.read_only_bind_of(dir));
-        let empty_mounts = placeholders
-            .iter()
-            .filter_map(|dir| self.shown_at(dir))
-            .flat_map(|at| ["--tmpfs".into(), at.clone(), "--remount-ro".into(), at]);
-        let protected_dirs = kept
-            .protected_dirs
-            .iter()
-            .filter_map(|dir| self.read_only_bind_of(dir));
-        let sockets = kept
-            .sockets
-            .iter()
-            .filter_map(|socket| self.shown_at(socket))
-            .flat_map(|at| ["--ro-bind".into(), "/dev/null".into(), at]);
+            .filter_map(|dir| {
+                Some(Lock {
+                    at: self.shown_at(&dir)?,
+                    cover: Cover::RenameGuard(dir),
+                })
+            });
+        let read_only = |paths: &[PathBuf]| -> Vec<Lock> {
+            paths
+                .iter()
+                .filter_map(|path| self.read_only_lock(path))
+                .collect()
+        };
+        let empty_mounts = placeholders.iter().filter_map(|dir| {
+            Some(Lock {
+                at: self.shown_at(dir)?,
+                cover: Cover::Empty,
+            })
+        });
         rename_guards
-            .chain(run_unasked)
-            .flatten()
+            .chain(read_only(&kept.run_unasked))
             .chain(empty_mounts)
-            .chain(protected_dirs.flatten())
-            .chain(sockets)
+            .chain(read_only(&kept.protected))
             .collect()
     }
 
     /// A read-only bind over the part of the mount that is in `real_path`, all of it when the
     /// source is.
-    fn read_only_bind_of(&self, real_path: &Path) -> Option<[PathBuf; 3]> {
+    fn read_only_lock(&self, real_path: &Path) -> Option<Lock> {
         let (source, at) = if self.source.starts_with(real_path) {
             (self.source.clone(), self.dest.clone())
         } else {
             (real_path.to_path_buf(), self.shown_at(real_path)?)
         };
-        Some(["--ro-bind".into(), source, at])
+        Some(Lock {
+            at,
+            cover: Cover::ReadOnly(source),
+        })
+    }
+
+    /// Read-only merged views of the overlay's top-level entries that hold something to lock,
+    /// or of all of it when the upper directory is itself in a locked one. Whole entries,
+    /// since a rename guard beneath one would have to be a second writable overlay.
+    fn overlay_locks(&self, kept: &KeptPaths, placeholders: &[PathBuf]) -> Vec<Lock> {
+        let mut locked = [&kept.run_unasked[..], placeholders, &kept.protected]
+            .into_iter()
+            .flatten();
+        if locked.clone().any(|path| self.source.starts_with(path)) {
+            return vec![Lock {
+                at: self.dest.clone(),
+                cover: self.merged_view(Path::new("")),
+            }];
+        }
+        let entries: BTreeSet<&Path> = locked
+            .by_ref()
+            .chain(&kept.sockets)
+            .filter_map(|path| path.strip_prefix(&self.source).ok())
+            .filter_map(|below| below.components().next())
+            .map(|entry| Path::new(entry.as_os_str()))
+            .collect();
+        entries
+            .into_iter()
+            .map(|entry| Lock {
+                at: self.dest.join(entry),
+                cover: self.merged_view(entry),
+            })
+            .collect()
+    }
+
+    /// What the overlay shows at `below` its root: its directories there merged down to the
+    /// first layer that has something else, which hides the layers beneath.
+    fn merged_view(&self, below: &Path) -> Cover {
+        let mut layers = Vec::new();
+        for layer in std::iter::once(&self.source).chain(self.lower_layers.iter().rev()) {
+            let path = layer.join(below);
+            match std::fs::symlink_metadata(&path) {
+                Ok(found) if found.is_dir() => layers.push(path),
+                Ok(found) if found.is_file() && layers.is_empty() => return Cover::ReadOnly(path),
+                Ok(_) => break,
+                Err(_) => {}
+            }
+        }
+        if layers.is_empty() {
+            return Cover::Empty;
+        }
+        layers.reverse();
+        Cover::Merged(layers)
     }
 
     /// The directories between the source and each path to lock, parent first, but none in a
@@ -134,7 +276,7 @@ impl WritableMount {
             kept.run_unasked
                 .iter()
                 .chain(placeholders)
-                .chain(&kept.protected_dirs)
+                .chain(&kept.protected)
         };
         let mut guards: Vec<PathBuf> = locked()
             .chain(&kept.sockets)
@@ -149,35 +291,95 @@ impl WritableMount {
 }
 
 /// `extra_args` with `kept` locked right after each flag that mounts some of it writable, so
-/// that the flags after it still win over the mounts this adds. Blocks on the filesystem.
+/// that the flags after it still win over the mounts this adds. A lock a later flag needs a
+/// mount point in turns read-only at the end. Blocks on the filesystem.
 pub(super) fn guarded_extra_args(extra_args: &[String], kept: &KeptPaths) -> Vec<OsString> {
     let mut args = Vec::with_capacity(extra_args.len());
+    let mut lower_layers = Vec::new();
+    let mut remounts: Vec<PathBuf> = Vec::new();
     let mut rest = extra_args;
     while let [flag, tail @ ..] = rest {
-        let (operands, mount) = writable_mount(flag, tail);
-        let (flag_args, tail) = rest.split_at(1 + operands);
+        let parsed = ParsedFlag::parse(flag, tail, &mut lower_layers);
+        let (flag_args, tail) = rest.split_at(1 + parsed.operands);
         args.extend(flag_args.iter().map(OsString::from));
-        if let Some(mount) = mount {
-            args.extend(mount.lock_flags(kept).into_iter().map(OsString::from));
+        if let Some(dest) = parsed.mounts_at {
+            remounts.retain(|at| !at.starts_with(dest));
+        }
+        for lock in parsed.writable.iter().flat_map(|mount| mount.locks(kept)) {
+            let at = lock.at.clone();
+            remounts.retain(|covered| !covered.starts_with(&at));
+            let holds_later_mounts = names_path_inside(tail, &at);
+            let (flags, needs_remount) = lock.mount_flags(holds_later_mounts);
+            args.extend(flags);
+            match (needs_remount, holds_later_mounts) {
+                (true, true) => remounts.push(at),
+                (true, false) => args.extend(["--remount-ro".into(), at.into()]),
+                (false, _) => {}
+            }
         }
         rest = tail;
     }
+    args.extend(
+        remounts
+            .into_iter()
+            .flat_map(|at| ["--remount-ro".into(), at.into()]),
+    );
     args
 }
 
-/// How many of `tail` are operands of `flag` when it mounts a host path writable, and that
-/// mount; an overlay's writes land in its upper directory.
-fn writable_mount(flag: &str, tail: &[String]) -> (usize, Option<WritableMount>) {
-    match (flag, tail) {
-        ("--overlay", [upper, _, dest, ..]) => (3, WritableMount::new(Path::new(upper), dest)),
-        ("--bind-fd", [fd, dest, ..]) => {
-            let source = Path::new("/proc/self/fd").join(fd);
-            (2, WritableMount::new(&source, dest))
+fn names_path_inside(args: &[String], dir: &Path) -> bool {
+    args.iter()
+        .map(Path::new)
+        .any(|path| path != dir && path.starts_with(dir))
+}
+
+/// What one of `bwrap_extra_args` mounts.
+#[derive(Debug, Default)]
+struct ParsedFlag<'args> {
+    /// How many arguments after the flag belong to it, 0 when it mounts nothing.
+    operands: usize,
+    mounts_at: Option<&'args Path>,
+    writable: Option<WritableMount>,
+}
+
+impl<'args> ParsedFlag<'args> {
+    /// `flag` with its operands from `tail`. An `--overlay-src` joins `lower_layers`, which the
+    /// next overlay takes.
+    fn parse(flag: &str, tail: &'args [String], lower_layers: &mut Vec<PathBuf>) -> Self {
+        let mount = |operands: usize, dest: &'args String, writable| Self {
+            operands,
+            mounts_at: Some(Path::new(dest)),
+            writable,
+        };
+        match (flag, tail) {
+            ("--overlay-src", [layer, ..]) => {
+                lower_layers.push(PathBuf::from(layer));
+                Self {
+                    operands: 1,
+                    ..Self::default()
+                }
+            }
+            ("--overlay", [upper, _, dest, ..]) => {
+                let layers = std::mem::take(lower_layers);
+                mount(3, dest, WritableMount::new(Path::new(upper), dest, layers))
+            }
+            ("--bind-fd", [fd, dest, ..]) => {
+                let source = Path::new("/proc/self/fd").join(fd);
+                mount(2, dest, WritableMount::new(&source, dest, Vec::new()))
+            }
+            (flag, [source, dest, ..]) if is_writable_bind(flag) => {
+                let source = Path::new(source);
+                mount(2, dest, WritableMount::new(source, dest, Vec::new()))
+            }
+            (flag, [_, dest, ..]) if OTHER_TWO_OPERAND_MOUNTS.contains(&flag) => {
+                mount(2, dest, None)
+            }
+            (flag, [dest, ..]) if ONE_OPERAND_MOUNTS.contains(&flag) => {
+                lower_layers.clear();
+                mount(1, dest, None)
+            }
+            _ => Self::default(),
         }
-        (flag, [source, dest, ..]) if is_writable_bind(flag) => {
-            (2, WritableMount::new(Path::new(source), dest))
-        }
-        _ => (0, None),
     }
 }
 
@@ -240,7 +442,13 @@ mod tests {
             ..Protected::default()
         };
         let host_path = [root.join("local/bin"), root.join("local/opt/bin")];
-        let kept = KeptPaths::read(None, &host_path, &StartupPaths::default(), &protected);
+        let kept = KeptPaths::read(
+            None,
+            &host_path,
+            &StartupPaths::default(),
+            &protected,
+            &LockedPaths::default(),
+        );
         let (local, share, opt) = (
             path_of("local"),
             path_of("local/share"),
@@ -285,7 +493,13 @@ mod tests {
         let path_of = |path: &str| home.join(path).to_string_lossy().into_owned();
         let sandbox_home = SandboxHome::read(Some(path_of(""))).expect("usable home");
         let startup = StartupPaths::of(&home, None, None);
-        let kept = KeptPaths::read(Some(&sandbox_home), &[], &startup, &Protected::default());
+        let kept = KeptPaths::read(
+            Some(&sandbox_home),
+            &[],
+            &startup,
+            &Protected::default(),
+            &LockedPaths::default(),
+        );
 
         let (local, bin) = (path_of(".local"), path_of(".local/bin"));
         let missing_data = path_of(".local/share");
@@ -314,6 +528,58 @@ mod tests {
                 &["--tmpfs", &systemd, "--remount-ro", &systemd],
             ]
             .concat()
+        );
+    }
+
+    #[test]
+    fn a_missing_login_command_dir_is_mounted_empty_in_a_bind_of_its_parent() {
+        let home_dir = tempfile::tempdir().expect("tempdir");
+        let home = std::fs::canonicalize(home_dir.path()).expect("canonical home");
+        std::fs::create_dir(home.join(".local")).expect(".local");
+        let path_of = |path: &str| home.join(path).to_string_lossy().into_owned();
+        let sandbox_home = SandboxHome::read(Some(path_of(""))).expect("usable home");
+        let kept = KeptPaths::read(
+            Some(&sandbox_home),
+            &[],
+            &StartupPaths::default(),
+            &Protected::default(),
+            &LockedPaths::default(),
+        );
+
+        let (local, bin) = (path_of(".local"), path_of(".local/bin"));
+        let bind = ["--bind", &local, &local];
+        assert_eq!(
+            guarded(&bind, &kept),
+            [&bind[..], &["--tmpfs", &bin, "--remount-ro", &bin]].concat()
+        );
+    }
+
+    #[test]
+    fn a_lock_a_later_mount_replaces_is_not_remounted() {
+        let host = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(host.path()).expect("canonical root");
+        let bin = root.join("bin");
+        std::fs::create_dir(&bin).expect("bin");
+        let kept = KeptPaths::read(
+            None,
+            std::slice::from_ref(&bin),
+            &StartupPaths::default(),
+            &Protected::default(),
+            &LockedPaths::default(),
+        );
+        let (root, bin) = (root.to_string_lossy(), bin.to_string_lossy());
+        let bind = ["--bind", &root, "/mnt"];
+        let inside = ["--ro-bind", "/opt/tool", "/mnt/bin/tool"];
+        let opened = ["--bind", &bin, "/mnt/bin"];
+        assert_eq!(
+            guarded(&[bind, inside].concat(), &kept),
+            [&bind[..], &opened, &inside, &["--remount-ro", "/mnt/bin"]].concat()
+        );
+
+        let replaced = ["--tmpfs", "/mnt/bin"];
+        assert_eq!(
+            guarded(&[&bind[..], &inside, &replaced].concat(), &kept),
+            [&bind[..], &opened, &inside, &replaced].concat()
         );
     }
 

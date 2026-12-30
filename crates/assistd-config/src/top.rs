@@ -307,6 +307,16 @@ fn validate_tool_dirs(issues: &mut Vec<ConfigIssue>, tools: &ToolsConfig) {
             Err(no_default) => issues.push(no_default.into()),
         }
     }
+    let Ok(scratch) = tools.scratch.resolved_dir() else {
+        return;
+    };
+    let dir = symlinks_resolved(&scratch);
+    let own_dir = read_only_own_dirs()
+        .map(|own_dir| symlinks_resolved(&own_dir))
+        .find(|own_dir| dir.starts_with(own_dir));
+    if let Some(own_dir) = own_dir {
+        issues.push(ConfigIssue::ScratchInOwnDir { dir, own_dir });
+    }
 }
 
 /// One tool result's head must leave room for the rest of the history.
@@ -477,13 +487,20 @@ fn holds_any(dir: &Path, owned: &[PathBuf]) -> bool {
     dir.parent().is_none() || owned.iter().any(|owned| owned.starts_with(dir))
 }
 
-/// `$HOME` and assistd's config and data directories, which no tool directory may hold.
+/// `$HOME` and assistd's config, data and state directories, which no tool directory may hold.
 fn owned_by_others() -> Vec<PathBuf> {
-    let assistd_dirs = [dirs::config_dir(), dirs::data_dir()]
+    dirs::home_dir()
+        .into_iter()
+        .chain(read_only_own_dirs())
+        .collect()
+}
+
+/// assistd's config, data and state directories, which commands see read-only.
+fn read_only_own_dirs() -> impl Iterator<Item = PathBuf> {
+    [dirs::config_dir(), dirs::data_dir(), dirs::state_dir()]
         .into_iter()
         .flatten()
-        .map(|dir| dir.join("assistd"));
-    dirs::home_dir().into_iter().chain(assistd_dirs).collect()
+        .map(|dir| dir.join("assistd"))
 }
 
 #[cfg(test)]
