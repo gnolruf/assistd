@@ -2971,11 +2971,11 @@ closes after that request or five minutes. The server is then stopped,
 its tools withdrawn from the catalog, and started afresh, and the reply
 reports its state once the first start attempt settles. `McpLogout`
 stops the server and withdraws its tools, revokes the token where the
-authorization server advertises an RFC 7009 `revocation_endpoint`, and
-deletes it either way. Core reaches the servers for both through the
-`McpAccounts` trait, which the binary implements, and answers
-`McpStatus` with each server's transport and state, including "needs
-authorization".
+authorization server that issued it is still the one discovered and
+advertises an RFC 7009 `revocation_endpoint`, and deletes it either way.
+Core reaches the servers for both through the `McpAccounts` trait, which
+the binary implements, and answers `McpStatus` with each server's
+transport and state, including "needs authorization".
 
 ### Web search (`assistd-search` ↔ SearXNG)
 

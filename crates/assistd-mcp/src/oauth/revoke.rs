@@ -7,7 +7,7 @@ use std::time::Duration;
 use http::header::CONTENT_TYPE;
 use oauth2::TokenResponse;
 use reqwest::redirect;
-use rmcp::transport::auth::{CredentialStore, StoredCredentials};
+use rmcp::transport::auth::{AuthorizationMetadata, CredentialStore, StoredCredentials};
 use serde_json::Value;
 use url::{Host, Url, form_urlencoded};
 
@@ -30,9 +30,8 @@ pub enum Revocation {
 }
 
 /// Revoke server `label`'s stored token where its authorization server offers revocation, then
-/// delete every token stored for `label`. The token is deleted even when revoking fails; errs
-/// only when the token file cannot be read or rewritten. Revoking is bounded by
-/// `request_timeout`.
+/// delete every token stored for `label`. The token is sent only to the server that issued it, and
+/// deleted even when revoking fails. Errs only when the token file cannot be read or rewritten.
 pub async fn sign_out(
     label: &str,
     url: &Url,
@@ -47,6 +46,7 @@ pub async fn sign_out(
         Some(StoredCredentials {
             client_id: registered,
             token_response: Some(token),
+            issuer,
             ..
         }) => {
             let (secret, kind) = match token.refresh_token() {
@@ -56,7 +56,7 @@ pub async fn sign_out(
             let client_id = Some(registered.as_str())
                 .filter(|id| !id.is_empty())
                 .or(oauth.client_id.as_deref());
-            let revoking = revoke(url, oauth, client_id, secret, kind);
+            let revoking = revoke(url, issuer.as_deref(), oauth, client_id, secret, kind);
             tokio::time::timeout(request_timeout, revoking)
                 .await
                 .unwrap_or_else(|_| {
@@ -69,16 +69,15 @@ pub async fn sign_out(
     Ok(revocation)
 }
 
-/// Ask the authorization server of the server at `url` to revoke `token`, a token of type
-/// `kind` issued to `client_id`.
 async fn revoke(
     url: &Url,
+    issuer: Option<&str>,
     oauth: &OAuthConfig,
     client_id: Option<&str>,
     token: &str,
     kind: &str,
 ) -> Revocation {
-    let endpoint = match revocation_endpoint(url).await {
+    let endpoint = match revocation_endpoint(url, issuer).await {
         Ok(Some(endpoint)) => endpoint,
         Ok(None) => return Revocation::NotOffered,
         Err(reason) => return Revocation::Failed(reason),
@@ -93,10 +92,13 @@ async fn revoke(
     }
 }
 
-/// The revocation endpoint the authorization server advertises, if any. Fails when discovery
-/// does, or the endpoint is not `https` (or `http` to a loopback host).
-async fn revocation_endpoint(url: &Url) -> Result<Option<Url>, String> {
+async fn revocation_endpoint(url: &Url, issuer: Option<&str>) -> Result<Option<Url>, String> {
     let (_, metadata) = discover(url).await.map_err(|e| e.to_string())?;
+    if issuer != Some(recorded_issuer(&metadata)) {
+        return Err(
+            "the server no longer names the authorization server that issued the token".into(),
+        );
+    }
     let Some(endpoint) = metadata
         .additional_fields
         .get("revocation_endpoint")
@@ -110,6 +112,15 @@ async fn revocation_endpoint(url: &Url) -> Result<Option<Url>, String> {
     } else {
         Err("the revocation endpoint is not https".into())
     }
+}
+
+/// What a token issued under `metadata` is stored with as its issuer. The token endpoint counts
+/// only when no issuer is named, since any server can name another's token endpoint.
+fn recorded_issuer(metadata: &AuthorizationMetadata) -> &str {
+    metadata
+        .issuer
+        .as_deref()
+        .unwrap_or(&metadata.token_endpoint)
 }
 
 /// POST the revocation form to `endpoint`, connecting only to addresses `reachable` accepts.

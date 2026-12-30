@@ -300,14 +300,16 @@ fn json_reply(body: String) -> Response {
 /// Write a token file holding access token `stale` and refresh token `r1` for server `remote`
 /// at `url`, received at `received_at` seconds since the epoch and valid for an hour.
 fn seed_token_file(path: &Path, url: &Url, received_at: u64) {
-    seed_tokens_for_client(path, url, Some(CLIENT_ID), CLIENT_ID, received_at);
+    let issuer = url.origin().ascii_serialization();
+    seed_tokens_for_client(path, url, &issuer, Some(CLIENT_ID), CLIENT_ID, received_at);
 }
 
 /// Write a token file like [`seed_token_file`], for a client configured as `configured` and
-/// registered as `registered`.
+/// registered as `registered` with the authorization server `issuer`.
 fn seed_tokens_for_client(
     path: &Path,
     url: &Url,
+    issuer: &str,
     configured: Option<&str>,
     registered: &str,
     received_at: u64,
@@ -326,7 +328,7 @@ fn seed_tokens_for_client(
             },
             "granted_scopes": [],
             "token_received_at": received_at,
-            "issuer": url.origin().ascii_serialization(),
+            "issuer": issuer,
         },
     }]});
     std::fs::write(path, entries.to_string()).unwrap();
@@ -482,7 +484,8 @@ async fn signing_out_a_dynamically_registered_client_names_its_registered_id() {
     let (url, _server) = mock.serve().await;
     let dir = tempfile::tempdir().unwrap();
     let tokens = dir.path().join("mcp-tokens.json");
-    seed_tokens_for_client(&tokens, &url, None, "registered-client", 1);
+    let issuer = url.origin().ascii_serialization();
+    seed_tokens_for_client(&tokens, &url, &issuer, None, "registered-client", 1);
     let mut oauth = oauth_config(CLIENT_ID, &tokens);
     oauth.client_id = None;
 
@@ -498,4 +501,28 @@ async fn signing_out_a_dynamically_registered_client_names_its_registered_id() {
         "{revocations:?}"
     );
     assert!(!std::fs::read_to_string(&tokens).unwrap().contains("r1"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_sends_no_token_to_a_server_that_did_not_issue_it() {
+    let mock = OAuthMock::default();
+    let (url, _server) = mock.serve().await;
+    let named_as_token_endpoint = url.join("/token").unwrap();
+    for issuer in ["https://auth.example.com", named_as_token_endpoint.as_str()] {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = dir.path().join("mcp-tokens.json");
+        seed_tokens_for_client(&tokens, &url, issuer, Some(CLIENT_ID), CLIENT_ID, 1);
+        let oauth = oauth_config(CLIENT_ID, &tokens);
+
+        let revocation = sign_out("remote", &url, &oauth, Duration::from_secs(10))
+            .await
+            .unwrap();
+
+        assert!(
+            matches!(revocation, Revocation::Failed(_)),
+            "{issuer}: {revocation:?}"
+        );
+        assert!(mock.revocations_seen.lock().is_empty(), "{issuer}");
+        assert!(!std::fs::read_to_string(&tokens).unwrap().contains("r1"));
+    }
 }
