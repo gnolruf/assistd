@@ -1756,7 +1756,8 @@ vocabulary refine uses (`PlannedAction`: program, web host, MCP tool, app,
 an app's windows, write directory) in place of a Markdown plan. `ActionCheck` checks each: one
 that cannot work on this machine sends the plan back unasked, and one that
 already runs unasked is left out of the question, unless it is a write
-directory and the plan also asks for a program. The rest are spoken through
+directory and the plan also asks for a program or the turn was already granted
+one. The rest are spoken through
 `ConfirmRouter::propose_grant` as the summary and "I need to edit files in X,
 run cargo, and reach docs.rs. Shall I go ahead?", every action named, and the
 answer is heard and read exactly as a prompt's is. Confirm leaves plan mode and
@@ -1769,10 +1770,14 @@ A later prompt runs unasked when the grant covers everything it needs, which
 each request states in `JudgeContext::grantable`. A program granted without a
 subcommand covers every run of it, and with one only that subcommand. A web
 host is covered by its exact name alone. A write directory covers what an edit
-scope directory would: paths below it, none behind a hidden entry. A script
+scope directory would, paths below it and none behind a hidden entry, and
+writes into the directory itself, but not its removal. A script
 that runs a granted program and also changes files itself (`foo && rm -r old`)
 needs a granted write directory for each path it changes, even inside the edit
-scope; paths passed to the granted program count as that program's. Prompts no
+scope, but none for the sandbox's private `/tmp` or its scratch directory.
+Paths passed to the granted program count as that program's, unless one is in
+a protected directory, which no grant covers. A script that asks anyway names
+the paths it changes in its question, removals first. Prompts no
 mode approves unasked are never covered and still ask one at a time: a
 sensitive path, a fetch or a networked MCP call after local reads, a fetch over plain HTTP, a write too long
 to show, a launch with files or a URL, and a script whose programs the

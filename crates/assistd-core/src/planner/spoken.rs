@@ -45,7 +45,7 @@ const SUMMARY_PARAMETER: &str = "What you will do, as one short plain sentence s
 
 const ACTIONS_PARAMETER: &str = "Everything the work needs approved, each once. Leave out \
      reading files, which needs no approval. List the directory of every file the work \
-     changes, inside the writable directories too, and name each web host exactly. For \
+     changes, inside the writable directories too but not in /tmp, and name each web host exactly. For \
      web research, run `web search` first and list the host of each site you plan to read, \
      as many as the work needs.";
 
@@ -172,7 +172,7 @@ impl Tool for ProposeSpokenPlanTool {
         if let Some(problems) = problems_reply(&anticipated) {
             return Ok(ToolOutput::text(problems, start.elapsed()));
         }
-        let asks = asked_about(anticipated);
+        let asks = asked_about(anticipated, router.has_granted_program());
         let agreed = if asks.is_empty() {
             NOTHING_TO_APPROVE
         } else {
@@ -233,17 +233,18 @@ fn problems_reply(anticipated: &[AnticipatedAction]) -> Option<String> {
 }
 
 /// The actions of `anticipated` that would stop the turn to ask, and when a program is among
-/// them, every write directory: a script that also runs that program needs it granted too.
-fn asked_about(anticipated: Vec<AnticipatedAction>) -> Vec<PlannedAction> {
+/// them or `program_granted` already, every write directory: a script that also runs that
+/// program needs it granted too.
+fn asked_about(anticipated: Vec<AnticipatedAction>, program_granted: bool) -> Vec<PlannedAction> {
     let asks = |action: &AnticipatedAction| action.outlook != ActionOutlook::Unasked;
-    let asks_for_program = anticipated
-        .iter()
-        .any(|action| asks(action) && matches!(action.action, PlannedAction::Program { .. }));
+    let grants_program = program_granted
+        || anticipated
+            .iter()
+            .any(|action| asks(action) && matches!(action.action, PlannedAction::Program { .. }));
     anticipated
         .into_iter()
         .filter(|action| {
-            asks(action)
-                || (asks_for_program && matches!(action.action, PlannedAction::Write { .. }))
+            asks(action) || (grants_program && matches!(action.action, PlannedAction::Write { .. }))
         })
         .map(|action| action.action)
         .collect()
@@ -272,19 +273,26 @@ mod tests {
         };
         let unasked_write = action(write.clone(), ActionOutlook::Unasked);
 
-        assert_eq!(asked_about(vec![unasked_write.clone()]), []);
+        assert_eq!(asked_about(vec![unasked_write.clone()], false), []);
         assert_eq!(
-            asked_about(vec![
-                unasked_write.clone(),
-                action(program.clone(), ActionOutlook::Unasked),
-            ]),
+            asked_about(vec![unasked_write.clone()], true),
+            std::slice::from_ref(&write)
+        );
+        assert_eq!(
+            asked_about(
+                vec![
+                    unasked_write.clone(),
+                    action(program.clone(), ActionOutlook::Unasked),
+                ],
+                false
+            ),
             []
         );
         assert_eq!(
-            asked_about(vec![
-                unasked_write,
-                action(program.clone(), ActionOutlook::Asks),
-            ]),
+            asked_about(
+                vec![unasked_write, action(program.clone(), ActionOutlook::Asks),],
+                false
+            ),
             [write, program]
         );
     }

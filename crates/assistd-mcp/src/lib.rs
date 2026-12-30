@@ -11,9 +11,9 @@ use assistd_config::McpServerName;
 use assistd_ipc::attachment::MAX_IMAGE_BYTES;
 use assistd_ipc::{Attachment, DefinitionHash, PlannedAction};
 use assistd_tools::{
-    ConfirmSource, ConfirmationGate, ConfirmationRequest, ImageMime, JudgeContext, JudgedClass,
-    MCP_TOOL_NAME_PREFIX, PinnedApprovalGate, Risk, Standing, Summary, Tool, ToolError, ToolOutput,
-    TurnContext, Unattended, VisionGate,
+    ConfirmSource, ConfirmationGate, ConfirmationRequest, GrantNeed, ImageMime, JudgeContext,
+    JudgedClass, MCP_TOOL_NAME_PREFIX, PinnedApprovalGate, Risk, Standing, Summary, Tool,
+    ToolError, ToolOutput, TurnContext, Unattended, VisionGate,
 };
 use assistd_utils::text::{collapse_whitespace, human_size};
 use async_trait::async_trait;
@@ -197,9 +197,11 @@ impl McpToolAdapter {
                     "it calls the MCP tool `{name}`, which {clause}, with these JSON arguments"
                 ),
                 grantable: listed
-                    .then(|| PlannedAction::McpTool {
-                        name: name.to_string(),
-                        definition: Some(self.tool.definition.clone()),
+                    .then(|| {
+                        GrantNeed::Action(PlannedAction::McpTool {
+                            name: name.to_string(),
+                            definition: Some(self.tool.definition.clone()),
+                        })
                     })
                     .into_iter()
                     .collect(),

@@ -123,9 +123,18 @@ pub struct JudgeContext {
     pub cwd: Option<PathBuf>,
     /// Why the policy could not settle it, shown to the judge.
     pub why: String,
-    /// The actions that, all granted to a headless turn, approve it; a write names the path
-    /// changed. Empty when no grant can.
-    pub grantable: Vec<PlannedAction>,
+    /// What, all granted to a headless turn, approves it. Empty when no grant can.
+    pub grantable: Vec<GrantNeed>,
+}
+
+/// One thing a turn's grant must allow for a command to run unasked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrantNeed {
+    Action(PlannedAction),
+    /// A write to this canonical path, or into it when it is a directory.
+    Write(PathBuf),
+    /// The removal of this canonical path, or a change of its mode.
+    Alter(PathBuf),
 }
 
 /// The class of a command put to the safety judge.
@@ -667,6 +676,11 @@ impl ConfirmRouter {
             Answerer::Voice(asks) => Some(asks.grant.lock().hosts()),
             Answerer::Client | Answerer::TaskRun(_) => None,
         }
+    }
+
+    /// Whether a headless turn was granted a program to run.
+    pub fn has_granted_program(&self) -> bool {
+        matches!(&self.answerer, Answerer::Voice(asks) if asks.grant.lock().has_program())
     }
 
     /// How many more web hosts a headless turn may ask about on their own before its user

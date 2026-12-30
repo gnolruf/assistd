@@ -40,7 +40,7 @@ pub use policy::{
     APPROVALS_FILE, APPROVED_APP_WINDOWS_FILE, APPROVED_APPS_FILE, APPROVED_HOSTS_FILE,
     APPROVED_MCP_TOOLS_FILE, ActionCheck, Allowlist, AllowlistError, Answer, Approval,
     ApprovalGate, Approvals, CONFIRM_TIMEOUT, ConfirmRouter, ConfirmationGate, ConfirmationRequest,
-    FileScope, HomeAccess, IpcConfirmationGate, JUDGE_TIMEOUT, JudgeContext, JudgeModel,
+    FileScope, GrantNeed, HomeAccess, IpcConfirmationGate, JUDGE_TIMEOUT, JudgeContext, JudgeModel,
     JudgedClass, JudgedCommand, LockedPaths, NoPendingConfirm, NoPendingQuestion, NoPendingReview,
     OpenPrompts, OpenedInput, PinnedApprovalGate, PinnedApprovals, PromptParking, Protected,
     ReaderProgram, ReaderSandbox, ReaderSandboxError, Risk, SCRATCH_MARKER, SafetyJudge,

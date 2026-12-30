@@ -13,6 +13,7 @@ use assistd_utils::fs::open_regular;
 use assistd_utils::path::{canonical_existing, expand_tilde, lexical_clean, tilde_remainder};
 use rustix::process::geteuid;
 
+use super::confirm::GrantNeed;
 use super::review::{Action, Analysis, Class, Effect, Reach};
 use super::sandbox::Mounts;
 use super::watched::LockedPaths;
@@ -358,29 +359,54 @@ impl PathGuards {
             .map(|effect| effect.path.as_str())
     }
 
-    /// The canonical paths `effects` change outside `scope`, leaving out those only handed to an
-    /// unvetted command; `None` when one is inside `excluded` or cannot be resolved. Blocks on
-    /// the filesystem.
+    /// What a grant must hold for `effects` to change paths outside `scope`, leaving out paths
+    /// only handed to an unvetted command; `None` when any path, handed over or changed, is
+    /// inside `excluded` or cannot be resolved. Blocks on the filesystem.
     pub(crate) fn changes_outside_scope(
         &self,
         effects: &[Effect],
         scope: &[PathBuf],
         excluded: &[PathBuf],
-    ) -> Option<Vec<PathBuf>> {
+    ) -> Option<Vec<GrantNeed>> {
         let mut outside = Vec::new();
         for effect in effects
             .iter()
-            .filter(|effect| !matches!(effect.action, Action::Read | Action::Unknown))
+            .filter(|effect| effect.action != Action::Read)
         {
             let path = self.resolve(effect)?;
             if excluded.iter().any(|dir| path.starts_with(dir)) {
                 return None;
             }
-            if !scope.iter().any(|dir| admits_edit(dir, &path)) {
-                outside.push(path);
+            if scope.iter().any(|dir| admits_edit(dir, &path)) {
+                continue;
+            }
+            match effect.action {
+                Action::Read | Action::Unknown => {}
+                Action::Write => outside.push(GrantNeed::Write(path)),
+                Action::Delete | Action::ChangeAttributes => outside.push(GrantNeed::Alter(path)),
             }
         }
         Some(outside)
+    }
+
+    /// Those of `effects` that change a path a script does not keep to itself: neither in a
+    /// private mount of its sandbox nor below the canonical `scratch`. Blocks on the filesystem.
+    pub(crate) fn lasting_changes(
+        &self,
+        effects: &[Effect],
+        scratch: Option<&Path>,
+    ) -> Vec<Effect> {
+        effects
+            .iter()
+            .filter(|effect| !matches!(effect.action, Action::Read | Action::Unknown))
+            .filter(|effect| {
+                self.resolve(effect).is_none_or(|path| {
+                    self.mounts.private_dir_of(&path).is_none()
+                        && !scratch.is_some_and(|scratch| admits_edit(scratch, &path))
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     /// Why the first of `effects` to change a path `locked` holds is refused. Blocks on the
