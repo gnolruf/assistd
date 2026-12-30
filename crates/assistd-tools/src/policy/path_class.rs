@@ -287,10 +287,7 @@ impl PathGuards {
         }
         let why = unresolved
             .map(|effect| format!("where `{}` lies cannot be resolved", effect.path))
-            .or_else(|| {
-                let carried = &analysis.carried;
-                carried.iter().find_map(|source| self.unnamed_cargo(source))
-            });
+            .or_else(|| self.unnamed_cargo_in(&analysis.carried));
         PathVerdict::Ordinary(why.map_or(analysis.class, |why| Class::Unvetted { why }))
     }
 
@@ -361,8 +358,9 @@ impl PathGuards {
             .map(|effect| effect.path.as_str())
     }
 
-    /// The canonical paths `effects` change outside `scope`; `None` when one is inside
-    /// `excluded` or cannot be resolved. Blocks on the filesystem.
+    /// The canonical paths `effects` change outside `scope`, leaving out those only handed to an
+    /// unvetted command; `None` when one is inside `excluded` or cannot be resolved. Blocks on
+    /// the filesystem.
     pub(crate) fn changes_outside_scope(
         &self,
         effects: &[Effect],
@@ -372,7 +370,7 @@ impl PathGuards {
         let mut outside = Vec::new();
         for effect in effects
             .iter()
-            .filter(|effect| effect.action != Action::Read)
+            .filter(|effect| !matches!(effect.action, Action::Read | Action::Unknown))
         {
             let path = self.resolve(effect)?;
             if excluded.iter().any(|dir| path.starts_with(dir)) {
@@ -423,6 +421,12 @@ impl PathGuards {
             (Some(parent), Some(name)) => Some(canonical_existing(parent)?.join(name)),
             _ => canonical_existing(&absolute),
         }
+    }
+
+    /// Why the first of the copied or moved `sources` that cannot be vetted cannot. Blocks on
+    /// the filesystem.
+    pub(crate) fn unnamed_cargo_in(&self, sources: &[String]) -> Option<String> {
+        sources.iter().find_map(|source| self.unnamed_cargo(source))
     }
 
     /// Why a copy or move of `source`, as written, cannot be vetted: it is a symlink, or a tree

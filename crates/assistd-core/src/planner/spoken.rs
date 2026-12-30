@@ -44,9 +44,10 @@ const SUMMARY_PARAMETER: &str = "What you will do, as one short plain sentence s
      commands.";
 
 const ACTIONS_PARAMETER: &str = "Everything the work needs approved, each once. Leave out \
-     reading files and edits inside the writable directories, which need no approval, and \
-     name each web host exactly. For web research, run `web search` first and list the host \
-     of each site you plan to read, as many as the work needs.";
+     reading files, which needs no approval. List the directory of every file the work \
+     changes, inside the writable directories too, and name each web host exactly. For \
+     web research, run `web search` first and list the host of each site you plan to read, \
+     as many as the work needs.";
 
 const ENTERED: &str = "You are in plan mode now. Do not do the work yet; find out what it \
      needs, then call exit_plan_mode with a one-sentence summary and the actions that need \
@@ -231,11 +232,60 @@ fn problems_reply(anticipated: &[AnticipatedAction]) -> Option<String> {
     })
 }
 
-/// The actions of `anticipated` that would stop the turn to ask.
+/// The actions of `anticipated` that would stop the turn to ask, and when a program is among
+/// them, every write directory: a script that also runs that program needs it granted too.
 fn asked_about(anticipated: Vec<AnticipatedAction>) -> Vec<PlannedAction> {
+    let asks = |action: &AnticipatedAction| action.outlook != ActionOutlook::Unasked;
+    let asks_for_program = anticipated
+        .iter()
+        .any(|action| asks(action) && matches!(action.action, PlannedAction::Program { .. }));
     anticipated
         .into_iter()
-        .filter(|action| action.outlook != ActionOutlook::Unasked)
+        .filter(|action| {
+            asks(action)
+                || (asks_for_program && matches!(action.action, PlannedAction::Write { .. }))
+        })
         .map(|action| action.action)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn action(action: PlannedAction, outlook: ActionOutlook) -> AnticipatedAction {
+        AnticipatedAction {
+            action,
+            outlook,
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn an_unasked_write_directory_is_asked_about_only_beside_a_program_that_asks() {
+        let write = PlannedAction::Write {
+            under: "/work/site".into(),
+        };
+        let program = PlannedAction::Program {
+            program: "ffmpeg".into(),
+            subcommand: None,
+        };
+        let unasked_write = action(write.clone(), ActionOutlook::Unasked);
+
+        assert_eq!(asked_about(vec![unasked_write.clone()]), []);
+        assert_eq!(
+            asked_about(vec![
+                unasked_write.clone(),
+                action(program.clone(), ActionOutlook::Unasked),
+            ]),
+            []
+        );
+        assert_eq!(
+            asked_about(vec![
+                unasked_write,
+                action(program.clone(), ActionOutlook::Asks),
+            ]),
+            [write, program]
+        );
+    }
 }

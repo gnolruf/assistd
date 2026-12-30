@@ -291,27 +291,50 @@ pub(crate) fn guarded_review(
     edit_scope: &[PathBuf],
     excluded: &[PathBuf],
 ) -> Review {
-    let effects = analysis.effects.clone();
-    let always_allow = analysis.always_allow.clone();
-    match guards.verdict(analysis) {
+    match guards.verdict(analysis.clone()) {
         PathVerdict::Refused(why) => Review::Refuse(why),
         PathVerdict::Sensitive(why) => Review::Ask(Confirmation::Sensitive(why), Unattended::Never),
         PathVerdict::Ordinary(Class::ReadOnly) => Review::Clear,
-        PathVerdict::Ordinary(Class::Edit) => edit_review(guards, &effects, edit_scope, excluded),
+        PathVerdict::Ordinary(Class::Edit) => {
+            edit_review(guards, &analysis.effects, edit_scope, excluded)
+        }
         PathVerdict::Ordinary(Class::Unvetted { why }) => {
-            let grantable = always_allow
-                .iter()
-                .map(ProgramApproval::planned_action)
-                .collect();
+            let grantable = unvetted_needs(guards, &analysis, excluded);
             Review::Ask(
                 Confirmation::Unvetted {
                     why: why.clone(),
-                    always_allow,
+                    always_allow: analysis.always_allow,
                 },
                 judged(JudgedClass::Unvetted, guards, why, grantable),
             )
         }
     }
+}
+
+/// The programs an unvetted script runs and every path its other commands change, inside the
+/// edit scope or not. Empty when no grant can cover it: approving programs would not vet it, or
+/// where a change lands is unknown or `excluded`. Blocks on the filesystem.
+fn unvetted_needs(
+    guards: &PathGuards,
+    analysis: &Analysis,
+    excluded: &[PathBuf],
+) -> Vec<PlannedAction> {
+    let programs = &analysis.always_allow;
+    if programs.is_empty() || guards.unnamed_cargo_in(&analysis.carried).is_some() {
+        return Vec::new();
+    }
+    let Some(changed) = guards.changes_outside_scope(&analysis.effects, &[], excluded) else {
+        return Vec::new();
+    };
+    programs
+        .iter()
+        .map(ProgramApproval::planned_action)
+        .chain(
+            changed
+                .into_iter()
+                .map(|under| PlannedAction::Write { under }),
+        )
+        .collect()
 }
 
 /// An ask for an edit with `effects`: unattended in accept-edits mode when every change lands

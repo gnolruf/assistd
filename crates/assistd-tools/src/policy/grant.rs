@@ -180,12 +180,17 @@ fn spoken_mcp_tool(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
 
     use assistd_ipc::{ConfirmSource, DefinitionHash};
 
     use super::*;
-    use crate::policy::{JudgeContext, JudgedClass, Risk, Summary};
+    use crate::policy::{
+        Allowlist, GuardRoots, JudgeContext, JudgedClass, PathGuards, Review, Risk, SearchPath,
+        Summary, analyze, guarded_review,
+    };
 
     fn program(program: &str, subcommand: Option<&str>) -> PlannedAction {
         PlannedAction::Program {
@@ -276,6 +281,60 @@ mod tests {
 
         assert!(!grant.covers(&needing(Vec::new())));
         assert!(!grant.covers(&request(Unattended::Never)));
+    }
+
+    /// The request for `script`, run in `home` with programs looked up in `home/bin` and its
+    /// `kept` directory protected.
+    fn script_request(home: &Path, script: &str) -> ConfirmationRequest {
+        let allowlist = Allowlist::unsaved(SearchPath {
+            dirs: vec![home.join("bin")],
+        });
+        let guards = PathGuards::read(GuardRoots {
+            home: Some(home.to_path_buf()),
+            cwd: Some(home.to_path_buf()),
+            ..GuardRoots::default()
+        });
+        let analysis = analyze(script, None, Some(&allowlist));
+        match guarded_review(&guards, analysis, &[], &[home.join("site/kept")]) {
+            Review::Ask(_, unattended) => request(unattended),
+            other => panic!("`{script}` should ask: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_granted_program_does_not_cover_what_else_its_script_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().canonicalize().expect("canonical home");
+        for sub in ["bin", "site/kept", "Documents/proj2", "linked"] {
+            fs::create_dir_all(home.join(sub)).expect("mkdir");
+        }
+        let foo = home.join("bin/foo");
+        fs::write(&foo, "").expect("seed program");
+        fs::set_permissions(&foo, fs::Permissions::from_mode(0o755)).expect("chmod");
+        symlink(&home, home.join("linked/home")).expect("symlink");
+
+        let program_only = TurnGrant::canonical(vec![program("foo", None)]);
+        let with_site = TurnGrant::canonical(vec![
+            program("foo", None),
+            PlannedAction::Write {
+                under: home.join("site"),
+            },
+        ]);
+        for (script, by_program, by_both) in [
+            ("foo", true, true),
+            ("foo build ~/Documents/proj2", true, true),
+            ("foo && cat notes.txt", true, true),
+            ("foo && echo x > site/page", false, true),
+            ("foo && rm -rf ~/Documents/proj2", false, false),
+            ("foo && echo x > ~/notes.txt", false, false),
+            ("foo && echo x > site/page && rm notes.txt", false, false),
+            ("foo && echo x > site/kept/page", false, false),
+            ("foo && cp -r linked site/copy", false, false),
+        ] {
+            let req = script_request(&home, script);
+            assert_eq!(program_only.covers(&req), by_program, "{script}");
+            assert_eq!(with_site.covers(&req), by_both, "{script}");
+        }
     }
 
     #[test]
