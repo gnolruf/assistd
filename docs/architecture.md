@@ -3076,7 +3076,12 @@ A walk through "what files changed this week?" typed into `assistd chat`:
    a program in it, and a `--bind` or `--overlay` from
    `bwrap_extra_args` read-only for it too, with any `--dev-bind` left
    out, so a misclassified one fails with `EROFS` rather than
-   writing), fresh `/tmp`, `/dev`,
+   writing), assistd's config directory, saved relay answers and the
+   program directories (those on `PATH`, `~/bin` and `~/<entry>/bin`)
+   read-only (locked again right after each writable `bwrap_extra_args`
+   bind that shows them, wherever it mounts them, since a later mount
+   covers an earlier one; the startup directories and shell profiles the
+   path guards ask about are locked there too), fresh `/tmp`, `/dev`,
    `/proc` and `/run`, unshared user/pid/ipc/uts/network namespaces,
    an environment cleared down to locale and terminal variables, and
    fixed `prlimit` caps of 512 tasks in the sandbox, 4 GiB of data

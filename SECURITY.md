@@ -56,10 +56,16 @@ the patched release is out.
   user whenever it is unsure, fails or times out.
 - **Sandbox.** Every command runs under bubblewrap, with a read-only
   root, no network unless configured, and assistd's own config
-  read-only. A script the classifier sorted as read-only, with no
-  approved program in it, also gets `$HOME` and any configured extra
-  bind or overlay read-only, and no extra device bind, so one it misread
-  fails instead of changing files.
+  and the program directories (those on `PATH`, `~/*/bin`) read-only,
+  also inside a configured extra bind. Such a bind also keeps read-only
+  what runs unasked: autostart entries, `environment.d`, systemd user
+  units and `~/.config/systemd`, and existing shell profiles. A symlink
+  inside it can still be replaced, whatever it points to, and a missing
+  shell profile created.
+  A script the classifier sorted as read-only, with no approved program
+  in it, also gets `$HOME` and any configured extra bind or overlay
+  read-only, and no extra device bind, so one it misread fails instead of
+  changing files.
   Without `bwrap` no tools are offered.
 
 ## Supported versions

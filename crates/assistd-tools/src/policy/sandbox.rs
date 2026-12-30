@@ -21,6 +21,7 @@ use super::watched::{LockedPaths, WatchedPaths};
 
 mod command;
 mod confined;
+mod extra_args;
 mod home;
 #[cfg(any(test, feature = "test-support"))]
 mod inert;
@@ -108,8 +109,8 @@ pub struct SandboxPrograms {
 #[derive(Debug)]
 pub struct SandboxInfo {
     pub programs: SandboxPrograms,
-    /// Extra args appended to the bwrap invocation before `--`, verbatim
-    /// unless the command's [`HomeAccess`] is read-only.
+    /// Extra args appended to the bwrap invocation before `--`: read-only under a read-only
+    /// [`HomeAccess`], else with `protected` and the command directories locked in each bind.
     pub extra_args: Vec<String>,
     pub protected: Protected,
     pub shared: SharedDirs,
