@@ -55,9 +55,11 @@ const INPUT_PLACEHOLDER: &str = "{}";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmation {
     /// Neither the read-only nor the edit list vets something it does; holds why, for the
-    /// prompt, and what an "always allow" answer would approve, possibly nothing.
+    /// prompt, the paths its vetted commands change, as written, and what an "always allow"
+    /// answer would approve, possibly nothing.
     Unvetted {
         why: String,
+        changes: Vec<String>,
         always_allow: Vec<ProgramApproval>,
     },
     /// It touches a sensitive path, so it asks every time; holds what and where.
@@ -84,16 +86,24 @@ impl Confirmation {
             format!("a {tool} command")
         };
         match self {
-            Self::Unvetted { why, always_allow } => {
+            Self::Unvetted {
+                why,
+                changes,
+                always_allow,
+            } => {
                 let programs: BTreeSet<&str> = always_allow
                     .iter()
                     .map(|approval| approval.name.as_str())
                     .filter(|program| *program != tool)
                     .collect();
-                let what = if programs.is_empty() {
+                let runs =
+                    (!programs.is_empty()).then(|| format!("runs {}", spoken_list(programs)));
+                let edits = (!changes.is_empty()).then(|| edits_clause(changes));
+                let does: Vec<String> = runs.into_iter().chain(edits).collect();
+                let what = if does.is_empty() {
                     command
                 } else {
-                    format!("{command} that runs {}", spoken_list(programs))
+                    format!("{command} that {}", does.join(" and "))
                 };
                 Summary::of(what).because(format!("It could not be checked: {why}."))
             }
@@ -101,10 +111,7 @@ impl Confirmation {
             Self::Edit(paths) if paths.is_empty() => {
                 Summary::of(format!("{command} that edits files"))
             }
-            Self::Edit(paths) => {
-                let paths = paths.iter().map(|path| spoken_path(Path::new(path)));
-                Summary::of(format!("{command} that edits {}", spoken_list(paths)))
-            }
+            Self::Edit(paths) => Summary::of(format!("{command} that {}", edits_clause(paths))),
         }
     }
 
@@ -125,6 +132,11 @@ impl fmt::Display for Confirmation {
             Self::Edit(paths) => write!(f, "edits `{}`", paths.join("`, `")),
         }
     }
+}
+
+fn edits_clause(paths: &[String]) -> String {
+    let paths = paths.iter().map(|path| spoken_path(Path::new(path)));
+    format!("edits {}", spoken_list(paths))
 }
 
 /// A word that reads as a subcommand (`build`, `run-tests`) rather than a

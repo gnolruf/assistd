@@ -13,8 +13,8 @@ use crate::TurnContext;
 use crate::command::{CommandError, Hint};
 use crate::exec::POLICY_DENIED_EXIT;
 use crate::policy::{
-    Approval, ApprovalGate, Approvals, ConfirmationGate, ConfirmationRequest, JudgeContext,
-    JudgedClass, Risk, Summary, Unattended, on_blocking_pool,
+    Approval, ApprovalGate, Approvals, ConfirmationGate, ConfirmationRequest, GrantNeed,
+    JudgeContext, JudgedClass, Risk, Summary, Unattended, on_blocking_pool,
 };
 
 /// The command that asks for a launch, and where the window is to open.
@@ -135,9 +135,11 @@ fn unattended_launch(launch: &PreparedLaunch, args: &OpenArgs) -> Unattended {
         return Unattended::Never;
     }
     let grantable = match &args.subject {
-        Subject::App(id) if approval_key(launch, args).is_some() => vec![PlannedAction::App {
-            desktop_entry: id.clone(),
-        }],
+        Subject::App(id) if approval_key(launch, args).is_some() => {
+            vec![GrantNeed::Action(PlannedAction::App {
+                desktop_entry: id.clone(),
+            })]
+        }
         _ => Vec::new(),
     };
     Unattended::Judged(JudgeContext {

@@ -44,9 +44,10 @@ const SUMMARY_PARAMETER: &str = "What you will do, as one short plain sentence s
      commands.";
 
 const ACTIONS_PARAMETER: &str = "Everything the work needs approved, each once. Leave out \
-     reading files and edits inside the writable directories, which need no approval, and \
-     name each web host exactly. For web research, run `web search` first and list the host \
-     of each site you plan to read, as many as the work needs.";
+     reading files, which needs no approval. List the directory of every file the work \
+     changes, inside the writable directories too but not in /tmp, and name each web host exactly. For \
+     web research, run `web search` first and list the host of each site you plan to read, \
+     as many as the work needs.";
 
 const ENTERED: &str = "You are in plan mode now. Do not do the work yet; find out what it \
      needs, then call exit_plan_mode with a one-sentence summary and the actions that need \
@@ -171,7 +172,7 @@ impl Tool for ProposeSpokenPlanTool {
         if let Some(problems) = problems_reply(&anticipated) {
             return Ok(ToolOutput::text(problems, start.elapsed()));
         }
-        let asks = asked_about(anticipated);
+        let asks = asked_about(anticipated, router.has_granted_program());
         let agreed = if asks.is_empty() {
             NOTHING_TO_APPROVE
         } else {
@@ -231,11 +232,19 @@ fn problems_reply(anticipated: &[AnticipatedAction]) -> Option<String> {
     })
 }
 
-/// The actions of `anticipated` that would stop the turn to ask.
-fn asked_about(anticipated: Vec<AnticipatedAction>) -> Vec<PlannedAction> {
+/// The actions of `anticipated` that would stop the turn to ask, plus every write directory
+/// once a program is granted: a script that runs one needs a grant for its own writes too.
+fn asked_about(anticipated: Vec<AnticipatedAction>, program_granted: bool) -> Vec<PlannedAction> {
+    let asks = |action: &AnticipatedAction| action.outlook != ActionOutlook::Unasked;
+    let grants_program = program_granted
+        || anticipated
+            .iter()
+            .any(|action| asks(action) && matches!(action.action, PlannedAction::Program { .. }));
     anticipated
         .into_iter()
-        .filter(|action| action.outlook != ActionOutlook::Unasked)
+        .filter(|action| {
+            asks(action) || (grants_program && matches!(action.action, PlannedAction::Write { .. }))
+        })
         .map(|action| action.action)
         .collect()
 }

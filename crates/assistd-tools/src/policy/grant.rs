@@ -1,17 +1,19 @@
 //! A turn's grant: the actions the user of a headless turn approved together, out loud, which
 //! then run without asking for the rest of that turn.
 
+use std::path::Path;
+
 use assistd_ipc::PlannedAction;
 use assistd_utils::path::canonical_existing;
 
-use super::confirm::{ConfirmationRequest, Unattended, spoken_path};
+use super::confirm::{ConfirmationRequest, GrantNeed, Unattended, spoken_path};
 use super::path_class::admits_edit;
 use crate::MCP_TOOL_NAME_PREFIX;
 
 const DESKTOP_ENTRY_SUFFIX: &str = ".desktop";
 
 /// The actions granted to one turn. A program named without a subcommand covers every run of
-/// it; a write directory covers what the edit scope would: files below it, none hidden.
+/// it; a write directory covers writes into it and any change below it, none hidden.
 #[derive(Debug, Default)]
 pub(super) struct TurnGrant {
     actions: Vec<PlannedAction>,
@@ -41,10 +43,10 @@ impl TurnGrant {
     pub(super) fn covers(&self, req: &ConfirmationRequest) -> bool {
         match &req.unattended {
             Unattended::WebHost(host) => {
-                self.grants(&PlannedAction::WebHost { host: host.clone() })
+                self.grants_action(&PlannedAction::WebHost { host: host.clone() })
             }
             Unattended::AppWindows(app) => {
-                self.grants(&PlannedAction::AppWindows { app: app.clone() })
+                self.grants_action(&PlannedAction::AppWindows { app: app.clone() })
             }
             Unattended::Judged(context) => {
                 !context.grantable.is_empty()
@@ -65,12 +67,35 @@ impl TurnGrant {
             .collect()
     }
 
-    fn grants(&self, needed: &PlannedAction) -> bool {
+    pub(super) fn has_program(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|action| matches!(action, PlannedAction::Program { .. }))
+    }
+
+    fn grants(&self, needed: &GrantNeed) -> bool {
+        match needed {
+            GrantNeed::Action(action) => self.grants_action(action),
+            GrantNeed::Write(path) => self
+                .write_dirs()
+                .any(|dir| dir == path || admits_edit(dir, path)),
+            GrantNeed::Alter(path) => self.write_dirs().any(|dir| admits_edit(dir, path)),
+        }
+    }
+
+    fn grants_action(&self, needed: &PlannedAction) -> bool {
         self.actions.iter().any(|granted| allows(granted, needed))
+    }
+
+    fn write_dirs(&self) -> impl Iterator<Item = &Path> {
+        self.actions.iter().filter_map(|action| match action {
+            PlannedAction::Write { under } => Some(under.as_path()),
+            _ => None,
+        })
     }
 }
 
-/// Whether `granted` lets `needed` run, where a needed write names the path it changes.
+/// Whether `granted` lets `needed` run; a write directory is matched by path instead.
 fn allows(granted: &PlannedAction, needed: &PlannedAction) -> bool {
     match (granted, needed) {
         (
@@ -104,9 +129,6 @@ fn allows(granted: &PlannedAction, needed: &PlannedAction) -> bool {
         ) => entry_stem(granted) == entry_stem(desktop_entry),
         (PlannedAction::AppWindows { app: granted }, PlannedAction::AppWindows { app }) => {
             granted.eq_ignore_ascii_case(app)
-        }
-        (PlannedAction::Write { under }, PlannedAction::Write { under: changed }) => {
-            admits_edit(under, changed)
         }
         _ => false,
     }
@@ -180,12 +202,19 @@ fn spoken_mcp_tool(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::PathBuf;
 
     use assistd_ipc::{ConfirmSource, DefinitionHash};
 
     use super::*;
-    use crate::policy::{JudgeContext, JudgedClass, Risk, Summary};
+    use crate::policy::sandbox::Mounts;
+    use crate::policy::{
+        Allowlist, GuardRoots, JudgeContext, JudgedClass, PathGuards, Review, Risk, SearchPath,
+        Summary, analyze, guarded_review,
+    };
 
     fn program(program: &str, subcommand: Option<&str>) -> PlannedAction {
         PlannedAction::Program {
@@ -218,13 +247,21 @@ mod tests {
         }
     }
 
-    fn needing(grantable: Vec<PlannedAction>) -> ConfirmationRequest {
+    fn needing_all(grantable: Vec<GrantNeed>) -> ConfirmationRequest {
         request(Unattended::Judged(JudgeContext {
             class: JudgedClass::Unvetted,
             cwd: None,
             why: String::new(),
             grantable,
         }))
+    }
+
+    fn needing(actions: Vec<PlannedAction>) -> ConfirmationRequest {
+        needing_all(actions.into_iter().map(GrantNeed::Action).collect())
+    }
+
+    fn writing(path: &str) -> ConfirmationRequest {
+        needing_all(vec![GrantNeed::Write(path.into())])
     }
 
     #[test]
@@ -247,10 +284,9 @@ mod tests {
             program("make", None)
         ])));
 
-        assert!(grant.covers(&needing(vec![write("/work/site/pages/index.html")])));
-        assert!(!grant.covers(&needing(vec![write("/work/site")])));
-        assert!(!grant.covers(&needing(vec![write("/work/site/.git/hooks/pre-commit")])));
-        assert!(!grant.covers(&needing(vec![write("/work/other/notes.txt")])));
+        assert!(grant.covers(&writing("/work/site/pages/index.html")));
+        assert!(!grant.covers(&writing("/work/site/.git/hooks/pre-commit")));
+        assert!(!grant.covers(&writing("/work/other/notes.txt")));
 
         assert!(grant.covers(&request(Unattended::WebHost("docs.rs".into()))));
         assert!(!grant.covers(&request(Unattended::WebHost("static.docs.rs".into()))));
@@ -276,6 +312,83 @@ mod tests {
 
         assert!(!grant.covers(&needing(Vec::new())));
         assert!(!grant.covers(&request(Unattended::Never)));
+    }
+
+    fn seed_foo(home: &Path) {
+        let foo = home.join("bin/foo");
+        fs::create_dir(home.join("bin")).expect("mkdir");
+        fs::write(&foo, "").expect("seed program");
+        fs::set_permissions(&foo, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    fn script_request(home: &Path, script: &str) -> ConfirmationRequest {
+        let allowlist = Allowlist::unsaved(SearchPath {
+            dirs: vec![home.join("bin")],
+        });
+        let guards = PathGuards::read(GuardRoots {
+            home: Some(home.to_path_buf()),
+            cwd: Some(home.to_path_buf()),
+            ..GuardRoots::default()
+        })
+        .seen_through(Mounts::of(
+            &["--ro-bind", "/", "/", "--tmpfs", "/private"].map(OsStr::new),
+        ));
+        let analysis = analyze(script, None, Some(&allowlist));
+        match guarded_review(
+            &guards,
+            analysis,
+            &[],
+            &[home.join("site/kept")],
+            Some(&home.join("scratch")),
+        ) {
+            Review::Ask(_, unattended) => request(unattended),
+            other => panic!("`{script}` should ask: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_granted_program_does_not_cover_what_else_its_script_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().canonicalize().expect("canonical home");
+        for sub in ["site/kept", "Documents/proj2", "linked"] {
+            fs::create_dir_all(home.join(sub)).expect("mkdir");
+        }
+        seed_foo(&home);
+        symlink(&home, home.join("linked/home")).expect("symlink");
+
+        let program_only = TurnGrant::canonical(vec![program("foo", None)]);
+        let with_site = TurnGrant::canonical(vec![
+            program("foo", None),
+            PlannedAction::Write {
+                under: home.join("site"),
+            },
+        ]);
+        for (script, by_program, by_both) in [
+            ("foo", true, true),
+            ("foo build ~/Documents/proj2", true, true),
+            ("foo && cat notes.txt", true, true),
+            ("foo && echo x > site/page", false, true),
+            ("foo && rm -rf ~/Documents/proj2", false, false),
+            ("foo && echo x > ~/notes.txt", false, false),
+            ("foo && echo x > site/page && rm notes.txt", false, false),
+            ("foo && echo x > site/kept/page", false, false),
+            ("foo && cp -r linked site/copy", false, false),
+            ("foo && mkdir -p site && cp notes.txt site/", false, true),
+            ("foo && rm -r site", false, false),
+            ("foo && chmod 700 site", false, false),
+            (
+                "foo build /private/a && rm /private/a scratch/b",
+                true,
+                true,
+            ),
+            ("foo && mv /private/a site/a", false, true),
+            ("foo && rm -r scratch", false, false),
+            ("foo build site/kept/page", false, false),
+        ] {
+            let req = script_request(&home, script);
+            assert_eq!(program_only.covers(&req), by_program, "{script}");
+            assert_eq!(with_site.covers(&req), by_both, "{script}");
+        }
     }
 
     #[test]

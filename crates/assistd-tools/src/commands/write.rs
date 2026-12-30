@@ -560,7 +560,7 @@ fn review_write(guards: &PathGuards, path: &Path, cfg: &WritePolicyCfg) -> Revie
         unlocated_script: None,
     };
     let edit_scope: Vec<PathBuf> = cfg.prefixes().cloned().collect();
-    guarded_review(guards, analysis, &edit_scope, &cfg.protected)
+    guarded_review(guards, analysis, &edit_scope, &cfg.protected, None)
 }
 
 /// The target, size and content (head and tail only when long) for the user to confirm. Content

@@ -95,7 +95,7 @@ impl Mounts {
 
     /// The private mount `path` is in, unless a host bind inside that
     /// mount covers it.
-    pub(super) fn private_dir_of(&self, path: &Path) -> Option<&PathBuf> {
+    pub(in crate::policy) fn private_dir_of(&self, path: &Path) -> Option<&PathBuf> {
         let shared_within = |private: &Path| {
             self.shared
                 .iter()

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistd_ipc::{ConfirmSource, PlannedAction, TaskId};
+use assistd_ipc::{ConfirmSource, TaskId};
 
 use crate::TurnContext;
 use crate::chain::Word;
@@ -27,7 +27,6 @@ mod shell;
 mod watched;
 
 pub use actions::{ActionCheck, StandingApprovals};
-use allowlist::ProgramApproval;
 pub use allowlist::{APPROVALS_FILE, Allowlist, AllowlistError, SearchPath};
 pub use approvals::{
     APPROVED_APP_WINDOWS_FILE, APPROVED_APPS_FILE, APPROVED_HOSTS_FILE, APPROVED_MCP_TOOLS_FILE,
@@ -35,9 +34,9 @@ pub use approvals::{
 };
 pub use confirm::{
     Answer, Approval, CONFIRM_TIMEOUT, ConfirmRouter, ConfirmationGate, ConfirmationRequest,
-    IpcConfirmationGate, JudgeContext, JudgedClass, MAX_PENDING_CONFIRMS, NoPendingConfirm,
-    NoPendingQuestion, NoPendingReview, OpenPrompts, PromptParking, Risk, SpokenAnswer, Summary,
-    Unattended, VoiceGate, spoken_list, spoken_path,
+    GrantNeed, IpcConfirmationGate, JudgeContext, JudgedClass, MAX_PENDING_CONFIRMS,
+    NoPendingConfirm, NoPendingQuestion, NoPendingReview, OpenPrompts, PromptParking, Risk,
+    SpokenAnswer, Summary, Unattended, VoiceGate, spoken_list, spoken_path,
 };
 pub(crate) use egress::EgressPolicy;
 pub use file_scope::{ConfinedRoot, FileScope, OpenedInput};
@@ -123,7 +122,13 @@ impl SubprocessPolicy {
                 home: home_access(&analysis),
                 reads: files_read(&analysis),
                 watched: guards.locked_change(&analysis.effects, &locked),
-                review: guarded_review(&guards, analysis, &cfg.edit_scope, &cfg.protected),
+                review: guarded_review(
+                    &guards,
+                    analysis,
+                    &cfg.edit_scope,
+                    &cfg.protected,
+                    cfg.scratch.as_deref(),
+                ),
             }
         })
         .await
@@ -284,34 +289,79 @@ fn read_summary(paths: &[&Word], confirmation: &Confirmation) -> Summary {
 }
 
 /// What the path guards make of `analysis`: an edit is checked against `edit_scope`, minus
-/// `excluded`, and an unvetted script asks. Blocks on the filesystem.
+/// `excluded`, and an unvetted script asks, needing no grant for what it changes in the
+/// canonical `scratch`. Blocks on the filesystem.
 pub(crate) fn guarded_review(
     guards: &PathGuards,
     analysis: Analysis,
     edit_scope: &[PathBuf],
     excluded: &[PathBuf],
+    scratch: Option<&Path>,
 ) -> Review {
-    let effects = analysis.effects.clone();
-    let always_allow = analysis.always_allow.clone();
-    match guards.verdict(analysis) {
+    match guards.verdict(analysis.clone()) {
         PathVerdict::Refused(why) => Review::Refuse(why),
         PathVerdict::Sensitive(why) => Review::Ask(Confirmation::Sensitive(why), Unattended::Never),
         PathVerdict::Ordinary(Class::ReadOnly) => Review::Clear,
-        PathVerdict::Ordinary(Class::Edit) => edit_review(guards, &effects, edit_scope, excluded),
+        PathVerdict::Ordinary(Class::Edit) => {
+            edit_review(guards, &analysis.effects, edit_scope, excluded)
+        }
         PathVerdict::Ordinary(Class::Unvetted { why }) => {
-            let grantable = always_allow
-                .iter()
-                .map(ProgramApproval::planned_action)
-                .collect();
+            let lasting = guards.lasting_changes(&analysis.effects, scratch);
+            let grantable = unvetted_needs(guards, &analysis, &lasting, excluded);
             Review::Ask(
                 Confirmation::Unvetted {
                     why: why.clone(),
-                    always_allow,
+                    changes: removals_first(lasting),
+                    always_allow: analysis.always_allow,
                 },
                 judged(JudgedClass::Unvetted, guards, why, grantable),
             )
         }
     }
+}
+
+/// Removed paths lead because a spoken list names only its first few.
+fn removals_first(mut changes: Vec<Effect>) -> Vec<String> {
+    changes.sort_by_key(|change| change.action != Action::Delete);
+    let mut paths: Vec<String> = Vec::with_capacity(changes.len());
+    for Effect { path, .. } in changes {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// The programs an unvetted script runs and every path its `lasting` changes land on, inside
+/// the edit scope or not. Empty when no grant can cover it: approving programs would not vet it,
+/// or a path it changes or hands a program is unknown or `excluded`. Blocks on the filesystem.
+fn unvetted_needs(
+    guards: &PathGuards,
+    analysis: &Analysis,
+    lasting: &[Effect],
+    excluded: &[PathBuf],
+) -> Vec<GrantNeed> {
+    let programs = &analysis.always_allow;
+    if programs.is_empty() || guards.unnamed_cargo_in(&analysis.carried).is_some() {
+        return Vec::new();
+    }
+    let handed: Vec<Effect> = analysis
+        .effects
+        .iter()
+        .filter(|effect| effect.action == Action::Unknown)
+        .cloned()
+        .collect();
+    let needed = guards
+        .changes_outside_scope(&handed, &[], excluded)
+        .and_then(|_| guards.changes_outside_scope(lasting, &[], excluded));
+    let Some(changed) = needed else {
+        return Vec::new();
+    };
+    programs
+        .iter()
+        .map(|program| GrantNeed::Action(program.planned_action()))
+        .chain(changed)
+        .collect()
 }
 
 /// An ask for an edit with `effects`: unattended in accept-edits mode when every change lands
@@ -337,10 +387,7 @@ fn edit_review(
             format!("it changes `{path}`, outside the edit scope"),
             guards
                 .changes_outside_scope(effects, edit_scope, excluded)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|under| PlannedAction::Write { under })
-                .collect(),
+                .unwrap_or_default(),
         ),
     };
     Review::Ask(confirmation, unattended)
@@ -350,7 +397,7 @@ fn judged(
     class: JudgedClass,
     guards: &PathGuards,
     why: String,
-    grantable: Vec<PlannedAction>,
+    grantable: Vec<GrantNeed>,
 ) -> Unattended {
     Unattended::Judged(JudgeContext {
         class,
