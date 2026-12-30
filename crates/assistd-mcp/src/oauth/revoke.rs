@@ -69,8 +69,6 @@ pub async fn sign_out(
     Ok(revocation)
 }
 
-/// Ask the authorization server of the server at `url` to revoke `token`, a token of type
-/// `kind` that `issuer` issued to `client_id`.
 async fn revoke(
     url: &Url,
     issuer: Option<&str>,
@@ -94,9 +92,6 @@ async fn revoke(
     }
 }
 
-/// The revocation endpoint the authorization server advertises, if any. Fails when discovery
-/// does or finds a server other than `issuer`, or the endpoint is not `https` (or `http` to a
-/// loopback host).
 async fn revocation_endpoint(url: &Url, issuer: Option<&str>) -> Result<Option<Url>, String> {
     let (_, metadata) = discover(url).await.map_err(|e| e.to_string())?;
     if issuer != Some(recorded_issuer(&metadata)) {
