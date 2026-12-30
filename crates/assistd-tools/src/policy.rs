@@ -168,6 +168,7 @@ impl SubprocessPolicy {
         let offered = confirmation.always_allow();
         let request = ConfirmationRequest {
             tool: tool.to_string(),
+            terms: Vec::new(),
             script: script.to_string(),
             matched_pattern: confirmation.to_string(),
             summary: confirmation.summary(tool),
@@ -209,6 +210,7 @@ impl ReadPolicy {
         let confirmation = Confirmation::Sensitive(why);
         let request = ConfirmationRequest {
             tool: tool.to_string(),
+            terms: Vec::new(),
             script: read_as_shown(tool, paths),
             matched_pattern: confirmation.to_string(),
             summary: read_summary(paths, &confirmation),

@@ -292,6 +292,7 @@ impl App {
             EventBody::ConfirmRequest {
                 confirm_id,
                 tool,
+                terms,
                 script,
                 matched_pattern,
                 always_allow,
@@ -300,6 +301,7 @@ impl App {
                 confirm_id,
                 ConfirmationRequest {
                     tool,
+                    terms,
                     script,
                     matched_pattern,
                     always: AlwaysAllow::for_good(always_allow),

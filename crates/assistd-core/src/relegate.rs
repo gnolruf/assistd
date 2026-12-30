@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 use assistd_ipc::task::MAX_TASK_NAME_CHARS;
 use assistd_ipc::{
-    AppName, ConfirmSource, HostName, PermissionMode, TaskName, TaskPrompt, TaskRunId, TaskRunState,
+    AppName, ConfirmSource, ConfirmTerm, HostName, PermissionMode, TaskName, TaskPrompt, TaskRunId,
+    TaskRunState,
 };
 use assistd_llm::ToolCall;
 use assistd_memory::{OneOffTask, SessionId, SessionTaskRun, TaskAuthor};
@@ -29,6 +30,8 @@ use crate::orchestration::{bytes_of, head_within, quoted_between, sanitised};
 use crate::tasks::TaskService;
 
 pub(crate) const RELEGATE: &str = "relegate";
+
+const MAX_LISTED: usize = 8;
 
 const DESCRIPTION: &str = "Hand work to the background and return at once, where `relay` \
      waits for its report. Use it for long work the user should not have to wait for: the \
@@ -334,11 +337,13 @@ impl Tool for RelegateTool {
                 "hosts": {
                     "type": "array",
                     "items": { "type": "string" },
+                    "maxItems": MAX_LISTED,
                     "description": HOSTS_PARAMETER
                 },
                 "apps": {
                     "type": "array",
                     "items": { "type": "string" },
+                    "maxItems": MAX_LISTED,
                     "description": APPS_PARAMETER
                 },
                 "run": { "type": "integer", "description": RUN_PARAMETER }
@@ -397,16 +402,16 @@ pub(crate) fn result_call(run: TaskRunId) -> ToolCall {
 /// The prompt that asks the user whether `task` may be saved and queued, which no mode
 /// answers.
 fn confirmation(task: &OneOffTask) -> ConfirmationRequest {
-    let hosts = listed_or_none(&task.allowed_hosts);
-    let apps = listed_or_none(&task.allowed_apps);
     let name = &task.name;
     ConfirmationRequest {
         tool: RELEGATE.to_owned(),
-        script: format!(
-            "name: {name}\nmode: {}\nhosts: {hosts}\napps: {apps}\n\n{}",
-            mode_named(task.mode),
-            task.prompt.as_str()
-        ),
+        terms: vec![
+            term("mode", &[mode_named(task.mode)]),
+            term("hosts", &task.allowed_hosts),
+            term("apps", &task.allowed_apps),
+            term("name", &[name]),
+        ],
+        script: task.prompt.as_str().to_owned(),
         matched_pattern: ASKED_BECAUSE.to_owned(),
         summary: Summary::of(format!("a background run, {name},"))
             .because(spoken_reason(&task.allowed_apps)),
@@ -425,12 +430,11 @@ fn spoken_reason(apps: &[AppName]) -> String {
     format!("It works with no one watching, and may read and act in the windows of {apps}.")
 }
 
-fn listed_or_none<T: Display>(items: &[T]) -> String {
-    if items.is_empty() {
-        return "none".to_owned();
+fn term<T: Display>(label: &str, values: &[T]) -> ConfirmTerm {
+    ConfirmTerm {
+        label: label.to_owned(),
+        values: values.iter().map(ToString::to_string).collect(),
     }
-    let items: Vec<_> = items.iter().map(ToString::to_string).collect();
-    items.join(", ")
 }
 
 /// What follows the run's number in the result of the call that queued `task`, saying so
@@ -471,8 +475,14 @@ fn each_named<T>(names: Option<Vec<String>>, argument: &'static str) -> Result<V
 where
     T: TryFrom<String, Error: Display>,
 {
+    let names = names.unwrap_or_default();
+    if names.len() > MAX_LISTED {
+        return Err(ToolError::InvalidArgs(format!(
+            "`{argument}` lists {}; a run may be given at most {MAX_LISTED}",
+            names.len()
+        )));
+    }
     names
-        .unwrap_or_default()
         .into_iter()
         .map(|name| T::try_from(name).map_err(invalid(argument)))
         .collect()

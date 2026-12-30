@@ -548,9 +548,11 @@ You are asked before anything is queued, in every permission mode. The prompt
 shows the run's name, its brief, the permission mode it will work under, the
 web hosts it may fetch from and the apps whose windows it may read and act in
 without asking. An app you approved for good counts only if it is listed
-there; in any other the run pauses until you answer. The mode is the turn's own
-unless the model asks for a lower one; a run never gets a higher mode than
-the turn that started it.
+there; in any other the run pauses until you answer. A run is given at most
+eight hosts and eight apps. If they do not all fit on the screen, scroll with
+PgUp and PgDn; "Yes" works once you have been shown all of them. The mode is
+the turn's own unless the model asks for a lower one; a run never gets a
+higher mode than the turn that started it.
 
 The task is one the model wrote instead of you, made for a single run: it
 has no triggers, is not listed in the Tasks tab and cannot be edited or run

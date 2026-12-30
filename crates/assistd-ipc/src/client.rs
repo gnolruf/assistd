@@ -416,6 +416,7 @@ mod tests {
                 EventBody::ConfirmRequest {
                     confirm_id: "c1".into(),
                     tool: "bash".into(),
+                    terms: Vec::new(),
                     script: "rm -rf /tmp/x".into(),
                     matched_pattern: "rm -rf".into(),
                     always_allow: Vec::new(),

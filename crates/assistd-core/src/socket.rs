@@ -1345,6 +1345,7 @@ mod tests {
                 turn,
                 assistd_tools::ConfirmationRequest {
                     tool: "bash".into(),
+                    terms: Vec::new(),
                     script: "rm -rf /tmp/x".into(),
                     matched_pattern: "rm -rf".into(),
                     summary: assistd_tools::Summary::of("a shell command"),

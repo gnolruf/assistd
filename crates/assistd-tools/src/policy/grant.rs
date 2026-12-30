@@ -207,6 +207,7 @@ mod tests {
     fn request(unattended: Unattended) -> ConfirmationRequest {
         ConfirmationRequest {
             tool: "bash".into(),
+            terms: Vec::new(),
             script: String::new(),
             matched_pattern: String::new(),
             summary: Summary::of("a shell command"),

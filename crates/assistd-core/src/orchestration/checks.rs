@@ -157,6 +157,7 @@ impl Orchestrator {
         }
         let request = ConfirmationRequest {
             tool: RELAY.to_string(),
+            terms: Vec::new(),
             script: web_tasks.join("\n\n"),
             matched_pattern: WEB_AFTER_HOST_READ.to_string(),
             summary: Summary::of("sending a task to a sub-agent on the web").because(
@@ -303,6 +304,7 @@ fn hand_over_request(sensitive: &[SensitiveFile], why: &str) -> ConfirmationRequ
     let spoken = spoken_list(paths().map(spoken_path));
     ConfirmationRequest {
         tool: RELAY.to_string(),
+        terms: Vec::new(),
         script: shown.join("\n"),
         matched_pattern: why.to_string(),
         summary: Summary::of(format!("handing {spoken} to a sub-agent"))

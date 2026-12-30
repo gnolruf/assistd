@@ -53,6 +53,15 @@ pub enum PlanVerdict {
     },
 }
 
+/// One thing a yes to a confirmation agrees to, such as the hosts a run may fetch from. The
+/// user must be shown all of it before a yes, with `values` never where a label stands.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConfirmTerm {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
+}
+
 /// Who raised an [`EventBody::ConfirmRequest`](crate::EventBody::ConfirmRequest).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "agent", rename_all = "snake_case")]

@@ -91,6 +91,7 @@ fn request(asked: AskedWindow<'_>) -> ConfirmationRequest {
     };
     ConfirmationRequest {
         tool: TOOL.to_owned(),
+        terms: Vec::new(),
         script: format!("{TOOL} {op} {id}"),
         matched_pattern: format!(
             "reads \"{title}\" and acts in it as you, outside the sandbox; a yes covers {reach}"

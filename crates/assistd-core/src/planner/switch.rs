@@ -171,6 +171,7 @@ pub(super) fn router_of(turn: &TurnContext) -> Result<&Arc<ConfirmRouter>, ToolE
 fn enter_request(reason: String) -> ConfirmationRequest {
     ConfirmationRequest {
         tool: ENTER_PLAN_MODE.to_string(),
+        terms: Vec::new(),
         script: reason,
         matched_pattern: ENTER_PROMPT.to_string(),
         summary: Summary::of("planning this before doing it"),

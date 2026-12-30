@@ -5,7 +5,7 @@ use chrono::{DateTime, NaiveDate};
 use serde_json::json;
 
 use super::*;
-use crate::task::{MAX_TASK_NAME_CHARS, MAX_TASK_PROMPT_BYTES};
+use crate::task::{MAX_APP_NAME_CHARS, MAX_TASK_NAME_CHARS, MAX_TASK_PROMPT_BYTES};
 
 fn request(body: RequestBody) -> Request {
     Request {
@@ -599,6 +599,7 @@ fn confirmation_and_status_event_cases() -> Vec<(Event, &'static str)> {
             event(EventBody::ConfirmRequest {
                 confirm_id: "c-abc".into(),
                 tool: "bash".into(),
+                terms: Vec::new(),
                 script: "rm -rf /tmp/foo".into(),
                 matched_pattern: "rm -rf".into(),
                 always_allow: Vec::new(),
@@ -610,17 +611,28 @@ fn confirmation_and_status_event_cases() -> Vec<(Event, &'static str)> {
             event(EventBody::ConfirmRequest {
                 confirm_id: "c-abc".into(),
                 tool: "bash".into(),
+                terms: vec![
+                    ConfirmTerm {
+                        label: "hosts".into(),
+                        values: vec!["example.org".into()],
+                    },
+                    ConfirmTerm {
+                        label: "apps".into(),
+                        values: Vec::new(),
+                    },
+                ],
                 script: "cargo build".into(),
                 matched_pattern: "not on the allowlist: cargo".into(),
                 always_allow: vec!["cargo".into()],
                 source: ConfirmSource::Main,
             }),
-            r#"{"id":"r","type":"confirm_request","confirm_id":"c-abc","tool":"bash","script":"cargo build","matched_pattern":"not on the allowlist: cargo","always_allow":["cargo"]}"#,
+            r#"{"id":"r","type":"confirm_request","confirm_id":"c-abc","tool":"bash","terms":[{"label":"hosts","values":["example.org"]},{"label":"apps"}],"script":"cargo build","matched_pattern":"not on the allowlist: cargo","always_allow":["cargo"]}"#,
         ),
         (
             event(EventBody::ConfirmRequest {
                 confirm_id: "c-abc".into(),
                 tool: "bash".into(),
+                terms: Vec::new(),
                 script: "curl example.com".into(),
                 matched_pattern: "not on the allowlist: curl".into(),
                 always_allow: Vec::new(),
@@ -635,6 +647,7 @@ fn confirmation_and_status_event_cases() -> Vec<(Event, &'static str)> {
             event(EventBody::ConfirmRequest {
                 confirm_id: "c-abc".into(),
                 tool: "web".into(),
+                terms: Vec::new(),
                 script: "web fetch https://example.com".into(),
                 matched_pattern: "fetches from example.com".into(),
                 always_allow: vec!["example.com".into()],
@@ -1392,17 +1405,20 @@ fn task_queue_event_cases() -> Vec<(Event, &'static str)> {
                             task_name: "fetch".to_string().try_into().unwrap(),
                             state: TaskRunState::NeedsInput,
                             started_at: DateTime::from_timestamp(1_793_887_200, 0),
-                            prompt: Some(PausedPrompt::Confirmation(PausedConfirmation {
-                                confirm_id: "c".into(),
-                                tool: "web".into(),
-                                script: "web fetch https://example.org/".into(),
-                                matched_pattern: "fetches from example.org".into(),
-                                allowance: TaskAllowance::web_host("example.org"),
-                                source: ConfirmSource::Task {
-                                    task: TaskId(5),
-                                    run: TaskRunId(8),
+                            prompt: Some(PausedPrompt::Confirmation(Box::new(
+                                PausedConfirmation {
+                                    confirm_id: "c".into(),
+                                    tool: "web".into(),
+                                    terms: Vec::new(),
+                                    script: "web fetch https://example.org/".into(),
+                                    matched_pattern: "fetches from example.org".into(),
+                                    allowance: TaskAllowance::web_host("example.org"),
+                                    source: ConfirmSource::Task {
+                                        task: TaskId(5),
+                                        run: TaskRunId(8),
+                                    },
                                 },
-                            })),
+                            ))),
                         },
                         QueueItem::Run {
                             run: TaskRunId(7),
@@ -1557,7 +1573,7 @@ fn task_run_states_match_pinned_wire_format() {
 }
 
 #[test]
-fn task_save_refuses_blank_names_oversized_prompts_and_kept_runs_out_of_range_at_parse() {
+fn task_save_refuses_malformed_names_oversized_prompts_and_kept_runs_out_of_range_at_parse() {
     let save = |name: &str, prompt: &str| {
         serde_json::to_string(&json!({
             "type": "task",
@@ -1571,6 +1587,14 @@ fn task_save_refuses_blank_names_oversized_prompts_and_kept_runs_out_of_range_at
 
     assert!(parse(save("   ", "hi")).is_err());
     assert!(parse(save(&"n".repeat(MAX_TASK_NAME_CHARS + 1), "hi")).is_err());
+    for name in ["x\nmode: manual", "x\u{2028}y", "x\u{202E}y"] {
+        assert!(parse(save(name, "hi")).is_err(), "{name:?} was taken");
+        assert!(
+            AppName::try_from(name.to_string()).is_err(),
+            "{name:?} was taken"
+        );
+    }
+    assert!(AppName::try_from("a".repeat(MAX_APP_NAME_CHARS + 1)).is_err());
     assert!(parse(save("digest", " \n ")).is_err());
     assert!(parse(save("digest", &"p".repeat(MAX_TASK_PROMPT_BYTES + 1))).is_err());
     for kept_runs in [0, MAX_KEPT_RUNS + 1] {

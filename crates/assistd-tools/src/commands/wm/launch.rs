@@ -92,6 +92,7 @@ impl Launches {
         let caution = launch.executable.caution();
         let request = || ConfirmationRequest {
             tool: site.tool.to_string(),
+            terms: Vec::new(),
             script: launch.command.as_str().to_string(),
             matched_pattern: format!(
                 "opens {} ({}) {} as you, outside the sandbox{}",

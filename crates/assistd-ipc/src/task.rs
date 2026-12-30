@@ -10,11 +10,15 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use assistd_utils::net::normalized_host_name;
+use assistd_utils::text::{collapse_whitespace, is_bidi_control, is_line_separator};
 
-use crate::{ConfirmSource, Handoff, PermissionMode, Question, QuestionAnswer};
+use crate::{ConfirmSource, ConfirmTerm, Handoff, PermissionMode, Question, QuestionAnswer};
 
 /// Longest task name accepted, in characters.
 pub const MAX_TASK_NAME_CHARS: usize = 80;
+
+/// Longest app name accepted, in characters.
+pub const MAX_APP_NAME_CHARS: usize = 80;
 
 /// Largest task prompt accepted, in bytes.
 pub const MAX_TASK_PROMPT_BYTES: usize = 16 * 1024;
@@ -62,6 +66,9 @@ pub enum TaskSpecError {
     #[error("task name is longer than {MAX_TASK_NAME_CHARS} characters")]
     NameTooLong,
 
+    #[error("task name holds a line break, a control character or a text-direction control")]
+    NameNotOneLine,
+
     #[error("task prompt is empty")]
     EmptyPrompt,
 
@@ -78,7 +85,8 @@ pub enum TaskSpecError {
     KeptRunsOutOfRange(u32),
 }
 
-/// A task's display name: trimmed, non-empty, at most [`MAX_TASK_NAME_CHARS`] characters.
+/// A task's display name: non-empty, at most [`MAX_TASK_NAME_CHARS`] characters, words one
+/// space apart, no character that breaks the line, reorders it or is a control character.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TaskName(String);
@@ -93,14 +101,17 @@ impl TryFrom<String> for TaskName {
     type Error = TaskSpecError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
+        if name.trim().contains(disrupts_line) {
+            return Err(TaskSpecError::NameNotOneLine);
+        }
+        let name = collapse_whitespace(&name);
+        if name.is_empty() {
             return Err(TaskSpecError::EmptyName);
         }
-        if trimmed.chars().count() > MAX_TASK_NAME_CHARS {
+        if name.chars().count() > MAX_TASK_NAME_CHARS {
             return Err(TaskSpecError::NameTooLong);
         }
-        Ok(Self(trimmed.to_string()))
+        Ok(Self(name))
     }
 }
 
@@ -182,7 +193,9 @@ impl fmt::Display for HostName {
     }
 }
 
-/// An app as `ui windows` names it: not blank, without control characters, in lowercase.
+/// An app as `ui windows` names it, in lowercase: non-empty, at most [`MAX_APP_NAME_CHARS`]
+/// characters, words one space apart, no character that breaks the line, reorders it or is
+/// a control character.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct AppName(String);
@@ -196,10 +209,12 @@ impl AppName {
 impl TryFrom<String> for AppName {
     type Error = TaskSpecError;
 
-    /// Trims and lowercases `app` before checking it.
     fn try_from(app: String) -> Result<Self, Self::Error> {
-        let name = app.trim().to_lowercase();
-        if name.is_empty() || name.contains(char::is_control) {
+        let name = collapse_whitespace(&app).to_lowercase();
+        if name.is_empty()
+            || name.chars().count() > MAX_APP_NAME_CHARS
+            || app.trim().contains(disrupts_line)
+        {
             return Err(TaskSpecError::NotAnApp(app));
         }
         Ok(Self(name))
@@ -560,7 +575,7 @@ pub struct TaskRunRecord {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PausedPrompt {
     /// Answered with [`crate::TaskRequest::Confirm`].
-    Confirmation(PausedConfirmation),
+    Confirmation(Box<PausedConfirmation>),
     /// Answered with [`crate::TaskRequest::Answer`].
     Questions {
         raise_id: String,
@@ -596,6 +611,9 @@ impl PausedPrompt {
 pub struct PausedConfirmation {
     pub confirm_id: String,
     pub tool: String,
+    /// What a yes agrees to besides the script.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<ConfirmTerm>,
     pub script: String,
     /// Why confirmation is needed, for display.
     pub matched_pattern: String,
@@ -786,4 +804,8 @@ fn default_cooldown_secs() -> u32 {
 
 fn default_debounce_secs() -> u32 {
     DEFAULT_PATH_DEBOUNCE_SECS
+}
+
+fn disrupts_line(c: char) -> bool {
+    c.is_control() || is_line_separator(c) || is_bidi_control(c)
 }
