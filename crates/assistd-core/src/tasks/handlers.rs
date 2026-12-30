@@ -7,7 +7,8 @@ use chrono::{DateTime, Local, Utc};
 use tracing::warn;
 
 use assistd_ipc::{
-    Event, EventBody, MAX_LISTED_RUNS, PermissionMode, TaskId, TaskRequest, TaskSpec, TaskTrigger,
+    Event, EventBody, MAX_LISTED_RUNS, PermissionMode, TaskAllowance, TaskId, TaskRequest,
+    TaskSpec, TaskTrigger,
 };
 use assistd_memory::TaskRecord;
 use assistd_tools::Answer;
@@ -60,12 +61,13 @@ impl TaskService {
                 prompt,
                 mode,
                 allowed_hosts,
+                allowed_apps,
                 feedback,
             } => {
                 let ask = super::plans::RefineAsk {
                     prompt,
                     mode,
-                    allowed_hosts,
+                    allowed: TaskAllowance::for_each_of(&allowed_hosts, &allowed_apps),
                     feedback,
                 };
                 self.handle_task_refine(id, ask, tx).await

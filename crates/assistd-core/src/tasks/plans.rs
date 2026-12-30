@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
-use assistd_ipc::{EventBody, HostName, PermissionMode, TaskPrompt};
+use assistd_ipc::{EventBody, PermissionMode, TaskAllowance, TaskPrompt};
 use assistd_llm::SlotHolder;
 
 use super::runs::task_system_prompt;
@@ -30,7 +30,7 @@ pub enum TaskPlanError {
 pub(super) struct RefineAsk {
     pub prompt: TaskPrompt,
     pub mode: PermissionMode,
-    pub allowed_hosts: Vec<HostName>,
+    pub allowed: Vec<TaskAllowance>,
     pub feedback: Option<String>,
 }
 
@@ -115,7 +115,7 @@ impl TaskService {
         let (session, plan_ask) = self.planning_session(ask.prompt, ask.feedback).await?;
         let permissions = WorkPermissions {
             mode: ask.mode,
-            allowed_hosts: ask.allowed_hosts,
+            allowed: ask.allowed,
         };
         let (llm_tx, mut planning_events) = mpsc::channel(EVENT_BUFFER);
         let planner = &self.deps.planner;

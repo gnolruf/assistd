@@ -2,8 +2,8 @@
 //! runs while the box waits.
 
 use assistd_ipc::{
-    HostName, ModeRecommendation, PermissionMode, Plan, PlannedAction, Request, RequestBody,
-    TaskPrompt, TaskRequest,
+    AppName, HostName, ModeRecommendation, PermissionMode, Plan, PlannedAction, Request,
+    RequestBody, TaskPrompt, TaskRequest,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -40,6 +40,7 @@ pub(crate) struct RefineNote {
 pub(super) struct RunPermissions<'a> {
     pub mode: PermissionMode,
     pub allowed_hosts: &'a [HostName],
+    pub allowed_apps: &'a [AppName],
 }
 
 impl PromptBox {
@@ -116,6 +117,7 @@ impl PromptBox {
                     prompt,
                     mode: permissions.mode,
                     allowed_hosts: permissions.allowed_hosts.to_vec(),
+                    allowed_apps: permissions.allowed_apps.to_vec(),
                     feedback: None,
                 }),
             )

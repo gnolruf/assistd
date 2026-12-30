@@ -2,7 +2,7 @@
 //! asked about first, and later reads its run's final reply as quoted data.
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
@@ -14,10 +14,11 @@ use uuid::Uuid;
 
 use assistd_ipc::task::MAX_TASK_NAME_CHARS;
 use assistd_ipc::{
-    ConfirmSource, HostName, PermissionMode, TaskName, TaskPrompt, TaskRunId, TaskRunState,
+    AppName, ConfirmSource, HostName, PermissionMode, TaskName, TaskPrompt, TaskRunId, TaskRunState,
 };
 use assistd_llm::ToolCall;
 use assistd_memory::{OneOffTask, SessionId, SessionTaskRun, TaskAuthor};
+use assistd_tools::policy::spoken_list;
 use assistd_tools::{
     Approval, ConfirmationRequest, Risk, Summary, Tool, ToolError, ToolOutput, TurnContext,
     Unattended,
@@ -45,7 +46,7 @@ const DESCRIPTION: &str = "Hand work to the background and return at once, where
      {\"action\": \"cancel\", \"run\": N} stops one.";
 
 const ACTION_PARAMETER: &str = "\"start\" queues a run and takes `name` and `brief`, with \
-     `mode` and `hosts` if wanted. \"list\" takes nothing else. \"result\" and \"cancel\" \
+     `mode`, `hosts` and `apps` if wanted. \"list\" takes nothing else. \"result\" and \"cancel\" \
      take `run`.";
 
 const NAME_PARAMETER: &str = "With \"start\": a few words naming the work, shown to the user.";
@@ -59,6 +60,10 @@ const MODE_PARAMETER: &str = "With \"start\": how the run's commands are approve
 
 const HOSTS_PARAMETER: &str = "With \"start\": the web hosts the run may fetch from without \
      asking, each a bare host name such as \"example.org\".";
+
+const APPS_PARAMETER: &str = "With \"start\": the apps in whose windows the run may read and \
+     act without asking, each named as `ui windows` shows it. An app the user approved for good \
+     counts only when it is listed here.";
 
 const RUN_PARAMETER: &str = "With \"result\" and \"cancel\": the run's number.";
 
@@ -105,6 +110,7 @@ struct Start {
     brief: String,
     mode: Option<PermissionMode>,
     hosts: Option<Vec<String>>,
+    apps: Option<Vec<String>>,
 }
 
 impl Start {
@@ -113,18 +119,15 @@ impl Start {
     fn task(self, turn: &TurnContext, session: SessionId) -> Result<OneOffTask, ToolError> {
         let name = TaskName::try_from(self.name).map_err(invalid("name"))?;
         let prompt = TaskPrompt::try_from(self.brief).map_err(invalid("brief"))?;
-        let allowed_hosts = self
-            .hosts
-            .unwrap_or_default()
-            .into_iter()
-            .map(|host| HostName::try_from(host).map_err(invalid("hosts")))
-            .collect::<Result<_, _>>()?;
+        let allowed_hosts = each_named::<HostName>(self.hosts, "hosts")?;
+        let allowed_apps = each_named::<AppName>(self.apps, "apps")?;
         let held = turn.permission_mode();
         Ok(OneOffTask {
             name,
             prompt,
             mode: self.mode.map_or(held, |asked| no_more_than(asked, held)),
             allowed_hosts,
+            allowed_apps,
             created_by: TaskAuthor::Agent,
             session,
             read_host: turn.chain_has_read_host(),
@@ -159,7 +162,7 @@ impl RelegateTool {
     ) -> Result<ToolOutput, ToolError> {
         let asked = start.mode;
         let task = start.task(turn, self.session())?;
-        if turn.ask(confirmation(&task)).await == Approval::Deny {
+        if turn.ask_explaining_no(confirmation(&task)).await == Approval::Deny {
             return Ok(ToolOutput::failed(DECLINED, Duration::ZERO));
         }
         let queued = queued_line(&task, asked);
@@ -333,6 +336,11 @@ impl Tool for RelegateTool {
                     "items": { "type": "string" },
                     "description": HOSTS_PARAMETER
                 },
+                "apps": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": APPS_PARAMETER
+                },
                 "run": { "type": "integer", "description": RUN_PARAMETER }
             },
             "required": ["action"]
@@ -389,30 +397,40 @@ pub(crate) fn result_call(run: TaskRunId) -> ToolCall {
 /// The prompt that asks the user whether `task` may be saved and queued, which no mode
 /// answers.
 fn confirmation(task: &OneOffTask) -> ConfirmationRequest {
-    let hosts = match task.allowed_hosts.as_slice() {
-        [] => "none".to_string(),
-        hosts => hosts
-            .iter()
-            .map(HostName::as_str)
-            .collect::<Vec<_>>()
-            .join(", "),
-    };
+    let hosts = listed_or_none(&task.allowed_hosts);
+    let apps = listed_or_none(&task.allowed_apps);
     let name = &task.name;
     ConfirmationRequest {
         tool: RELEGATE.to_owned(),
         script: format!(
-            "name: {name}\nmode: {}\nhosts: {hosts}\n\n{}",
+            "name: {name}\nmode: {}\nhosts: {hosts}\napps: {apps}\n\n{}",
             mode_named(task.mode),
             task.prompt.as_str()
         ),
         matched_pattern: ASKED_BECAUSE.to_owned(),
         summary: Summary::of(format!("a background run, {name},"))
-            .because("It works with no one watching."),
+            .because(spoken_reason(&task.allowed_apps)),
         always_allow: Vec::new(),
         risk: Risk::Elevated,
         unattended: Unattended::Never,
         source: ConfirmSource::Main,
     }
+}
+
+fn spoken_reason(apps: &[AppName]) -> String {
+    if apps.is_empty() {
+        return "It works with no one watching.".to_owned();
+    }
+    let apps = spoken_list(apps.iter().map(ToString::to_string));
+    format!("It works with no one watching, and may read and act in the windows of {apps}.")
+}
+
+fn listed_or_none<T: Display>(items: &[T]) -> String {
+    if items.is_empty() {
+        return "none".to_owned();
+    }
+    let items: Vec<_> = items.iter().map(ToString::to_string).collect();
+    items.join(", ")
 }
 
 /// What follows the run's number in the result of the call that queued `task`, saying so
@@ -449,8 +467,19 @@ fn no_such_run(run: TaskRunId) -> ToolOutput {
     )
 }
 
+fn each_named<T>(names: Option<Vec<String>>, argument: &'static str) -> Result<Vec<T>, ToolError>
+where
+    T: TryFrom<String, Error: Display>,
+{
+    names
+        .unwrap_or_default()
+        .into_iter()
+        .map(|name| T::try_from(name).map_err(invalid(argument)))
+        .collect()
+}
+
 /// The refusal of an argument `argument` that its type does not take.
-fn invalid<E: std::fmt::Display>(argument: &'static str) -> impl Fn(E) -> ToolError {
+fn invalid<E: Display>(argument: &'static str) -> impl Fn(E) -> ToolError {
     move |error| ToolError::InvalidArgs(format!("`{argument}`: {error}"))
 }
 

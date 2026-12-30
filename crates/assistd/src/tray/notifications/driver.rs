@@ -393,7 +393,7 @@ mod tests {
                             tool: "bash".into(),
                             script: "rm x".into(),
                             matched_pattern: "rm".into(),
-                            host: None,
+                            allowance: None,
                             source: assistd_ipc::ConfirmSource::Main,
                         })),
                         started_at: None,

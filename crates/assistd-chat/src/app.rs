@@ -10,7 +10,7 @@ use assistd_config::ConfigIssue;
 use assistd_ipc::{
     Attachment, ComponentReadiness, ConfirmSource, DocumentActivity, Event, Handoff, ImageMime,
     IpcClient, OfferedAgent, PausedConfirmation, PermissionMode, PresenceState, Request,
-    TaskQueueSnapshot, TaskRunId, TaskRunSummary, VoiceCaptureState,
+    TaskAllowance, TaskQueueSnapshot, TaskRunId, TaskRunSummary, VoiceCaptureState,
 };
 use assistd_utils::token_counter::TokenCounter;
 use chrono::{DateTime, Utc};
@@ -163,7 +163,7 @@ pub(super) enum ChatEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ConfirmChoice {
     Once,
-    /// Run, and stop asking for the request's `always_allow` names.
+    /// Run, and stop asking for what the request's `always` covers.
     Always,
     Deny,
     /// Deny, and send the agent the typed message; with none typed, only deny.
@@ -203,10 +203,25 @@ pub(super) struct ConfirmationRequest {
     pub script: String,
     /// Why the command needs confirmation, for display.
     pub matched_pattern: String,
-    /// What an "always" answer stops asking about; empty when that answer is not offered.
-    pub always_allow: Vec<String>,
+    /// What an "always" answer allows; `None` when that answer is not offered.
+    pub always: Option<AlwaysAllow>,
     /// The agent whose command it is.
     pub source: ConfirmSource,
+}
+
+/// What an "always" answer to a confirmation prompt allows from then on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AlwaysAllow {
+    /// These names, for every later turn.
+    ForGood(Vec<String>),
+    /// This, for the paused run's task alone.
+    ForTask(TaskAllowance),
+}
+
+impl AlwaysAllow {
+    pub(super) fn for_good(names: Vec<String>) -> Option<Self> {
+        (!names.is_empty()).then_some(Self::ForGood(names))
+    }
 }
 
 /// Where the answer to a confirmation prompt or a question goes.
@@ -214,7 +229,7 @@ pub(super) struct ConfirmationRequest {
 pub(super) enum AnswerTo {
     /// The active reply's query connection.
     Reply,
-    /// This paused task run, where a confirmation's "always" allows the host for its task.
+    /// This paused task run, where a confirmation's "always" allows the host or app for its task.
     TaskRun(TaskRunId),
 }
 
@@ -240,13 +255,14 @@ impl ConfirmationPrompt {
         Self::answered_to(confirm_id, request, AnswerTo::Reply)
     }
 
-    /// The prompt paused task run `run` waits on, offering "always" when it names a host.
+    /// The prompt paused task run `run` waits on, offering "always" when its task can
+    /// allow what it asks for.
     pub(super) fn for_task_run(run: TaskRunId, prompt: PausedConfirmation) -> Self {
         let request = ConfirmationRequest {
             tool: prompt.tool,
             script: prompt.script,
             matched_pattern: prompt.matched_pattern,
-            always_allow: prompt.host.into_iter().map(String::from).collect(),
+            always: prompt.allowance.map(AlwaysAllow::ForTask),
             source: prompt.source,
         };
         Self::answered_to(prompt.confirm_id, request, AnswerTo::TaskRun(run))
@@ -254,7 +270,7 @@ impl ConfirmationPrompt {
 
     /// Offers "always" only when the request names something to stop asking about.
     fn answered_to(confirm_id: String, request: ConfirmationRequest, answer_to: AnswerTo) -> Self {
-        let always = (!request.always_allow.is_empty()).then_some(ConfirmChoice::Always);
+        let always = request.always.is_some().then_some(ConfirmChoice::Always);
         let choices = [ConfirmChoice::Once]
             .into_iter()
             .chain(always)

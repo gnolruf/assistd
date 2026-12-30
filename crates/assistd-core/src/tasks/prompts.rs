@@ -1,6 +1,7 @@
 //! What paused task runs wait on the user for: the registries `TaskConfirm` and `TaskAnswer`
 //! answer, the parking that pauses a run, gives up its lane, and resumes it first in the
-//! queue, and the "always" answer that adds a web host to the task's allowed hosts.
+//! queue, and the "always" answer that adds a web host or an app to what the task
+//! allows.
 
 use std::collections::HashMap;
 use std::collections::hash_map::{Entry, OccupiedEntry};
@@ -13,10 +14,10 @@ use tokio::sync::oneshot;
 use tracing::{info, warn};
 
 use assistd_ipc::{
-    HostName, PausedConfirmation, PausedPrompt, Question, QuestionAnswer, TaskId, TaskRunId,
+    PausedConfirmation, PausedPrompt, Question, QuestionAnswer, TaskAllowance, TaskId, TaskRunId,
 };
 use assistd_memory::TaskRecord;
-use assistd_tools::{Answer, Approval, ConfirmationRequest, PromptParking, Unattended};
+use assistd_tools::{Answer, Approval, ConfirmationRequest, PromptParking};
 
 use super::run_lane::RunLane;
 use super::{FailedStep, TaskError, TaskService};
@@ -31,8 +32,8 @@ pub enum TaskPromptError {
     #[error("task run {0} is not waiting on questions {1}")]
     NotAsking(TaskRunId, String),
 
-    #[error("confirmation {0} offers no host to allow for the task")]
-    NoHost(String),
+    #[error("confirmation {0} offers nothing to allow for the task")]
+    NothingToAllow(String),
 }
 
 /// The prompt of one kind each paused task run waits on, with where its answer goes.
@@ -77,31 +78,31 @@ struct Waiting<W> {
 #[derive(Debug)]
 pub(super) struct ConfirmWait {
     task: TaskId,
-    /// The web host an "always" answer allows for the task.
-    host: Option<HostName>,
+    /// What an "always" answer allows for the task.
+    allowance: Option<TaskAllowance>,
     answer: oneshot::Sender<Answer>,
 }
 
 impl PausedRuns<ConfirmWait> {
     /// Answer confirmation `confirm_id`, which `run` must wait on, with `answer`; an
-    /// [`Approval::Always`] returns the host it allows, and is refused when none is offered.
+    /// [`Approval::Always`] returns what it allows, and is refused when nothing is offered.
     fn answer(
         &self,
         run: TaskRunId,
         confirm_id: &str,
         answer: Answer,
-    ) -> Result<Option<AllowedHost>, TaskPromptError> {
+    ) -> Result<Option<NewAllowance>, TaskPromptError> {
         let mut waiting = self.waiting.lock();
         let entry = waiting_on(&mut waiting, run, confirm_id)
             .ok_or_else(|| TaskPromptError::NotConfirming(run, confirm_id.to_string()))?;
         let confirm = &entry.get().answer_to;
-        let allowed = match (answer.approval(), &confirm.host) {
-            (Approval::Always, Some(host)) => Some(AllowedHost {
+        let allowed = match (answer.approval(), &confirm.allowance) {
+            (Approval::Always, Some(allowance)) => Some(NewAllowance {
                 task: confirm.task,
-                host: host.clone(),
+                allowance: allowance.clone(),
             }),
             (Approval::Always, None) => {
-                return Err(TaskPromptError::NoHost(confirm_id.to_string()));
+                return Err(TaskPromptError::NothingToAllow(confirm_id.to_string()));
             }
             (Approval::Once | Approval::Deny, _) => None,
         };
@@ -138,11 +139,11 @@ fn waiting_on<'runs, W>(
     }
 }
 
-/// A web host an "always" answer allows for the runs of `task`.
+/// What an "always" answer allows for the runs of `task`.
 #[derive(Debug)]
-struct AllowedHost {
+struct NewAllowance {
     task: TaskId,
-    host: HostName,
+    allowance: TaskAllowance,
 }
 
 /// A prompt registered in [`PausedRuns`], forgotten when dropped.
@@ -160,7 +161,7 @@ impl<W> Drop for RegisteredWait<'_, W> {
     }
 }
 
-/// Parks a task run's questions and the prompts its mode and hosts leave open: the run shows
+/// Parks a task run's questions and the prompts its mode and allowances leave open: the run shows
 /// as needing input and gives up its hold until the user answers, then waits first in the
 /// queue for a lane.
 #[derive(Debug)]
@@ -173,14 +174,11 @@ impl PromptParking for TaskRunParking {
     async fn park(&self, req: ConfirmationRequest) -> Answer {
         let (answer, answered) = oneshot::channel();
         let confirm_id = uuid::Uuid::new_v4().to_string();
-        let host = match &req.unattended {
-            Unattended::WebHost(host) => HostName::try_from(host.clone()).ok(),
-            _ => None,
-        };
+        let allowance = req.unattended.allowance();
         let lane = &self.lane;
         let wait = ConfirmWait {
             task: lane.task,
-            host: host.clone(),
+            allowance: allowance.clone(),
             answer,
         };
         let _registered = lane
@@ -198,7 +196,7 @@ impl PromptParking for TaskRunParking {
             tool: req.tool,
             script: req.script,
             matched_pattern: req.matched_pattern,
-            host,
+            allowance,
             source: req.source,
         });
         self.pause_until(prompt, answered)
@@ -292,9 +290,9 @@ impl TaskService {
         let Some(allowed) = self.confirms.answer(run, &confirm_id, answer)? else {
             return Ok(());
         };
-        let record = self.allow_task_host(allowed).await;
+        let record = self.allow_for_task(allowed).await;
         self.scheduler.reschedule();
-        let record = record.context("allowing the host for the task failed")?;
+        let record = record.context("saving what the task allows failed")?;
         self.send_tasks(id, record.into_iter().collect(), &tx).await;
         Ok(())
     }
@@ -308,18 +306,17 @@ impl TaskService {
         Ok(self.questions.answer(run, raise_id, answers)?)
     }
 
-    /// Add `allowed.host` to its task's allowed hosts, unless already there, and return
-    /// the task; `None` for a one-off task, whose only run holds the host already.
-    async fn allow_task_host(&self, allowed: AllowedHost) -> Result<Option<TaskRecord>, TaskError> {
+    /// Add `allowed` to what its task allows, unless already there, and return the task;
+    /// `None` for a one-off task, whose only run holds it already.
+    async fn allow_for_task(&self, allowed: NewAllowance) -> Result<Option<TaskRecord>, TaskError> {
         let _pass = self.scheduler.hold().await;
         let mut record = self.deps.store.get(allowed.task).await?;
         if record.one_off {
             return Ok(None);
         }
-        if record.spec.allowed_hosts.contains(&allowed.host) {
+        if !record.spec.allow(allowed.allowance) {
             return Ok(Some(record));
         }
-        record.spec.allowed_hosts.push(allowed.host);
         let saved = self.deps.store.save(Some(record.id), record.spec).await?;
         Ok(Some(saved))
     }

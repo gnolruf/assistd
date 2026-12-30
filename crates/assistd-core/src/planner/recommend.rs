@@ -2,17 +2,17 @@
 //! fewest of its actions to ask about.
 
 use assistd_ipc::{
-    ActionOutlook, HostName, ModeRecommendation, PermissionMode, Plan, PlannedAction,
+    ActionOutlook, ModeRecommendation, PermissionMode, Plan, PlannedAction, TaskAllowance,
 };
 use assistd_tools::ActionCheck;
 
 /// Among Manual, Accept edits and, when `auto_offered`, Auto, the first under which the fewest
-/// of `plan`'s actions would ask, with web fetches from `allowed_hosts` unasked. Blocks on the
+/// of `plan`'s actions would ask, with what `allowed` covers unasked. Blocks on the
 /// filesystem.
 pub(super) fn recommended_mode(
     plan: &Plan,
     checks: &ActionCheck,
-    allowed_hosts: &[HostName],
+    allowed: &[TaskAllowance],
     auto_offered: bool,
 ) -> ModeRecommendation {
     let mut actions: Vec<&PlannedAction> = Vec::new();
@@ -24,7 +24,7 @@ pub(super) fn recommended_mode(
     let asking = |mode: PermissionMode| -> Vec<PlannedAction> {
         actions
             .iter()
-            .filter(|action| checks.outlook(action, mode, allowed_hosts) == ActionOutlook::Asks)
+            .filter(|action| checks.outlook(action, mode, allowed) == ActionOutlook::Asks)
             .map(|action| (*action).clone())
             .collect()
     };

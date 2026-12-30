@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use assistd_ipc::{
-    Attachment, HostName, ModeRecommendation, PermissionMode, Plan, TaskPrompt, TaskSpecError,
+    Attachment, ModeRecommendation, PermissionMode, Plan, TaskAllowance, TaskPrompt, TaskSpecError,
 };
 use assistd_llm::{
     LlmBackend, LlmError, LlmEvent, LlmResult, SlotHolder, StepOutcome, ToolCall,
@@ -146,8 +146,8 @@ impl Default for PlanningTools {
 #[derive(Debug, Clone, Default)]
 pub struct WorkPermissions {
     pub mode: PermissionMode,
-    /// Hosts it fetches from unasked, on top of the approved hosts.
-    pub allowed_hosts: Vec<HostName>,
+    /// What it does unasked, on top of what the mode and the standing approvals cover.
+    pub allowed: Vec<TaskAllowance>,
 }
 
 /// Runs planning turns. Every ask for confirmation in one is refused without prompting, so it
@@ -255,13 +255,13 @@ impl Planner {
         .await?;
         let (prompt, draft) = draft.into_parts();
         let prompt = TaskPrompt::try_from(prompt)?;
-        let checks = self.tools.checks.clone();
+        let checks = self.tools.checks.for_task_run();
         let tools = self.catalog.snapshot();
         let auto_offered = self.auto_offered;
         let (plan, recommended) = on_blocking_pool(move || {
             let plan = draft.into_plan(&checks, &tools, &permissions);
-            let hosts = &permissions.allowed_hosts;
-            let recommended = recommended_mode(&plan, &checks, hosts, auto_offered);
+            let allowed = &permissions.allowed;
+            let recommended = recommended_mode(&plan, &checks, allowed, auto_offered);
             (plan, recommended)
         })
         .await;

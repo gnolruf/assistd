@@ -5,8 +5,8 @@
 use std::time::Instant;
 
 use assistd_ipc::{
-    ConfirmSource, DocumentActivity, PermissionMode, PresenceState, TaskRunState, TurnStats,
-    VoiceCaptureState,
+    ConfirmSource, DocumentActivity, PermissionMode, PresenceState, TaskAllowance, TaskRunState,
+    TurnStats, VoiceCaptureState,
 };
 use assistd_utils::terminal_text::escape_controls_single_line;
 use chrono::{DateTime, Utc};
@@ -19,8 +19,8 @@ use ratatui_image::StatefulImage;
 use textwrap::core::display_width;
 
 use super::app::{
-    AnswerTo, App, BranchListEntry, ChatMode, ConfirmChoice, ConfirmationPrompt, Panel,
-    ResumePicker, ResumeTab, Suggestion,
+    AlwaysAllow, App, BranchListEntry, ChatMode, ConfirmChoice, ConfirmationPrompt,
+    ConfirmationRequest, Panel, ResumePicker, ResumeTab, Suggestion,
 };
 use super::chip::ChipStyles;
 use super::choice_list::ChoiceList;
@@ -546,7 +546,7 @@ fn confirm_choice_rows(
 ) -> Vec<Line<'static>> {
     choice_rows(&prompt.choices, width, theme, |choice| match choice {
         ConfirmChoice::Once => "Yes".to_string(),
-        ConfirmChoice::Always => always_label(prompt),
+        ConfirmChoice::Always => always_label(&prompt.request),
         ConfirmChoice::Deny => "No (Esc)".to_string(),
         ConfirmChoice::Tell => typed_label(
             prompt.choices.typed(),
@@ -594,17 +594,23 @@ fn typed_label(typed: &str, lead: &str, placeholder: &str) -> String {
 
 /// What the "always" choice stops asking about, in the terms of the tool
 /// that asked; for a paused task run, only its task stops asking.
-fn always_label(prompt: &ConfirmationPrompt) -> String {
-    let request = &prompt.request;
-    let names = request
-        .always_allow
-        .iter()
-        .map(|name| escape_controls_single_line(name))
-        .collect::<Vec<_>>()
-        .join(", ");
-    if matches!(prompt.answer_to, AnswerTo::TaskRun(_)) {
-        return format!("Yes, and allow fetches from {names} for this task");
-    }
+fn always_label(request: &ConfirmationRequest) -> String {
+    let names = match &request.always {
+        None => return "Yes".to_string(),
+        Some(AlwaysAllow::ForTask(TaskAllowance::WebHost { host })) => {
+            return format!("Yes, and allow fetches from {host} for this task");
+        }
+        Some(AlwaysAllow::ForTask(TaskAllowance::AppWindows { app })) => {
+            return format!(
+                "Yes, and allow reading and acting in every window of {app} for this task"
+            );
+        }
+        Some(AlwaysAllow::ForGood(names)) => names
+            .iter()
+            .map(|name| escape_controls_single_line(name))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
     match request.tool.as_str() {
         "web" => format!("Yes, allow all fetches from {names}"),
         tool if tool.starts_with("mcp__") => format!("Yes, always allow {names}"),
@@ -943,7 +949,6 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::app::ConfirmationRequest;
 
     fn confirmation_prompt(script: &str) -> ConfirmationPrompt {
         ConfirmationPrompt::new(
@@ -952,7 +957,7 @@ mod tests {
                 tool: "bash".into(),
                 script: script.into(),
                 matched_pattern: "rm -rf".into(),
-                always_allow: Vec::new(),
+                always: None,
                 source: ConfirmSource::Main,
             },
         )

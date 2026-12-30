@@ -43,7 +43,11 @@ Beside it the agent has the commands that read the files it is handed, and
 - **Prompts.** `ui` acts as you, outside the sandbox. You are asked before the
   agent first reads an app's windows, and the prompt shows the agent's task.
   A yes covers every window of that app until the agent has answered; "always"
-  saves the app.
+  saves the app. In a run of a saved task it does not count: the run works
+  in the apps the task's Allowed apps row in `/tasks` names, and pauses to ask
+  about any other, where "always" adds the app to that row. A no holds until
+  the turn or run ends: no agent in it asks about that app again unless you
+  answer a question it raises or change the permission mode.
 - **How it works.** Its prompt has it read a window before it acts, act only
   on what the reading listed, and read again after each action. On Sway and
   i3, with a model that takes images, it can also look at one window as an image and
@@ -541,8 +545,10 @@ a name, and the daemon saves them as a one-off task, queues its run and
 returns to the conversation at once.
 
 You are asked before anything is queued, in every permission mode. The prompt
-shows the run's name, its brief, the permission mode it will work under and
-the web hosts it may fetch from without asking. The mode is the turn's own
+shows the run's name, its brief, the permission mode it will work under, the
+web hosts it may fetch from and the apps whose windows it may read and act in
+without asking. An app you approved for good counts only if it is listed
+there; in any other the run pauses until you answer. The mode is the turn's own
 unless the model asks for a lower one; a run never gets a higher mode than
 the turn that started it.
 

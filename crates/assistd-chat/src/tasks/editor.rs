@@ -1,11 +1,10 @@
-//! The task editor: a task's name, prompt, agent, permission mode, allowed hosts, announce
-//! flag, kept runs, triggers and enabled flag, saved through the daemon, which checks each
-//! trigger as written.
+//! The task editor: a form over a task's settings and triggers, saved through the daemon,
+//! which checks each trigger as written.
 
 use assistd_config::ListItem;
 use assistd_ipc::{
-    Handoff, HostName, KeptRuns, ModeRecommendation, PermissionMode, Plan, Request, RequestBody,
-    TaskId, TaskName, TaskPrompt, TaskRequest, TaskSpec, TaskTrigger,
+    AppName, Handoff, HostName, KeptRuns, ModeRecommendation, PermissionMode, Plan, Request,
+    RequestBody, TaskId, TaskName, TaskPrompt, TaskRequest, TaskSpec, TaskSpecError, TaskTrigger,
 };
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -26,6 +25,7 @@ pub(crate) enum EditorRow {
     Agent,
     Mode,
     Hosts,
+    Apps,
     Announce,
     KeptRuns,
     Enabled,
@@ -64,6 +64,7 @@ pub(crate) enum EditorMode {
     KeptRuns(TextEditor),
     Prompt(PromptBox),
     Hosts(ListEditor),
+    Apps(ListEditor),
     Trigger(Box<TriggerForm>),
     /// Leaving with unsaved changes: asking whether to save or drop them.
     Unsaved,
@@ -75,6 +76,11 @@ pub(crate) enum EditorMode {
     ConfirmDelete,
     /// Asking whether to remove the trigger in this row of the triggers.
     ConfirmRemoveTrigger(usize),
+}
+
+enum ListBox {
+    Open,
+    Closed,
 }
 
 /// What an editor key asks of the panel.
@@ -95,6 +101,7 @@ pub(crate) struct TaskEditor {
     agent: Option<String>,
     permission: PermissionMode,
     hosts: Vec<HostName>,
+    apps: Vec<AppName>,
     offers: RunOffers,
     announce: bool,
     /// `None` keeps the daemon's configured default.
@@ -119,6 +126,7 @@ impl TaskEditor {
             agent: None,
             permission: PermissionMode::Manual,
             hosts: Vec::new(),
+            apps: Vec::new(),
             offers,
             announce: false,
             kept_runs: None,
@@ -177,6 +185,10 @@ impl TaskEditor {
         &self.hosts
     }
 
+    pub(crate) fn apps(&self) -> &[AppName] {
+        &self.apps
+    }
+
     pub(crate) fn announce(&self) -> bool {
         self.announce
     }
@@ -216,6 +228,7 @@ impl TaskEditor {
             EditorRow::Agent,
             EditorRow::Mode,
             EditorRow::Hosts,
+            EditorRow::Apps,
             EditorRow::Announce,
             EditorRow::KeptRuns,
             EditorRow::Enabled,
@@ -236,6 +249,7 @@ impl TaskEditor {
                     || self.handoff() != spec.handoff
                     || self.permission != spec.mode
                     || self.hosts != spec.allowed_hosts
+                    || self.apps != spec.allowed_apps
                     || self.announce != spec.announce
                     || self.kept_runs != spec.kept_runs
                     || self.enabled != spec.enabled
@@ -247,6 +261,7 @@ impl TaskEditor {
                     || self.agent.is_some()
                     || self.permission != PermissionMode::Manual
                     || !self.hosts.is_empty()
+                    || !self.apps.is_empty()
                     || self.announce
                     || self.kept_runs.is_some()
                     || !self.triggers.is_empty()
@@ -361,6 +376,7 @@ impl TaskEditor {
         self.agent = spec.handoff.as_ref().map(|handoff| handoff.agent.clone());
         self.permission = spec.mode;
         self.hosts.clone_from(&spec.allowed_hosts);
+        self.apps.clone_from(&spec.allowed_apps);
         self.announce = spec.announce;
         self.kept_runs = spec.kept_runs;
         self.enabled = spec.enabled;
@@ -410,6 +426,7 @@ impl TaskEditor {
                 let permissions = RunPermissions {
                     mode: self.permission,
                     allowed_hosts: &self.hosts,
+                    allowed_apps: &self.apps,
                 };
                 match prompt.on_key(ev, permissions, outbox) {
                     Ok(EditAction::Apply) => {
@@ -422,9 +439,14 @@ impl TaskEditor {
                 }
             }
             EditorMode::Hosts(list) => {
-                let entries = host_values(&self.hosts);
-                let action = list.on_key(ev, &entries);
-                self.apply_host_action(action);
+                let action = list.on_key(ev, &list_values(&self.hosts));
+                let applied = apply_list_action(action, &mut self.hosts, list);
+                self.finish_list_key(applied);
+            }
+            EditorMode::Apps(list) => {
+                let action = list.on_key(ev, &list_values(&self.apps));
+                let applied = apply_list_action(action, &mut self.apps, list);
+                self.finish_list_key(applied);
             }
             EditorMode::Trigger(form) => match form.on_key(ev) {
                 FormAction::Apply(trigger) => {
@@ -532,6 +554,7 @@ impl TaskEditor {
             }
             EditorRow::Agent | EditorRow::Mode => {}
             EditorRow::Hosts => self.mode = EditorMode::Hosts(ListEditor::new(ListItem::Text)),
+            EditorRow::Apps => self.mode = EditorMode::Apps(ListEditor::new(ListItem::Text)),
             EditorRow::Announce => self.announce = !self.announce,
             EditorRow::KeptRuns => {
                 let shown = self.kept_runs.map(|count| count.to_string());
@@ -574,50 +597,22 @@ impl TaskEditor {
 
     /// The allowed hosts as the list box's entries.
     pub(crate) fn host_entries(&self) -> Vec<toml::Value> {
-        host_values(&self.hosts)
+        list_values(&self.hosts)
     }
 
-    fn apply_host_action(&mut self, action: ListAction) {
-        match action {
-            ListAction::Pending => {}
-            ListAction::Close => {
+    pub(crate) fn app_entries(&self) -> Vec<toml::Value> {
+        list_values(&self.apps)
+    }
+
+    fn finish_list_key(&mut self, applied: Result<ListBox, String>) {
+        self.error = match applied {
+            Ok(ListBox::Open) => None,
+            Ok(ListBox::Closed) => {
                 self.mode = EditorMode::Browse;
-                self.error = None;
+                None
             }
-            ListAction::Store { index, value } => match self.place_host(index, &value) {
-                Ok(()) => {
-                    self.error = None;
-                    if let EditorMode::Hosts(list) = &mut self.mode {
-                        list.close_entry();
-                    }
-                }
-                Err(reason) => self.error = Some(reason),
-            },
-            ListAction::Delete(index) => {
-                self.hosts.remove(index);
-            }
-            ListAction::Refused(reason) => self.error = Some(reason),
-        }
-    }
-
-    /// Put the host `value` names at `index`, appending when `index` is the host count;
-    /// refuses a value that names no host or one listed elsewhere.
-    fn place_host(&mut self, index: usize, value: &toml::Value) -> Result<(), String> {
-        let text = value.as_str().unwrap_or_default().to_string();
-        let host = HostName::try_from(text).map_err(|e| e.to_string())?;
-        let listed_elsewhere = self
-            .hosts
-            .iter()
-            .enumerate()
-            .any(|(at, listed)| at != index && *listed == host);
-        if listed_elsewhere {
-            return Err(format!("{} is already allowed", host.as_str()));
-        }
-        match self.hosts.get_mut(index) {
-            Some(slot) => *slot = host,
-            None => self.hosts.push(host),
-        }
-        Ok(())
+            Err(reason) => Some(reason),
+        };
     }
 
     /// Put `trigger` in row `replaces`, or after the others, and send it to be checked.
@@ -666,6 +661,7 @@ impl TaskEditor {
             enabled: self.enabled,
             mode: self.permission,
             allowed_hosts: self.hosts.clone(),
+            allowed_apps: self.apps.clone(),
             announce: self.announce,
             kept_runs: self.kept_runs,
             handoff: self.handoff(),
@@ -696,11 +692,56 @@ pub(super) fn confirmation(ev: KeyEvent) -> Option<bool> {
     }
 }
 
-fn host_values(hosts: &[HostName]) -> Vec<toml::Value> {
-    hosts
+fn list_values<T: ToString>(listed: &[T]) -> Vec<toml::Value> {
+    listed
         .iter()
-        .map(|host| toml::Value::from(host.as_str()))
+        .map(|entry| toml::Value::from(entry.to_string()))
         .collect()
+}
+
+fn apply_list_action<T>(
+    action: ListAction,
+    listed: &mut Vec<T>,
+    list: &mut ListEditor,
+) -> Result<ListBox, String>
+where
+    T: TryFrom<String, Error = TaskSpecError> + PartialEq + ToString,
+{
+    match action {
+        ListAction::Pending => {}
+        ListAction::Close => return Ok(ListBox::Closed),
+        ListAction::Store { index, value } => {
+            place_name(listed, index, &value)?;
+            list.close_entry();
+        }
+        ListAction::Delete(index) => {
+            listed.remove(index);
+        }
+        ListAction::Refused(reason) => return Err(reason),
+    }
+    Ok(ListBox::Open)
+}
+
+/// Put the name `value` holds at `index`, appending when `index` is the count; refuses a
+/// value that is no such name or is listed elsewhere.
+fn place_name<T>(listed: &mut Vec<T>, index: usize, value: &toml::Value) -> Result<(), String>
+where
+    T: TryFrom<String, Error = TaskSpecError> + PartialEq + ToString,
+{
+    let text = value.as_str().unwrap_or_default().to_string();
+    let name = T::try_from(text).map_err(|e| e.to_string())?;
+    let listed_elsewhere = listed
+        .iter()
+        .enumerate()
+        .any(|(at, other)| at != index && *other == name);
+    if listed_elsewhere {
+        return Err(format!("{} is already allowed", name.to_string()));
+    }
+    match listed.get_mut(index) {
+        Some(slot) => *slot = name,
+        None => listed.push(name),
+    }
+    Ok(())
 }
 
 /// A row for `trigger` of task `task`, its check sent through `outbox`.

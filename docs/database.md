@@ -210,6 +210,7 @@ erDiagram
         int next_fire_at "NULL until computed, or when nothing is due"
         int mode "0 manual, 1 accept edits, 2 auto"
         text allowed_hosts "JSON array"
+        text allowed_apps "JSON array"
         int announce
         int kept_runs "NULL keeps the configured default"
         text agent "the sub-agent each run is handed to, NULL for none"

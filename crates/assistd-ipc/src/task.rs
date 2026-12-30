@@ -53,7 +53,7 @@ impl fmt::Display for TaskRunId {
     }
 }
 
-/// Why a [`TaskName`] or [`TaskPrompt`] was refused.
+/// Why part of a [`TaskSpec`] was refused.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum TaskSpecError {
     #[error("task name is empty")]
@@ -70,6 +70,9 @@ pub enum TaskSpecError {
 
     #[error("{0:?} is not a host name")]
     NotAHost(String),
+
+    #[error("{0:?} is not an app name")]
+    NotAnApp(String),
 
     #[error("a task keeps 1 to {MAX_KEPT_RUNS} finished runs, not {0}")]
     KeptRunsOutOfRange(u32),
@@ -179,6 +182,93 @@ impl fmt::Display for HostName {
     }
 }
 
+/// An app as `ui windows` names it: not blank, without control characters, in lowercase.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct AppName(String);
+
+impl AppName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for AppName {
+    type Error = TaskSpecError;
+
+    /// Trims and lowercases `app` before checking it.
+    fn try_from(app: String) -> Result<Self, Self::Error> {
+        let name = app.trim().to_lowercase();
+        if name.is_empty() || name.contains(char::is_control) {
+            return Err(TaskSpecError::NotAnApp(app));
+        }
+        Ok(Self(name))
+    }
+}
+
+impl From<AppName> for String {
+    fn from(app: AppName) -> Self {
+        app.0
+    }
+}
+
+impl fmt::Display for AppName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&self.0)
+    }
+}
+
+/// Something a task lets its runs do without asking, whatever their mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TaskAllowance {
+    /// Fetch from `host` over the web.
+    WebHost { host: HostName },
+    /// Read and act in the windows of `app`.
+    AppWindows { app: AppName },
+}
+
+impl TaskAllowance {
+    pub fn for_each_of(hosts: &[HostName], apps: &[AppName]) -> Vec<Self> {
+        let hosts = hosts.iter().cloned().map(|host| Self::WebHost { host });
+        let apps = apps.iter().cloned().map(|app| Self::AppWindows { app });
+        hosts.chain(apps).collect()
+    }
+
+    /// The allowance that lets `action` run unasked; `None` when a task can hold none for it.
+    pub fn covering(action: &PlannedAction) -> Option<Self> {
+        match action {
+            PlannedAction::WebHost { host } => Self::web_host(host),
+            PlannedAction::AppWindows { app } => Self::app_windows(app),
+            PlannedAction::Program { .. }
+            | PlannedAction::McpTool { .. }
+            | PlannedAction::App { .. }
+            | PlannedAction::Write { .. } => None,
+        }
+    }
+
+    /// Fetches from `host`; `None` when it is no host name.
+    pub fn web_host(host: &str) -> Option<Self> {
+        let host = HostName::try_from(host.to_string()).ok()?;
+        Some(Self::WebHost { host })
+    }
+
+    /// Work in the windows of `app`; `None` when it is no app name.
+    pub fn app_windows(app: &str) -> Option<Self> {
+        let app = AppName::try_from(app.to_string()).ok()?;
+        Some(Self::AppWindows { app })
+    }
+}
+
+impl fmt::Display for TaskAllowance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WebHost { host } => host.fmt(f),
+            Self::AppWindows { app } => app.fmt(f),
+        }
+    }
+}
+
 /// How many finished runs a task keeps, `1..=`[`MAX_KEPT_RUNS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
@@ -227,6 +317,10 @@ pub struct TaskSpec {
     /// Hosts a run's `web` fetches from without asking, on top of the approved hosts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_hosts: Vec<HostName>,
+    /// Apps in whose windows a run's `ui` reads and acts without asking; an app approved for
+    /// good is not among them unless listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_apps: Vec<AppName>,
     /// Speak a successful run's final reply and show it as a notification, as a chat reply is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub announce: bool,
@@ -237,6 +331,25 @@ pub struct TaskSpec {
     /// at save when the daemon offers no such sub-agent or it is handed files it does not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<Handoff>,
+}
+
+impl TaskSpec {
+    /// What a run may do without asking, whatever the task's mode.
+    pub fn allowances(&self) -> Vec<TaskAllowance> {
+        TaskAllowance::for_each_of(&self.allowed_hosts, &self.allowed_apps)
+    }
+
+    /// Add `allowance` to the task's lists; `false` when it was there already.
+    pub fn allow(&mut self, allowance: TaskAllowance) -> bool {
+        if self.allowances().contains(&allowance) {
+            return false;
+        }
+        match allowance {
+            TaskAllowance::WebHost { host } => self.allowed_hosts.push(host),
+            TaskAllowance::AppWindows { app } => self.allowed_apps.push(app),
+        }
+        true
+    }
 }
 
 /// A condition that starts a run of its task.
@@ -486,10 +599,10 @@ pub struct PausedConfirmation {
     pub script: String,
     /// Why confirmation is needed, for display.
     pub matched_pattern: String,
-    /// The web host an "always" answer adds to the task's allowed hosts; `None` when the
-    /// prompt offers no such answer.
+    /// What an "always" answer lets the task's runs do from then on; `None` when the prompt
+    /// offers no such answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<HostName>,
+    pub allowance: Option<TaskAllowance>,
     /// Which agent of the run asked.
     #[serde(default, skip_serializing_if = "ConfirmSource::is_main")]
     pub source: ConfirmSource,
@@ -626,8 +739,8 @@ pub enum TaskRequest {
         run: TaskRunId,
         confirm_id: String,
         allow: bool,
-        /// With `allow`, also add the prompt's [`PausedConfirmation::host`] to the task's allowed
-        /// hosts, emitting the updated `Task` before `Done`; errors when it has none.
+        /// With `allow`, also add the prompt's [`PausedConfirmation::allowance`] to the task,
+        /// emitting the updated `Task` before `Done`; errors when it has none.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         always: bool,
         /// Words for the agent whose command this is, shown in the command's result. A
@@ -643,8 +756,8 @@ pub enum TaskRequest {
         answers: Vec<QuestionAnswer>,
     },
     /// Explore task prompt `prompt` on a backend of its own and rewrite it as a brief for
-    /// an unattended run under `mode` and `allowed_hosts`, or with `feedback` revise the last
-    /// rewrite of it; a new refine ends the previous one. Emits `TaskRefined`, then
+    /// an unattended run under `mode`, `allowed_hosts` and `allowed_apps`, or with `feedback`
+    /// revise the last rewrite of it; a new refine ends the previous one. Emits `TaskRefined`, then
     /// `Done`. Saves nothing. Errors when `mode` is Auto and the daemon does not allow it, or
     /// `feedback` is given and the last refine was not of `prompt`.
     Refine {
@@ -653,6 +766,8 @@ pub enum TaskRequest {
         mode: PermissionMode,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allowed_hosts: Vec<HostName>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allowed_apps: Vec<AppName>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feedback: Option<String>,
     },

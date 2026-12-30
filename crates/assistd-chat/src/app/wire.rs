@@ -12,7 +12,7 @@ use assistd_utils::time::saturating_millis;
 use super::super::output::PromptImage;
 use super::super::ui::turn_summary;
 use super::{
-    ActiveReply, AnswerTo, App, BranchListEntry, BranchOp, ChatEvent, ChatMode,
+    ActiveReply, AlwaysAllow, AnswerTo, App, BranchListEntry, BranchOp, ChatEvent, ChatMode,
     ConfirmationRequest, MessageWithImages, OWN_TURN_MEMORY, QueuedTranscription, WakeWordStream,
     WireStream,
 };
@@ -302,7 +302,7 @@ impl App {
                     tool,
                     script,
                     matched_pattern,
-                    always_allow,
+                    always: AlwaysAllow::for_good(always_allow),
                     source,
                 },
             ),

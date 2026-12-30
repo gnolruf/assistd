@@ -12,7 +12,7 @@ use serde_json::Value;
 use tracing::{debug, info, warn};
 
 use assistd_llm::{LlmError, LlmEvent, ToolCall, ToolResultPayload};
-use assistd_tools::{ToolError, ToolOutput, ToolRegistry, TurnContext};
+use assistd_tools::{Decline, ToolError, ToolOutput, ToolRegistry, TurnContext};
 use assistd_utils::text::panic_message;
 
 use super::Agent;
@@ -20,6 +20,16 @@ use super::run::Turn;
 
 /// Leads what the user said when declining a prompt, in the declined call's result.
 const DECLINED_WITH_MESSAGE: &str = "The user declined and said: ";
+
+const DECLINE_STANDS: &str = "The user declined this. It stays declined for every agent, a \
+     continued one included, until the user's next message, and asking again in any form is \
+     refused without asking them. Do what does not need it. If nothing is left to do, stop and \
+     say that the user declined it.";
+
+const DECLINE_STANDS_FOR_SUB_AGENT: &str = "The user declined something a sub-agent asked for \
+     during this call. It stays declined for every agent until the user's next message. Do not \
+     hand out or continue work that needs it, and do not do it another way: say what was not \
+     done and that the user declined it.";
 
 impl Agent {
     /// Announce the step's calls and dispatch each in order, answering any left unrun after
@@ -88,7 +98,7 @@ impl Agent {
             );
             (cut_off_tool_result(call, left_to_resume.as_deref()), false)
         });
-        let result = quoting_decline_messages(result, turn.context.take_decline_messages());
+        let result = telling_declines(result, turn.context.take_declines());
         let cancelled_mid_dispatch = turn.cancel.is_cancelled();
         (
             send_tool_result(turn, call, result, read_host).await,
@@ -158,14 +168,20 @@ async fn send_tool_result(
     payload
 }
 
-/// `result` followed by what the user said when declining the call's prompts.
-fn quoting_decline_messages(mut result: ToolOutput, messages: Vec<String>) -> ToolOutput {
-    for message in messages {
+/// `result` followed by what the agent is told of the call's denied prompts.
+fn telling_declines(mut result: ToolOutput, declines: Vec<Decline>) -> ToolOutput {
+    for decline in declines {
         if !result.output.ends_with('\n') {
             result.output.push('\n');
         }
-        result.output.push_str(DECLINED_WITH_MESSAGE);
-        result.output.push_str(&message);
+        match decline {
+            Decline::Said(message) => {
+                result.output.push_str(DECLINED_WITH_MESSAGE);
+                result.output.push_str(&message);
+            }
+            Decline::Stands => result.output.push_str(DECLINE_STANDS),
+            Decline::StandsForSubAgent => result.output.push_str(DECLINE_STANDS_FOR_SUB_AGENT),
+        }
     }
     result
 }

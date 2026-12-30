@@ -208,7 +208,7 @@ pub(super) fn anticipated(
         .into_iter()
         .map(|action| AnticipatedAction {
             problem: checks.problem(&action, tools),
-            outlook: checks.outlook(&action, permissions.mode, &permissions.allowed_hosts),
+            outlook: checks.outlook(&action, permissions.mode, &permissions.allowed),
             action,
         })
         .collect()

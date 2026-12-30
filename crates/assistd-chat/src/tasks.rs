@@ -561,7 +561,7 @@ impl TasksPanel {
                 return;
             }
             PendingOp::Confirm => {
-                self.message = Some(Message::Info("host allowed for the task".into()));
+                self.message = Some(Message::Info("allowed for the task".into()));
             }
             _ => {}
         }

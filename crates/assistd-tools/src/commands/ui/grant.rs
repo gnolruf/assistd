@@ -53,9 +53,9 @@ impl AppGrants {
         }
     }
 
-    /// Whether the agent of `turn` may read and act in `asked`: its app was granted to it
-    /// earlier in the turn or approved for good, or the user grants it now, for every window
-    /// of the app until the turn ends. An app with no name is asked about every time.
+    /// Whether the agent of `turn` may read and act in `asked`, asking the user when its app
+    /// is not granted yet; a grant covers the app's windows until the turn ends. An app with no
+    /// name is asked about every time, and an approval for good does not count in a task run.
     pub(super) async fn granted(&self, turn: &TurnContext, asked: AskedWindow<'_>) -> bool {
         let Some(app) = asked.app else {
             return self.approved.confirm_once(turn, request(asked)).await;
@@ -63,7 +63,11 @@ impl AppGrants {
         if turn.granted_apps().holds(app) {
             return true;
         }
-        let granted = self.approved.confirm(turn, app, || request(asked)).await;
+        let granted = if turn.task_run().is_some() {
+            self.approved.confirm_once(turn, request(asked)).await
+        } else {
+            self.approved.confirm(turn, app, || request(asked)).await
+        };
         if granted {
             turn.granted_apps().grant(app);
         }
@@ -101,8 +105,12 @@ fn request(asked: AskedWindow<'_>) -> ConfirmationRequest {
 
 #[cfg(test)]
 mod tests {
+    use assistd_ipc::{PermissionMode, TaskAllowance, TaskId, TaskRunId};
+
     use super::*;
     use crate::commands::RecordingGate;
+    use crate::commands::test_support::RecordingParking;
+    use crate::policy::{Approval, ConfirmRouter, IpcConfirmationGate, OpenPrompts};
 
     fn asked<'a>(app: Option<&'a str>, title: &'a str) -> AskedWindow<'a> {
         AskedWindow {
@@ -167,6 +175,39 @@ mod tests {
         assert!(gate.requests().is_empty(), "{:?}", gate.requests());
         assert!(!grants.granted(&turn, asked(Some("Firefox"), "Inbox")).await);
         assert!(!grants.granted(&turn, asked(Some("Firefox"), "Inbox")).await);
-        assert_eq!(gate.requests().len(), 2, "a denial is not remembered");
+        assert_eq!(gate.requests().len(), 2, "a denial grants nothing");
+    }
+
+    #[tokio::test]
+    async fn a_task_run_works_only_in_apps_its_task_allows_whatever_is_approved_for_good() {
+        let approved = Arc::new(Approvals::unsaved());
+        approved.approve("firefox").await.expect("unsaved");
+        let grants = AppGrants::new(Arc::new(IpcConfirmationGate), approved);
+        let parking = Arc::new(RecordingParking {
+            parked: Mutex::new(Vec::new()),
+            answer: Approval::Once,
+        });
+        let router = ConfirmRouter::for_task_run(
+            "r".into(),
+            ConfirmSource::Task {
+                task: TaskId(1),
+                run: TaskRunId(1),
+            },
+            PermissionMode::AcceptEdits,
+            None,
+            Vec::from_iter(TaskAllowance::app_windows("thunderbird")),
+            parking.clone(),
+            OpenPrompts::default(),
+        );
+        let sub_agent = TurnContext::answered_by(router).for_agent();
+
+        for app in ["thunderbird", "firefox", "firefox"] {
+            assert!(grants.granted(&sub_agent, asked(Some(app), "Inbox")).await);
+        }
+        assert_eq!(
+            *parking.parked.lock(),
+            ["ui tree 6"],
+            "only firefox asks, and its answer lasts until the agent's turn ends"
+        );
     }
 }

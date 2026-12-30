@@ -3,9 +3,7 @@
 
 use std::borrow::Cow;
 
-use assistd_ipc::{
-    FinishOutcome, HostName, MissedFire, PermissionMode, TaskEvent, TaskId, TaskTrigger,
-};
+use assistd_ipc::{FinishOutcome, MissedFire, PermissionMode, TaskEvent, TaskId, TaskTrigger};
 use assistd_utils::terminal_text::escape_controls_single_line;
 use chrono::{DateTime, Local, Utc};
 use ratatui::Frame;
@@ -98,7 +96,7 @@ pub(super) fn tasks_panel_hint(panel: &TasksPanel) -> Cow<'static, str> {
             EditorMode::Browse => return Cow::Owned(browse_hint(editor)),
             EditorMode::Name(_) => FIELD_HINT,
             EditorMode::KeptRuns(_) => KEPT_RUNS_HINT,
-            EditorMode::Hosts(list) => list_hint(list.state()),
+            EditorMode::Hosts(list) | EditorMode::Apps(list) => list_hint(list.state()),
             EditorMode::Prompt(prompt) => prompt
                 .refine_dots()
                 .map_or(PROMPT_HINT, |dots| REFINING_HINTS[dots]),
@@ -425,7 +423,10 @@ fn render_editor(
     theme: &Theme,
 ) {
     let box_rows = match editor.mode() {
-        EditorMode::Prompt(_) | EditorMode::Trigger(_) | EditorMode::Hosts(_) => BOX_ROWS,
+        EditorMode::Prompt(_)
+        | EditorMode::Trigger(_)
+        | EditorMode::Hosts(_)
+        | EditorMode::Apps(_) => BOX_ROWS,
         EditorMode::Browse
         | EditorMode::Name(_)
         | EditorMode::KeptRuns(_)
@@ -473,6 +474,10 @@ fn render_editor(
         EditorMode::Hosts(list) => {
             let entries = editor.host_entries();
             render_list_editor(frame, box_area, list, &entries, "Allowed hosts", theme);
+        }
+        EditorMode::Apps(list) => {
+            let entries = editor.app_entries();
+            render_list_editor(frame, box_area, list, &entries, "Allowed apps", theme);
         }
         EditorMode::Browse
         | EditorMode::Name(_)
@@ -603,7 +608,13 @@ fn editor_row_lines(
         EditorRow::Hosts => vec![labelled(
             selected,
             "Allowed hosts",
-            hosts_summary(editor, theme),
+            names_summary(editor.hosts(), theme),
+            theme,
+        )],
+        EditorRow::Apps => vec![labelled(
+            selected,
+            "Allowed apps",
+            names_summary(editor.apps(), theme),
             theme,
         )],
         EditorRow::Announce => vec![labelled(
@@ -693,13 +704,12 @@ fn kept_runs_span(editor: &TaskEditor, theme: &Theme) -> Span<'static> {
     }
 }
 
-/// The allowed hosts on one line, or `none`.
-fn hosts_summary(editor: &TaskEditor, theme: &Theme) -> Span<'static> {
-    if editor.hosts().is_empty() {
+fn names_summary<T: ToString>(names: &[T], theme: &Theme) -> Span<'static> {
+    if names.is_empty() {
         return Span::styled("none", theme.meta_style());
     }
-    let hosts: Vec<&str> = editor.hosts().iter().map(HostName::as_str).collect();
-    Span::raw(hosts.join(", "))
+    let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+    Span::raw(names.join(", "))
 }
 
 fn trigger_row_lines(
