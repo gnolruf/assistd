@@ -144,7 +144,10 @@ assistd mcp logout <server>
 ```
 
 stops the server and deletes its token, first revoking it at the
-authorization server when that advertises a revocation endpoint.
+authorization server when that advertises a revocation endpoint. If the
+server now names a different authorization server than the one that
+issued the token, the token is deleted but not sent, and logout reports
+that revoking it failed.
 
 **Over SSH.** The redirect goes to `127.0.0.1` on the machine running
 the daemon. Open the printed URL in a browser there, or forward the
