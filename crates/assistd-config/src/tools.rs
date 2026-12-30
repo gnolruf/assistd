@@ -88,8 +88,9 @@ pub struct ToolsScratchConfig {
     /// Bound writable into the sandbox, and writable by `write` without
     /// asking. Created owner-only on daemon startup. Absolute or starting
     /// with `~/`; must not be `/`, hold `$HOME`, or hold or be inside
-    /// assistd's config, data or state directory. `None` uses `$XDG_RUNTIME_DIR/assistd/scratch`, else
-    /// `assistd/scratch` under the user cache dir.
+    /// assistd's config, data or state directory. `None` uses
+    /// `$XDG_RUNTIME_DIR/assistd/scratch`, else `assistd/scratch` under the
+    /// user cache dir.
     pub dir: Option<AbsoluteDir>,
     /// Days an entry in `dir` is kept after it last changed; older ones,
     /// and directories that leaves empty, are removed on daemon startup when
@@ -226,13 +227,11 @@ pub struct ToolsBashConfig {
     /// `["--share-net"]` giving `bash` the network (it has none by default;
     /// needs Linux 6.12+ Landlock scoping to keep abstract sockets out, or
     /// tools are disabled), or a `--bind` making a dot entry of `$HOME`
-    /// writable (read-only). assistd's own config, data and state, watched paths,
-    /// program directories (on `PATH`, `~/bin`, `~/.local/bin`, or an existing
-    /// `~/<entry>/bin`), login startup directories, systemd user units and
-    /// configuration, and existing shell profiles stay read-only inside any
-    /// bind, but a symlink in it can be replaced. An `--overlay` keeps each
-    /// top-level entry holding one of these read-only as a whole. A script classified read-only gets a `--bind` or `--overlay`
-    /// read-only and no `--dev-bind`.
+    /// writable (read-only). assistd's own directories, watched paths,
+    /// program directories, startup entries and existing shell profiles stay
+    /// read-only inside a bind; an `--overlay` keeps each top-level entry
+    /// holding one read-only as a whole. A script classified read-only gets a
+    /// `--bind` or `--overlay` read-only and no `--dev-bind`.
     pub bwrap_extra_args: Vec<String>,
 }
 

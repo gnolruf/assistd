@@ -10,7 +10,6 @@ use super::home::{SandboxHome, ancestors_between, command_dir_placeholders, exis
 use crate::policy::path_class::StartupPaths;
 use crate::policy::watched::LockedPaths;
 
-/// The flags that bind a host path writable, each with its read-only form.
 const WRITABLE_BINDS: [(&str, &str); 3] = [
     ("--bind", "--ro-bind"),
     ("--bind-try", "--ro-bind-try"),
@@ -21,7 +20,6 @@ const WRITABLE_BINDS: [(&str, &str); 3] = [
 /// which bwrap cannot also make read-only.
 const DEVICE_BINDS: [&str; 2] = ["--dev-bind", "--dev-bind-try"];
 
-/// The flags that mount something other than a writable host path at their second argument.
 const OTHER_TWO_OPERAND_MOUNTS: [&str; 5] = [
     "--ro-bind",
     "--ro-bind-try",
@@ -30,7 +28,6 @@ const OTHER_TWO_OPERAND_MOUNTS: [&str; 5] = [
     "--ro-bind-data",
 ];
 
-/// The flags whose one argument is where they mount.
 const ONE_OPERAND_MOUNTS: [&str; 6] = [
     "--tmpfs",
     "--dev",
@@ -80,22 +77,17 @@ impl KeptPaths {
     }
 }
 
-/// What a [`Lock`] mounts over a path.
 #[derive(Debug)]
 enum Cover {
     /// The host directory, writable: a mount point cannot be renamed.
     RenameGuard(PathBuf),
-    /// The host path, read-only.
     ReadOnly(PathBuf),
-    /// An empty read-only directory.
     Empty,
     /// These directories merged as an overlay does, bottom first, read-only.
     Merged(Vec<PathBuf>),
-    /// `/dev/null`, over a socket.
     Null,
 }
 
-/// One mount that keeps commands from changing what a writable mount shows at `at`.
 #[derive(Debug)]
 struct Lock {
     at: PathBuf,
@@ -129,7 +121,6 @@ fn bind_flags(flag: &str, source: PathBuf, at: PathBuf) -> Vec<OsString> {
     vec![flag.into(), source.into(), at.into()]
 }
 
-/// A host path mounted writable, which may be elsewhere than at its own path.
 #[derive(Debug)]
 struct WritableMount {
     /// Where writes land: an overlay's upper directory. Symlinks resolved, as bwrap does.
@@ -149,7 +140,6 @@ impl WritableMount {
         })
     }
 
-    /// Where the mount shows the host's `real_path`, if it does.
     fn shown_at(&self, real_path: &Path) -> Option<PathBuf> {
         let below = real_path.strip_prefix(&self.source).ok()?;
         Some(self.dest.components().chain(below.components()).collect())
@@ -333,7 +323,6 @@ fn names_path_inside(args: &[String], dir: &Path) -> bool {
         .any(|path| path != dir && path.starts_with(dir))
 }
 
-/// What one of `bwrap_extra_args` mounts.
 #[derive(Debug, Default)]
 struct ParsedFlag<'args> {
     /// How many arguments after the flag belong to it, 0 when it mounts nothing.
@@ -409,7 +398,6 @@ pub(super) fn read_only_extra_args(extra_args: &[String]) -> Vec<&str> {
     args
 }
 
-/// `flag` in its read-only form when it is one of [`WRITABLE_BINDS`], else itself.
 fn read_only_bind(flag: &str) -> &str {
     WRITABLE_BINDS
         .iter()

@@ -495,7 +495,6 @@ fn owned_by_others() -> Vec<PathBuf> {
         .collect()
 }
 
-/// assistd's config, data and state directories, which commands see read-only.
 fn read_only_own_dirs() -> impl Iterator<Item = PathBuf> {
     [dirs::config_dir(), dirs::data_dir(), dirs::state_dir()]
         .into_iter()

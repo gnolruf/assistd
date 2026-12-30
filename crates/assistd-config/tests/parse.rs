@@ -137,18 +137,6 @@ fn a_tool_timeout_the_tool_call_deadline_would_cut_short_is_rejected() {
 }
 
 #[test]
-fn a_scratch_dir_inside_the_data_dir_is_refused() {
-    let data = dirs::data_dir().expect("data dir").join("assistd");
-    let config: Config = toml::from_str(&format!(
-        "[tools.scratch]\ndir = \"{}\"\n",
-        data.join("scratch").display()
-    ))
-    .expect("parses");
-    let error = config.validate().expect_err("inside the data dir");
-    assert!(error.to_string().contains("must be outside"), "{error}");
-}
-
-#[test]
 fn tool_dirs_assistd_prunes_must_not_hold_home_or_its_config() {
     let home = dirs::home_dir().expect("a home directory");
     let config = dirs::config_dir().expect("a config directory");

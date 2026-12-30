@@ -727,7 +727,6 @@ fn tagged(paths: Vec<PathBuf>, guarded: Guarded) -> Vec<(PathBuf, Guarded)> {
         .collect()
 }
 
-/// Each of `names` below each of `bases`.
 fn names_below(bases: &[PathBuf], names: &[&str]) -> Vec<PathBuf> {
     bases
         .iter()

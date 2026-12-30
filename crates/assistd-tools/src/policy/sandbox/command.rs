@@ -343,7 +343,6 @@ fn lock_flags(locked: &LockedPaths, mounts: &Mounts) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `home`'s startup paths, its XDG directories as the environment has them, and `unit_dirs`.
 fn startup_paths(home: Option<&SandboxHome>, unit_dirs: &[PathBuf]) -> StartupPaths {
     let xdg_dir = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let mut startup = home.map_or_default(|home| {
