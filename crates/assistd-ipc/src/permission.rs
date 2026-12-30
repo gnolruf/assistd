@@ -58,7 +58,6 @@ pub enum PlanVerdict {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConfirmTerm {
     pub label: String,
-    /// Empty when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<String>,
 }

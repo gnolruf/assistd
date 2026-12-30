@@ -31,7 +31,6 @@ use crate::tasks::TaskService;
 
 pub(crate) const RELEGATE: &str = "relegate";
 
-/// Most hosts, and most apps, one run may be let into without asking.
 const MAX_LISTED: usize = 8;
 
 const DESCRIPTION: &str = "Hand work to the background and return at once, where `relay` \
@@ -472,7 +471,6 @@ fn no_such_run(run: TaskRunId) -> ToolOutput {
     )
 }
 
-/// Each of `names` as its type takes it, at most [`MAX_LISTED`] of them.
 fn each_named<T>(names: Option<Vec<String>>, argument: &'static str) -> Result<Vec<T>, ToolError>
 where
     T: TryFrom<String, Error: Display>,

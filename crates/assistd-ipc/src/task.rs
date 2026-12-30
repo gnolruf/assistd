@@ -209,7 +209,6 @@ impl AppName {
 impl TryFrom<String> for AppName {
     type Error = TaskSpecError;
 
-    /// Lowercases `app` and puts its words one space apart before checking its length.
     fn try_from(app: String) -> Result<Self, Self::Error> {
         let name = collapse_whitespace(&app).to_lowercase();
         if name.is_empty()

@@ -200,7 +200,6 @@ impl ConfirmAnswer {
 pub(super) struct ConfirmationRequest {
     /// Tool name, e.g. `"bash"`.
     pub tool: String,
-    /// What a yes agrees to besides the script.
     pub terms: Vec<ConfirmTerm>,
     /// Verbatim script the tool is about to execute.
     pub script: String,
@@ -273,7 +272,6 @@ impl TermsShown {
         }
     }
 
-    /// This after a frame that drew `drawn` of the `total` rows, wrapped to `width`.
     pub(super) fn after_drawing(self, drawn: Range<usize>, total: usize, width: usize) -> Self {
         let Some(unseen) = self.first_unseen(width) else {
             return Self::All;

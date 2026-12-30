@@ -50,7 +50,6 @@ const CONFIRM_BORDER_ROWS: usize = 2;
 /// Transcript rows kept above the confirmation prompt however tall it is.
 const TRANSCRIPT_MIN_ROWS: usize = 3;
 const SCRIPT_INDENT: &str = "  ";
-/// Columns between the longest label of a prompt's terms and their values.
 const TERM_GAP: usize = 2;
 /// Fewest rows a prompt's terms scroll in: one of them and the marker.
 const TERMS_MIN_ROWS: usize = 2;
@@ -487,9 +486,8 @@ fn relay_task_rows(task: &str, max_rows: usize, width: usize) -> Vec<Line<'stati
 }
 
 /// The terms, then the script, in at most `budget` rows, of which the first `drawable` reach
-/// the screen: all the terms and the script's first few rows behind a marker while collapsed,
-/// or a window at the prompt's scroll while expanded or when the terms alone do not fit.
-/// Clamps the scroll to the last full window, and to the first term row not shown yet.
+/// the screen. Clamps the scroll to the last full window, and to the first term row not
+/// shown yet.
 fn detail_rows(
     prompt: &mut ConfirmationPrompt,
     width: usize,

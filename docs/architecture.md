@@ -1346,9 +1346,8 @@ The main agent adds a task of its own with the `relegate` tool
 and optionally a `mode`, `hosts` and `apps`, saved as the task's
 `allowed_hosts` and `allowed_apps`. The call asks the user as
 `Unattended::Never`, so every mode asks, with the mode, hosts, apps and name
-as the request's `terms`: labelled values the chat draws apart from the
-script and must have shown whole before it takes a yes. Only after the yes
-does it save a one-off task and queue its run in one write. A task row says who wrote its prompt
+as the request's `terms`, and only then saves a one-off task
+and queues its run in one write. A task row says who wrote its prompt
 (`created_by`, the user or an agent), which session started it and is handed
 its runs' results (`session_id`), and whether it is `one_off`: made for one
 run, with no triggers, left out of `TaskStore::list` and so out of the Tasks
