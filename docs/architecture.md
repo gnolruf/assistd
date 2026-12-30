@@ -718,16 +718,16 @@ names. When the run has reported, the runner copies that directory to
 `relay-<uuid>.out/` beside the saved answer: regular files only, opened
 without following a symlink (`out` itself included), at most 64 files and
 64 MiB together, 16 directories deep, as owner-only copies. A file whose name
-is not plain text, or holds a control or invisible format character or a
-chat-template token (`assistd_utils::path::is_showable`), is not kept, since
-its name would have to be shown. The report lists each kept file's path and
-size under the `artifacts` line, and a `left behind` line names what was not
-kept and why; both are written by the runner. The copies are the sub-agent's
-bytes, unsanitised and unquoted: untrusted, as the report's header says of
-everything a relay produced. A step handed a report is handed its kept
-directory as an input beside the saved answer. The directory lives and dies
-with its answer file: `/undo`, task-run pruning and the start-up sweep delete
-both.
+is not plain text, or holds a control character, an invisible format character
+other than a zero-width joiner or non-joiner, or a chat-template token
+(`assistd_utils::path::is_showable`), is not kept, since its name would have
+to be shown. The report lists each kept file's path and size under the
+`artifacts` line, and a `left behind` line names what was not kept and why;
+both are written by the runner. The copies are the sub-agent's bytes,
+unsanitised and unquoted: untrusted, as the report's header says of everything
+a relay produced. A step handed a report is handed its kept directory as an
+input beside the saved answer. The directory lives and dies with its answer
+file: `/undo`, task-run pruning and the start-up sweep delete both.
 
 Relays save under one of two directories. A relay holds nothing of this
 machine when the history that called it had read none of it, nor any history
@@ -904,21 +904,25 @@ mistake in a late step costs no earlier step's work. Each input is a
 file name, prefixed with its directory's name when another input has the same
 one, and the sub-agent's prompt lists each name with the path it came from. An
 input whose path or name fails `is_showable` is therefore refused. A path a
-map's glob matches that fails it is left out instead, and the call's result
-names it, escaped, in a note of the daemon's own; a glob that matches no other
-path is refused. System prompts also have their chat-template tokens
-neutralised when they are sent. A step's `attachments` are loaded as its
-sub-agent's run starts, a path through the capped image loader and `user:N`
-from the images the `TurnContext` holds of the user's turn, and go with the
-task as the first message; a call that carries any is refused while the
-`VisionGate` says the model sees none. A plan's are also loaded once before
-its first step starts, so an image a late step cannot be sent refuses the
-whole plan as a bad input does. A sub-agent sent an image starts as having
-read this machine. Before any of these checks opens a file, a call made
-outside a quarantine puts every path it names on this machine through the path
-guards (`PathGuards::sensitive_tree_read`): each of `inputs`, each path and
-glob match of a written `over`, and each image file among the `attachments` of
-a plan, a fork or a follow-up. A file asks when `cat` of it would. A directory
+map's glob matches, or a line of an earlier step's list names, that fails it
+is left out instead. The expansion that makes the items collects these paths,
+they are stored with the step's report for a resumed plan, and the call's
+result names them, escaped, under a heading that calls them untrusted, whether
+or not a step reported. A glob or list that comes to no other item is refused.
+A handoff of a turn or a task is checked by the same rule when it is sent or
+saved. System prompts also have their chat-template tokens neutralised when
+they are sent. A step's `attachments` are loaded as its sub-agent's run
+starts, a path through the capped image loader and `user:N` from the images
+the `TurnContext` holds of the user's turn, and go with the task as the first
+message; a call that carries any is refused while the `VisionGate` says the
+model sees none. A plan's are also loaded once before its first step starts,
+so an image a late step cannot be sent refuses the whole plan as a bad input
+does. A sub-agent sent an image starts as having read this machine. Before any
+of these checks opens a file, a call made outside a quarantine puts every path
+it names on this machine through the path guards
+(`PathGuards::sensitive_tree_read`): each of `inputs`, each path and glob
+match of a written `over`, and each image file among the `attachments` of a
+plan, a fork or a follow-up. A file asks when `cat` of it would. A directory
 asks when it holds a credentials tree, or an owner-only file at any depth: the
 walk follows no symlink, since one that leaves the directory resolves to
 nothing inside a quarantine, skips the scratch and spill directories and

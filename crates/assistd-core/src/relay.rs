@@ -2417,6 +2417,75 @@ pub(crate) mod tests {
         assert!(result.output.contains(left_out), "{}", result.output);
     }
 
+    #[tokio::test]
+    async fn a_file_left_out_of_a_map_is_named_when_its_plan_fails_and_when_it_is_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let globbed = tempfile::tempdir().unwrap();
+        for name in ["plain.txt", "odd\nname.txt"] {
+            std::fs::write(globbed.path().join(name), "text").unwrap();
+        }
+        let (transcript, target) = transcript_with_open_turn(dir.path()).await;
+        let down = sub_agent_failing_with(LlmError::Unavailable("model unloaded".into()));
+        let replying = |text: &str| Arc::new(ScriptedBackend::new([Step::reply(text)]));
+        let handed_out = [replying("a summary"), down, replying("reviewed")];
+        let relay = relay_tool(&sub_agents_handed_out(&handed_out), dir.path());
+        let plan = json!({"steps": [
+            {"description": "sum up", "task": "summarise the file", "agent": "file_review",
+             "over": [format!("{}/*", globbed.path().display())], "join": "merge the summaries"},
+            {"description": "review", "task": "review the summary", "inputs": [],
+             "agent": "file_review", "after": [1]},
+        ]});
+
+        let failed = invoke_in_stored_turn(&relay, &transcript, &target, plan).await;
+        let resume = json!({"resume": 1});
+        let resumed = invoke_in_stored_turn(&relay, &transcript, &target, resume).await;
+
+        assert_ne!(failed.exit_code, 0, "{}", failed.output);
+        assert_eq!(resumed.exit_code, 0, "{}", resumed.output);
+        for result in [failed.output, resumed.output] {
+            assert!(result.contains(r"/odd\nname.txt"), "{result}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_map_over_a_listed_file_runs_past_disguised_names_and_hands_over_joined_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let joined = "👩\u{200D}👧.txt";
+        for name in ["a\tb.txt", joined] {
+            std::fs::write(project.path().join(name), "text").unwrap();
+        }
+        let listing = Gate::new();
+        let on_item = Arc::new(ScriptedBackend::default().then_replying("done"));
+        let handed_out = [
+            sub_agent_stalled_at(&listing),
+            Arc::clone(&on_item) as Arc<dyn LlmBackend>,
+        ];
+        let parent = Arc::new(ScriptedBackend::default().handing_out(handed_out));
+        let relay = relay_tool(&parent, dir.path());
+        let turn = TurnContext::default();
+        let plan = json!({"steps": [
+            {"description": "list", "task": "list the files", "inputs": [project.path()],
+             "agent": "file_review"},
+            {"description": "sum up", "task": "summarise the file", "agent": "file_review",
+             "over": {"step": 1, "file": "files.txt"}, "join": "merge the summaries"},
+        ]});
+        let root = project.path().display();
+        let list = format!("{root}/a\tb.txt\n{root}/{joined}\n");
+        let left = [("files.txt", list.as_str())];
+
+        let (output, ()) = tokio::join!(
+            relay.invoke(&turn, plan),
+            leave_in_out(dir.path(), &listing, &left)
+        );
+
+        let output = output.unwrap();
+        assert_eq!(output.exit_code, 0, "{}", output.output);
+        assert!(output.output.contains(r"/a\tb.txt"), "{}", output.output);
+        let task = on_item.seen().users.concat();
+        assert!(task.contains(&format!("/{joined}\n")), "{task}");
+    }
+
     /// A checker that reports `notes` and, asked for its verdict, gives `verdict`.
     fn checker_saying(notes: &str, verdict: &str) -> Arc<ScriptedBackend> {
         let verdict = json!({ "verdict": verdict }).to_string();

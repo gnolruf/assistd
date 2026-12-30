@@ -10,7 +10,7 @@ use thiserror::Error;
 use assistd_config::AgentSpec;
 use assistd_ipc::{Handoff, OfferedAgent};
 use assistd_tools::policy::on_blocking_pool;
-use assistd_utils::path::expand_tilde_from_env;
+use assistd_utils::path::{expand_tilde_from_env, is_showable};
 
 use crate::orchestration::text_tokens;
 
@@ -37,6 +37,12 @@ pub enum HandoffRefused {
 
     #[error("{0} cannot be handed to a sub-agent: it has no name to be shown under")]
     UnnamedInput(String),
+
+    #[error(
+        "{0:?} cannot be handed to a sub-agent: its path holds a line break, an invisible \
+         character or a chat-template token"
+    )]
+    UnshowableInput(String),
 
     #[error(
         "the files handed over hold about {}k tokens of text, more than one sub-agent can \
@@ -84,7 +90,7 @@ impl OfferedAgents {
 
     /// Errors when no definition has the name `handoff` gives, the one that does may not
     /// read the inputs it is handed, an input is not a regular file or a directory at an
-    /// absolute or `~/` path, or the files among them hold more text than the limit.
+    /// absolute or `~/` path that is showable, or the files among them hold too much text.
     pub async fn check(&self, handoff: Handoff) -> Result<AcceptedHandoff, HandoffRefused> {
         let Some(spec) = self
             .agents
@@ -118,13 +124,16 @@ impl OfferedAgents {
 }
 
 /// Whether a directory is among `inputs`. Errors unless each is a regular file or a
-/// directory at an absolute or `~/` path with a name of its own, and the files together
-/// hold at most `limit` tokens of text; a directory is not sized.
+/// directory at a showable absolute or `~/` path with a name of its own, and the files
+/// together hold at most `limit` tokens of text; a directory is not sized.
 fn holds_directory(inputs: &[String], limit: u64) -> Result<bool, HandoffRefused> {
     let mut file_bytes: u64 = 0;
     let mut directory = false;
     for input in inputs {
         let path = expand_tilde_from_env(input);
+        if !is_showable(&path) {
+            return Err(HandoffRefused::UnshowableInput(input.clone()));
+        }
         if !path.is_absolute() {
             return Err(HandoffRefused::RelativeInput(input.clone()));
         }
@@ -185,6 +194,8 @@ mod tests {
         let root = offered.check(handed(&["/".into()])).await;
         let missing = offered.check(handed(&[path_of("gone.txt")])).await;
         let relative = offered.check(handed(&["notes.txt".into()])).await;
+        fs::write(dir.path().join("a\tb.txt"), "x").unwrap();
+        let disguised = offered.check(handed(&[path_of("a\tb.txt")])).await;
         let too_large = offered
             .check(handed(&[path_of("notes.txt"), path_of("log.txt")]))
             .await;
@@ -208,6 +219,10 @@ mod tests {
         assert!(
             matches!(relative, Err(HandoffRefused::RelativeInput(_))),
             "{relative:?}"
+        );
+        assert!(
+            matches!(disguised, Err(HandoffRefused::UnshowableInput(_))),
+            "{disguised:?}"
         );
         assert!(
             matches!(

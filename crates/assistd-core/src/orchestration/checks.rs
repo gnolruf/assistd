@@ -85,8 +85,8 @@ impl HandedFiles {
         let Some(written) = &self.written else {
             return Ok(inputs.collect());
         };
-        let items = written.items(&FileScope::Host, max_items)?;
-        let listed = items.into_iter().filter_map(|item| item.input);
+        let listing = written.items(&FileScope::Host, max_items)?;
+        let listed = listing.items.into_iter().filter_map(|item| item.input);
         Ok(inputs.chain(listed).collect())
     }
 
@@ -98,8 +98,8 @@ impl HandedFiles {
         let Some(written) = &self.written else {
             return Ok(());
         };
-        let items = written.items(scope, max_items)?;
-        check_items(&items, &self.inputs, self.search_only, scope, fit)
+        let listing = written.items(scope, max_items)?;
+        check_items(&listing.items, &self.inputs, self.search_only, scope, fit)
     }
 }
 
