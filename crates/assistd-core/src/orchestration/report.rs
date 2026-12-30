@@ -514,7 +514,6 @@ pub(super) struct Returned {
 }
 
 impl Returned {
-    /// These reports followed by `left_out`, which names the files map steps left out.
     pub(super) fn leaving_out(self, left_out: Option<String>) -> Self {
         Self { left_out, ..self }
     }

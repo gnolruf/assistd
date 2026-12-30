@@ -259,10 +259,9 @@ impl ListFile {
         })
     }
 
-    /// The items the file lists: each line a file among those its step had `seen`, or
-    /// text, and all of them text without `seen`. A file that is not showable is left out.
-    /// Refuses a list not kept or too large, a line too long, and no items or more than
-    /// `max_items`. Blocks on the filesystem.
+    /// The items the file lists: each line a file its step had `seen`, else text; a file
+    /// not showable is left out. Refuses a list not kept or too large, a line too long, and
+    /// no items or more than `max_items`. Blocks on the filesystem.
     pub(super) fn items(
         &self,
         report: &RelayReport,
@@ -302,8 +301,6 @@ impl ListFile {
         Listing::within_cap(items, left_out, max_items)
     }
 
-    /// Why the list is not run when it comes to no item, `disguised` being the first file
-    /// it left out.
     fn no_items(&self, disguised: Option<&PathBuf>) -> String {
         let list = format!("{} from step {}", self.file.display(), self.step);
         match disguised {
@@ -422,7 +419,6 @@ pub(super) struct Listing {
 }
 
 impl Listing {
-    /// Refuses more than `max_items` items.
     fn within_cap(
         items: Vec<Item>,
         left_out: Vec<PathBuf>,
@@ -618,8 +614,6 @@ fn join_groups(items: usize, fan_in: usize) -> Vec<Vec<usize>> {
     joins
 }
 
-/// Why a list with the glob `pattern` is not run when it matches no showable path,
-/// `disguised` being the first path it does match.
 fn none_showable(pattern: &str, disguised: Option<&PathBuf>) -> String {
     match disguised {
         None => format!("`over` holds {pattern}, which matches no file"),

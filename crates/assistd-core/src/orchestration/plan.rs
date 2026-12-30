@@ -286,7 +286,6 @@ impl Display for Failures {
 #[derive(Debug)]
 pub(super) struct PlanFailed {
     failures: Failures,
-    /// What names the files its map steps left out.
     left_out: Option<String>,
     stored_as: Option<RelayCallId>,
 }
@@ -527,7 +526,6 @@ impl StepRun {
         }
     }
 
-    /// This run as that of a map step whose list left out `left_out`.
     fn leaving_out(self, left_out: Vec<PathBuf>) -> Self {
         let handoff = Arc::unwrap_or_clone(self.handoff);
         Self {
@@ -579,12 +577,10 @@ struct RunsEnded {
     left_out: BTreeMap<usize, Vec<PathBuf>>,
 }
 
-/// How the parts of a map step ended.
 struct PartsEnded {
     /// The number of the last part, whose report is the step's.
     last: usize,
     runs: RunsEnded,
-    /// The files the step's list named that were no items.
     left_out: Vec<PathBuf>,
 }
 
@@ -974,9 +970,9 @@ impl PlanRun<'_> {
         })
     }
 
-    /// What `list` comes to, its files as the calling agent's paths name them. One a step listed is
-    /// a file only for a sub-agent that reads files, and is checked to fit it beside the
-    /// inputs of `template`; a written list was checked before the plan started.
+    /// What `list` comes to, its files as the calling agent's paths name them. One a step
+    /// listed is a file only for a sub-agent that reads files, and is checked to fit it
+    /// beside the inputs of `template`; a written list was checked before the plan started.
     async fn listing(
         &self,
         list: ItemList,
@@ -1170,9 +1166,8 @@ impl Orchestrator {
     }
 
     /// Runs each step once the steps it names have ended. Returns the reports of the sinks
-    /// and of the steps that stopped at questions, their sub-agents kept, with each run that
-    /// gave none and the files left out listed under them; errors with those when no report
-    /// comes back.
+    /// and of the steps that stopped at questions, their sub-agents kept, then the runs that
+    /// gave none and the files left out; errors with those when no report comes back.
     async fn run_steps(
         &self,
         mut plan: Plan,
@@ -1509,8 +1504,6 @@ fn handed_from(
     (handed, missing)
 }
 
-/// What tells the caller which files each map step of `left_out`, by its number, gave to no
-/// sub-agent; `None` when there is none.
 fn left_out_note(left_out: &BTreeMap<usize, Vec<PathBuf>>) -> Option<String> {
     let lines: Vec<String> = left_out
         .iter()
