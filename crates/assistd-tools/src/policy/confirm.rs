@@ -216,7 +216,8 @@ pub trait ConfirmationGate: fmt::Debug + Send + Sync + 'static {
 #[async_trait]
 pub trait PromptParking: fmt::Debug + Send + Sync + 'static {
     /// Pause the run on `req` and resume it once answered; [`Approval::Always`] on a web
-    /// fetch also allows its host for the rest of the run. Every failure is [`Approval::Deny`].
+    /// fetch or an app's windows also allows the host or app for the rest of the run. Every
+    /// failure is [`Approval::Deny`].
     async fn park(&self, req: ConfirmationRequest) -> Answer;
 
     /// Pause the run on `questions` and resume it once the user has answered them; `None`
@@ -1053,19 +1054,14 @@ impl ConfirmRouter {
         Ok(())
     }
 
-    /// Deny every prompt in flight and every later ask, and drop every plan review and
-    /// question.
+    /// Leave every prompt, plan review and question in flight unanswered, which denies the
+    /// prompts without counting as the user's no, and deny every later ask.
     pub fn close(&self) {
-        let drained = {
-            let mut pending = self.pending.lock();
-            pending.closed = true;
-            pending.reviews.clear();
-            pending.questions.clear();
-            std::mem::take(&mut pending.prompts)
-        };
-        for (_, tx) in drained {
-            let _ = tx.send(Approval::Deny.into());
-        }
+        let mut pending = self.pending.lock();
+        pending.closed = true;
+        pending.prompts.clear();
+        pending.reviews.clear();
+        pending.questions.clear();
     }
 }
 
@@ -1383,6 +1379,10 @@ mod tests {
         router.close();
         assert_eq!(in_flight.await.expect("ask task"), Approval::Deny.into());
         assert_eq!(router.pending.lock().prompts.len(), 0);
+        assert!(
+            !router.already_declined(&sample_request()),
+            "a client that left was taken for the user saying no"
+        );
 
         assert_eq!(router.ask(sample_request()).await, Approval::Deny.into());
         rx.try_recv()

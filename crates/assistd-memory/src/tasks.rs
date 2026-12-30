@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 
 use assistd_ipc::{
-    HostName, PermissionMode, TaskId, TaskName, TaskPrompt, TaskRunId, TaskRunState, TaskSpec,
-    TaskTrigger,
+    AppName, HostName, PermissionMode, TaskId, TaskName, TaskPrompt, TaskRunId, TaskRunState,
+    TaskSpec, TaskTrigger,
 };
 
 use crate::SessionId;
@@ -43,6 +43,7 @@ pub struct OneOffTask {
     pub prompt: TaskPrompt,
     pub mode: PermissionMode,
     pub allowed_hosts: Vec<HostName>,
+    pub allowed_apps: Vec<AppName>,
     pub created_by: TaskAuthor,
     /// The session whose agent started it and is handed its run's result.
     pub session: SessionId,

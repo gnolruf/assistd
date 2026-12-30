@@ -545,8 +545,10 @@ a name, and the daemon saves them as a one-off task, queues its run and
 returns to the conversation at once.
 
 You are asked before anything is queued, in every permission mode. The prompt
-shows the run's name, its brief, the permission mode it will work under and
-the web hosts it may fetch from without asking. The mode is the turn's own
+shows the run's name, its brief, the permission mode it will work under, the
+web hosts it may fetch from and the apps whose windows it may read and act in
+without asking. An app you approved for good counts only if it is listed
+there; in any other the run pauses until you answer. The mode is the turn's own
 unless the model asks for a lower one; a run never gets a higher mode than
 the turn that started it.
 

@@ -1338,7 +1338,8 @@ lifts, rides on the `TaskQueue` snapshot.
 
 The main agent adds a task of its own with the `relegate` tool
 (`crates/assistd-core/src/relegate.rs`): `start` with a `name`, a `brief`,
-and optionally a `mode` and `hosts`. The call asks the user as
+and optionally a `mode`, `hosts` and `apps`, saved as the task's
+`allowed_hosts` and `allowed_apps`. The call asks the user as
 `Unattended::Never`, so every mode asks, and only then saves a one-off task
 and queues its run in one write. A task row says who wrote its prompt
 (`created_by`, the user or an agent), which session started it and is handed
@@ -1350,8 +1351,8 @@ run is pruned. The task's mode is the turn's, or a lower one the model asked
 for. From the queue on its run is a task run like any other. Its preamble is
 the one for a prompt an agent wrote, and no task run's agent is offered
 `relegate`; nor are sub-agents or a turn while it plans, and a fork is
-refused it. "Always" on a parked host fetch holds for the rest of the run
-and is not saved to a one-off task.
+refused it. "Always" on a parked host fetch or an app's windows holds for the
+rest of the run and is not saved to a one-off task.
 
 `task_runs.read_host` is whether a run's history holds what was read from
 this machine. It is set when the run is queued if the turn that wrote the
@@ -1797,7 +1798,9 @@ A plain no holds for the rest of the turn or task run, for the main agent and ev
 sub-agent (`ConfirmRouter::already_declined`): the same command, any fetch that asks for
 the same web host's approval, and any window of the same app are then denied without a prompt. The result
 of the declined call says that the no stands, and so does the result of the
-call that started the sub-agent, since a report is read as untrusted. A prompt nobody answered and one declined with a
+call that started the sub-agent, since a report is read as untrusted. `enter_plan_mode` and
+`relegate` ask with `TurnContext::ask_explaining_no` instead, since their own results say what
+to do after a no. A prompt nobody answered, its client gone included, and one declined with a
 message are not remembered. The user lifts every no of the turn by
 answering a raised question, setting the permission mode or accepting a plan;
 the next turn starts with none.

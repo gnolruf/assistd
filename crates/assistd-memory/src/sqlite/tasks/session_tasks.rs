@@ -21,15 +21,17 @@ impl TaskStore {
             .write("task queue_one_off", move |tx| {
                 let id = tx.query_row(
                     "INSERT INTO tasks (name, prompt, triggers, enabled, mode, allowed_hosts,
-                                        created_at, updated_at, created_by, session_id, one_off)
-                     VALUES (?1, ?2, '[]', 1, ?3, ?4, ?5, ?5, ?6,
-                             (SELECT id FROM sessions WHERE uuid = ?7), 1)
+                                        allowed_apps, created_at, updated_at, created_by,
+                                        session_id, one_off)
+                     VALUES (?1, ?2, '[]', 1, ?3, ?4, ?5, ?6, ?6, ?7,
+                             (SELECT id FROM sessions WHERE uuid = ?8), 1)
                      RETURNING id",
                     rusqlite::params![
                         task.name.as_str(),
                         task.prompt.as_str(),
                         mode_code(task.mode),
                         to_json(&task.allowed_hosts)?,
+                        to_json(&task.allowed_apps)?,
                         now,
                         author_code(task.created_by),
                         task.session,
@@ -89,7 +91,7 @@ fn one_off_record(id: TaskId, task: OneOffTask) -> TaskRecord {
             enabled: true,
             mode: task.mode,
             allowed_hosts: task.allowed_hosts,
-            allowed_apps: Vec::new(),
+            allowed_apps: task.allowed_apps,
             announce: false,
             kept_runs: None,
             handoff: None,
@@ -130,6 +132,7 @@ mod tests {
             prompt: "compare the three drafts".to_string().try_into().unwrap(),
             mode: PermissionMode::AcceptEdits,
             allowed_hosts: vec!["example.org".to_string().try_into().unwrap()],
+            allowed_apps: vec!["firefox".to_string().try_into().unwrap()],
             created_by: TaskAuthor::Agent,
             session,
             read_host: false,

@@ -124,6 +124,26 @@ pub enum Decline {
     StandsForSubAgent,
 }
 
+/// How a prompt of the turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    Approved(Approval),
+    /// The user said a plain no, now or earlier in the turn.
+    Declined,
+    DeclinedWithMessage,
+    /// Denied without the user's word on it.
+    Unanswered,
+}
+
+impl Settled {
+    fn approval(self) -> Approval {
+        match self {
+            Self::Approved(approval) => approval,
+            Self::Declined | Self::DeclinedWithMessage | Self::Unanswered => Approval::Deny,
+        }
+    }
+}
+
 /// The declines an agent is yet to be told of. Clones share them.
 #[derive(Debug, Clone, Default)]
 struct Declines(Arc<Mutex<Vec<Decline>>>);
@@ -319,6 +339,20 @@ impl TurnContext {
     /// this turn. Denied when nobody answers. What the agent is to hear of a denial waits in
     /// [`take_declines`](Self::take_declines).
     pub async fn ask(&self, req: ConfirmationRequest) -> Approval {
+        let settled = self.settle(req).await;
+        if settled == Settled::Declined {
+            self.tell_decline_stands();
+        }
+        settled.approval()
+    }
+
+    /// Ask as [`ask`](Self::ask) does, for a tool whose own result says what to do after a
+    /// plain no: of a denial the agent is told only the user's words.
+    pub async fn ask_explaining_no(&self, req: ConfirmationRequest) -> Approval {
+        self.settle(req).await.approval()
+    }
+
+    async fn settle(&self, req: ConfirmationRequest) -> Settled {
         let Some(router) = &self.router else {
             warn!(
                 target: "assistd::policy",
@@ -326,7 +360,7 @@ impl TurnContext {
                 pattern = %req.matched_pattern,
                 "command denied: no IPC client attached to ask"
             );
-            return Approval::Deny;
+            return Settled::Unanswered;
         };
         if router.already_declined(&req) {
             info!(
@@ -335,20 +369,15 @@ impl TurnContext {
                 pattern = %req.matched_pattern,
                 "command denied: the user already declined it in this turn"
             );
-            self.tell_decline_stands();
-            return Approval::Deny;
+            return Settled::Declined;
         }
         match router.ask(req.clone()).await {
-            Answer::Choice(Approval::Deny) => {
-                if router.already_declined(&req) {
-                    self.tell_decline_stands();
-                }
-                Approval::Deny
-            }
-            Answer::Choice(approval) => approval,
+            Answer::Choice(Approval::Deny) if router.already_declined(&req) => Settled::Declined,
+            Answer::Choice(Approval::Deny) => Settled::Unanswered,
+            Answer::Choice(approval) => Settled::Approved(approval),
             Answer::Message(message) => {
                 self.declines.add(Decline::Said(message));
-                Approval::Deny
+                Settled::DeclinedWithMessage
             }
         }
     }
