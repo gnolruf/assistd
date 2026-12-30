@@ -8,6 +8,9 @@ use rustix::fs::Access;
 
 use super::HomeAccess;
 
+/// The directories below `$HOME` that login shells conventionally add to `PATH`.
+const LOGIN_COMMAND_DIRS: [&str; 2] = ["bin", ".local/bin"];
+
 /// A usable `$HOME`: an absolute path resolving to a directory other than
 /// `/`, with its visible (non-dot) entries listed once per command.
 #[derive(Debug)]
@@ -71,11 +74,10 @@ impl SandboxHome {
     /// `protected` directory are left out.
     fn command_dirs(&self, host_path: &[PathBuf], protected: &[PathBuf]) -> CommandDirs {
         let existing = self.existing_command_dirs(host_path);
-        let placeholders = self.command_dir_placeholders(host_path, &existing);
-        let real_protected: Vec<PathBuf> = protected
-            .iter()
-            .filter_map(|dir| std::fs::canonicalize(dir).ok())
-            .collect();
+        let placeholders = command_dir_placeholders(host_path, &existing, |real_dir| {
+            self.is_in_writable_entry(real_dir)
+        });
+        let real_protected = existing_paths(protected);
         let locked = [&existing[..], &placeholders[..]].concat();
         let mut rename_guards: Vec<PathBuf> = locked
             .iter()
@@ -106,72 +108,51 @@ impl SandboxHome {
         else {
             return Vec::new();
         };
-        dir.ancestors()
-            .skip(1)
-            .take_while(|ancestor| ancestor.starts_with(&entry) && *ancestor != entry)
-            .map(Path::to_path_buf)
-            .collect()
+        ancestors_between(dir, &entry)
     }
 
     /// The existing directories of `host_path`, `~/bin` and every
     /// `~/<entry>/bin`, symlinks resolved, that are home or lie under a
     /// visible entry.
     pub(super) fn existing_command_dirs(&self, host_path: &[PathBuf]) -> Vec<PathBuf> {
-        let home_bins = std::iter::once(Path::new(&self.dir).join("bin"))
-            .chain(self.visible.iter().map(|entry| entry.path.join("bin")));
-        let mut dirs: Vec<PathBuf> = host_path
-            .iter()
-            .map(std::fs::canonicalize)
-            .chain(home_bins.map(std::fs::canonicalize))
-            .filter_map(Result::ok)
-            .filter(|dir| dir.is_dir() && is_within_visible_home_entry(dir, &self.real))
-            .collect();
-        dirs.sort();
-        dirs.dedup();
+        let entries = self.visible.iter().map(|entry| entry.path.clone());
+        let mut dirs = self.real_command_dirs(host_path, entries);
+        dirs.retain(|dir| is_within_visible_home_entry(dir, &self.real));
         dirs
     }
 
-    /// The first missing components of the `host_path` directories a command
-    /// could create, except those under one of `existing` or one another.
-    fn command_dir_placeholders(
-        &self,
-        host_path: &[PathBuf],
-        existing: &[PathBuf],
-    ) -> Vec<PathBuf> {
-        let mut missing: Vec<PathBuf> = host_path
-            .iter()
-            .filter_map(|dir| self.placeholder_for(dir))
-            .collect();
-        missing.sort();
-        missing.dedup();
-        let is_covered = |dir: &PathBuf| {
-            existing
-                .iter()
-                .chain(&missing)
-                .any(|outer| outer != dir && dir.starts_with(outer))
-        };
-        missing
-            .iter()
-            .filter(|dir| !is_covered(dir))
-            .cloned()
-            .collect()
+    /// The existing directories of `host_path`, `~/bin` and every `~/<entry>/bin`, dot entries
+    /// included, symlinks resolved, wherever they lie.
+    pub(super) fn all_command_dirs(&self, host_path: &[PathBuf]) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path());
+        self.real_command_dirs(host_path, entries)
     }
 
-    /// The first missing directory `dir` needs created under its nearest existing ancestor,
-    /// symlinks resolved; `None` unless that ancestor is creatable-in and inside a writable entry.
-    fn placeholder_for(&self, dir: &Path) -> Option<PathBuf> {
-        let (existing, real_existing) = dir
-            .ancestors()
-            .find_map(|ancestor| Some((ancestor, std::fs::canonicalize(ancestor).ok()?)))?;
-        let missing = dir.strip_prefix(existing).ok()?;
-        let first_missing = real_existing.join(missing.components().next()?);
-        let creatable = missing
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-            && is_absent(&first_missing)
-            && self.is_in_writable_entry(&real_existing)
-            && can_create_in(&real_existing);
-        creatable.then_some(first_missing)
+    /// [`LOGIN_COMMAND_DIRS`] in this home, existing or not.
+    pub(super) fn login_command_dirs(&self) -> Vec<PathBuf> {
+        LOGIN_COMMAND_DIRS
+            .map(|dir| Path::new(&self.dir).join(dir))
+            .into()
+    }
+
+    fn real_command_dirs(
+        &self,
+        host_path: &[PathBuf],
+        entries: impl Iterator<Item = PathBuf>,
+    ) -> Vec<PathBuf> {
+        let home_bins = std::iter::once(PathBuf::from(&self.dir))
+            .chain(entries)
+            .map(|parent| parent.join("bin"));
+        let candidates: Vec<PathBuf> = host_path.iter().cloned().chain(home_bins).collect();
+        let mut dirs = existing_paths(&candidates);
+        dirs.retain(|dir| dir.is_dir());
+        dirs.sort();
+        dirs.dedup();
+        dirs
     }
 
     fn is_in_writable_entry(&self, real_path: &Path) -> bool {
@@ -233,6 +214,66 @@ pub(crate) fn is_within_visible_home_entry(dir: &Path, real_home: &Path) -> bool
             .next()
             .is_none_or(|entry| !entry.as_os_str().as_encoded_bytes().starts_with(b"."))
     })
+}
+
+/// Those of `paths` that exist, symlinks resolved.
+pub(super) fn existing_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .collect()
+}
+
+/// The ancestors of `path` strictly between it and `outer`.
+pub(super) fn ancestors_between(path: &Path, outer: &Path) -> Vec<PathBuf> {
+    path.ancestors()
+        .skip(1)
+        .take_while(|ancestor| ancestor.starts_with(outer) && *ancestor != outer)
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// The first missing components of the `host_path` directories a command could create where
+/// `is_writable` holds, except those under one of `existing` or one another.
+pub(super) fn command_dir_placeholders(
+    host_path: &[PathBuf],
+    existing: &[PathBuf],
+    is_writable: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut missing: Vec<PathBuf> = host_path
+        .iter()
+        .filter_map(|dir| placeholder_for(dir, &is_writable))
+        .collect();
+    missing.sort();
+    missing.dedup();
+    let is_covered = |dir: &PathBuf| {
+        existing
+            .iter()
+            .chain(&missing)
+            .any(|outer| outer != dir && dir.starts_with(outer))
+    };
+    missing
+        .iter()
+        .filter(|dir| !is_covered(dir))
+        .cloned()
+        .collect()
+}
+
+/// The first missing directory `dir` needs created under its nearest existing ancestor,
+/// symlinks resolved; `None` unless that ancestor is creatable-in and `is_writable`.
+fn placeholder_for(dir: &Path, is_writable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let (existing, real_existing) = dir
+        .ancestors()
+        .find_map(|ancestor| Some((ancestor, std::fs::canonicalize(ancestor).ok()?)))?;
+    let missing = dir.strip_prefix(existing).ok()?;
+    let first_missing = real_existing.join(missing.components().next()?);
+    let creatable = missing
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        && is_absent(&first_missing)
+        && is_writable(&real_existing)
+        && can_create_in(&real_existing);
+    creatable.then_some(first_missing)
 }
 
 fn visible_entries(home: &Path) -> Vec<VisibleEntry> {

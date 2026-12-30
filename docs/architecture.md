@@ -1245,9 +1245,9 @@ A watched path is writable only by a run of the task that watches it. inotify
 does not say who wrote a file, so the daemon decides who may write instead. The
 same service reports the enabled `PathChanged` paths to `WatchedPaths`, which
 the tool sandbox owns. For every turn but a run of the watching task, each
-watched path that exists is bound read-only in the `bash` sandbox, after
-`bwrap_extra_args`, and a script that names one as something it changes is
-refused before it starts. `write` to one is refused in a task run. In a turn
+watched path that exists is bound read-only in the `bash` sandbox, also
+wherever a `bwrap_extra_args` bind shows it, and a script that names one as
+something it changes is refused before it starts. `write` to one is refused in a task run. In a turn
 with a user it asks every time, in every permission mode, names the task the
 write will start, and offers no "always allow". Two tasks that watch
 overlapping paths each lock the other out. When a run ends, the watches of its
@@ -3076,8 +3076,12 @@ A walk through "what files changed this week?" typed into `assistd chat`:
    a program in it, and a `--bind` or `--overlay` from
    `bwrap_extra_args` read-only for it too, with any `--dev-bind` left
    out, so a misclassified one fails with `EROFS` rather than
-   writing), fresh `/tmp`, `/dev`,
-   `/proc` and `/run`, unshared user/pid/ipc/uts/network namespaces,
+   writing), assistd's config, data and state directories and the
+   program directories (those on `PATH`, `~/bin` and `~/<entry>/bin`)
+   read-only (locked again after each writable `bwrap_extra_args` bind
+   that shows them, along with the startup directories and shell
+   profiles, since a later mount covers an earlier one), fresh `/tmp`,
+   `/dev`, `/proc` and `/run`, unshared user/pid/ipc/uts/network namespaces,
    an environment cleared down to locale and terminal variables, and
    fixed `prlimit` caps of 512 tasks in the sandbox, 4 GiB of data
    segment per process and 4 GiB per written file. Each command also

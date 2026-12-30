@@ -70,10 +70,14 @@ fn bwrap_or_none() -> Option<Arc<SandboxInfo>> {
 }
 
 fn bwrap_with(extra_args: Vec<String>) -> Option<Arc<SandboxInfo>> {
+    bwrap_protecting(Protected::default(), extra_args)
+}
+
+fn bwrap_protecting(protected: Protected, extra_args: Vec<String>) -> Option<Arc<SandboxInfo>> {
     match probe_sandbox(
         SandboxRequest::Bwrap,
         extra_args,
-        Protected::default(),
+        protected,
         SharedDirs::default(),
     )
     .ok()?
@@ -566,6 +570,78 @@ async fn bwrap_blocks_writes_under_usr_and_etc() {
             "expected EROFS/EACCES-shaped error under {dir}, got: {combined}"
         );
     }
+}
+
+#[tokio::test]
+async fn bwrap_keeps_protected_dirs_read_only_under_an_extra_writable_bind() {
+    let host = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = host.path().canonicalize().unwrap();
+    let config = root.join("dot-config/assistd");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "kept").unwrap();
+    let protected = Protected {
+        dirs: vec![config.clone()],
+        ..Protected::default()
+    };
+    let shown = root.display().to_string();
+    let bind = ["--bind".to_string(), shown.clone(), shown.clone()];
+    let Some(sandbox) = bwrap_protecting(protected, bind.into()) else {
+        return;
+    };
+    let script = format!(
+        "cd {shown}; echo changed > dot-config/assistd/config.toml; \
+         mv dot-config moved && mkdir -p dot-config/assistd; echo ok > beside"
+    );
+
+    let cmd = bash_with(Arc::new(AlwaysAllowGate), sandbox);
+    let out = run_rendered(&cmd, input(&script)).await;
+
+    let kept = std::fs::read_to_string(config.join("config.toml")).unwrap();
+    assert_eq!(kept, "kept", "{out:?}");
+    assert!(root.join("beside").exists(), "{out:?}");
+}
+
+#[tokio::test]
+async fn bwrap_locks_an_overlay_without_hiding_its_lower_layer() {
+    let host = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = host.path().canonicalize().unwrap();
+    for dir in ["lower/bin", "upper/bin", "work", "merged"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("lower/bin/below"), "below").unwrap();
+    std::fs::write(root.join("upper/bin/above"), "above").unwrap();
+    std::fs::write(root.join("tool"), "tool").unwrap();
+    let path_of = |path: &str| root.join(path).display().to_string();
+    let extra_args = [
+        "--overlay-src".to_string(),
+        path_of("lower"),
+        "--overlay".to_string(),
+        path_of("upper"),
+        path_of("work"),
+        path_of("merged"),
+        "--ro-bind".to_string(),
+        path_of("tool"),
+        path_of("merged/bin/tool"),
+    ];
+    let protected = Protected {
+        dirs: vec![root.join("upper/bin")],
+        ..Protected::default()
+    };
+    let Some(sandbox) = bwrap_protecting(protected, extra_args.into()) else {
+        return;
+    };
+    let script = format!(
+        "cd {}; cat bin/below bin/above bin/tool; echo x > bin/planted; echo ok > beside",
+        path_of("merged")
+    );
+
+    let cmd = bash_with(Arc::new(AlwaysAllowGate), sandbox);
+    let out = run_rendered(&cmd, input(&script)).await;
+
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(shown.contains("belowabovetool"), "{out:?}");
+    assert!(!root.join("upper/bin/planted").exists(), "{out:?}");
+    assert!(root.join("upper/beside").exists(), "{out:?}");
 }
 
 /// Returns early when the host home has no entry an edit could write.

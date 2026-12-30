@@ -124,6 +124,13 @@ pub enum ConfigIssue {
     SharedToolDir { key: &'static str, dir: PathBuf },
 
     #[error(
+        "tools.scratch.dir must be outside {}, which commands cannot write to, not {}",
+        own_dir.display(),
+        dir.display()
+    )]
+    ScratchInOwnDir { dir: PathBuf, own_dir: PathBuf },
+
+    #[error(
         "tools.output.max_kb ({max_kb} KB, about {head_tokens} tokens) must not exceed a \
          quarter of chat.max_history_tokens ({allowed} tokens)"
     )]

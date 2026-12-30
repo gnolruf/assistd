@@ -11,12 +11,14 @@ use command_fds::CommandFdExt;
 use tokio::process::Command as ProcCommand;
 use tracing::warn;
 
+use super::extra_args::{KeptPaths, guarded_extra_args, read_only_extra_args};
 use super::home::SandboxHome;
 use super::mounts::Mounts;
 use super::{
     HomeAccess, InputBind, Protected, QuarantineProfile, SANDBOX_PATH, SandboxInfo,
     SandboxPrograms, SharedDirs, scope, seccomp,
 };
+use crate::policy::path_class::StartupPaths;
 use crate::policy::watched::LockedPaths;
 
 /// The caps every sandboxed command runs under, as `prlimit` flags: tasks,
@@ -55,18 +57,6 @@ const QUARANTINE_ETC: [&str; 6] = [
     "/etc/ld.so.conf.d",
 ];
 
-/// The `bwrap_extra_args` flags that bind a host path writable, each with
-/// its read-only form.
-const WRITABLE_BINDS: [(&str, &str); 3] = [
-    ("--bind", "--ro-bind"),
-    ("--bind-try", "--ro-bind-try"),
-    ("--bind-fd", "--ro-bind-fd"),
-];
-
-/// The `bwrap_extra_args` flags that bind a source on a destination with
-/// its devices usable, which bwrap cannot also make read-only.
-const DEVICE_BINDS: [&str; 2] = ["--dev-bind", "--dev-bind-try"];
-
 /// One command's sandbox: its bwrap flags in the order they take effect, and what they mount.
 #[derive(Debug)]
 pub(super) struct Layout {
@@ -74,16 +64,16 @@ pub(super) struct Layout {
     flags: Vec<OsString>,
     /// Quarantine inputs, bound over `flags` from their descriptors.
     inputs: Vec<InputBind>,
-    /// What follows the seccomp filter so that it wins: `bwrap_extra_args`, then the
-    /// working directory.
+    /// What follows the seccomp filter so that it wins: `bwrap_extra_args` with the locks
+    /// in its writable binds, then the working directory.
     late_flags: Vec<OsString>,
     pub(super) mounts: Mounts,
 }
 
 impl Layout {
-    /// A host-profile command's sandbox with `home` as `$HOME`. Flag order is load-bearing: profile,
-    /// ancestor self-binds, shared directories, read-only mounts over `home`'s command directories
-    /// and protections, then past the seccomp filter `extra_args` and `locked`. Blocks on the filesystem.
+    /// A host-profile command's sandbox with `home` as `$HOME`. Flag order is load-bearing: a later
+    /// mount covers an earlier one, so locks, `locked` among them, follow the writable binds they
+    /// are in, once in the profile and again in `extra_args` after it. Blocks on the filesystem.
     pub(super) fn host(
         info: &SandboxInfo,
         home: Option<String>,
@@ -100,9 +90,22 @@ impl Layout {
         flags.extend(os_strings(shared_flags(&info.shared)));
         flags.extend(os_strings(command_dirs.lock_flags()));
         flags.extend(os_strings(protection_flags(&info.protected, &writable)));
-        let mut late_flags = os_strings(extra_args_for(&info.extra_args, access));
+        let profile_mounts = Mounts::of(&as_os_strs(&flags));
+        flags.extend(os_strings(lock_flags(locked, &profile_mounts)));
+        let mut late_flags = match access {
+            HomeAccess::Writable => {
+                let kept = KeptPaths::read(
+                    home.as_ref(),
+                    &info.host_path,
+                    &startup_paths(home.as_ref(), &info.unit_dirs),
+                    &info.protected,
+                    locked,
+                );
+                guarded_extra_args(&info.extra_args, &kept)
+            }
+            HomeAccess::ReadOnly => os_strings(read_only_extra_args(&info.extra_args)),
+        };
         let mut mounts = Mounts::of(&as_os_strs(flags.iter().chain(&late_flags)));
-        late_flags.extend(os_strings(lock_flags(locked, &mounts)));
         let home_dir = home.as_ref().map(|home| Path::new(&home.dir));
         if let Some(dir) = host_working_dir(std::env::current_dir().ok(), &mounts, home_dir) {
             late_flags.extend(["--chdir".into(), dir.clone().into_os_string()]);
@@ -340,43 +343,17 @@ fn lock_flags(locked: &LockedPaths, mounts: &Mounts) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `extra_args` as a command with `access` gets them: as they are, or
-/// [`read_only_extra_args`] under a read-only home.
-fn extra_args_for(extra_args: &[String], access: HomeAccess) -> Vec<&str> {
-    match access {
-        HomeAccess::Writable => extra_args.iter().map(String::as_str).collect(),
-        HomeAccess::ReadOnly => read_only_extra_args(extra_args),
-    }
-}
-
-/// `extra_args` mounting nothing writable: [`WRITABLE_BINDS`] in their read-only form, an
-/// `--overlay` as a read-only one with its upper directory the top layer, and no
-/// [`DEVICE_BINDS`], leaving the profile's own `/dev`.
-fn read_only_extra_args(extra_args: &[String]) -> Vec<&str> {
-    let mut args = Vec::with_capacity(extra_args.len());
-    let mut rest = extra_args;
-    while let [flag, tail @ ..] = rest {
-        rest = match (flag.as_str(), tail) {
-            (flag, [_, _, tail @ ..]) if DEVICE_BINDS.contains(&flag) => tail,
-            ("--overlay", [upper, _, dest, tail @ ..]) => {
-                args.extend(["--overlay-src", upper, "--ro-overlay", dest]);
-                tail
-            }
-            (flag, tail) => {
-                args.push(read_only_bind(flag));
-                tail
-            }
-        };
-    }
-    args
-}
-
-/// `flag` in its read-only form when it is one of [`WRITABLE_BINDS`], else itself.
-fn read_only_bind(flag: &str) -> &str {
-    WRITABLE_BINDS
-        .iter()
-        .find(|(writable, _)| *writable == flag)
-        .map_or(flag, |(_, read_only)| read_only)
+fn startup_paths(home: Option<&SandboxHome>, unit_dirs: &[PathBuf]) -> StartupPaths {
+    let xdg_dir = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let mut startup = home.map_or_default(|home| {
+        StartupPaths::of(
+            Path::new(&home.dir),
+            xdg_dir("XDG_CONFIG_HOME"),
+            xdg_dir("XDG_DATA_HOME"),
+        )
+    });
+    startup.dirs.extend_from_slice(unit_dirs);
+    startup
 }
 
 /// Where a host-profile command starts: the daemon's working directory `cwd` when `mounts`
@@ -601,7 +578,7 @@ mod tests {
             let argv = argv_of(
                 &sandboxed_command(&info.programs, &layout, "true", [""; 0]).expect("command"),
             );
-            let position_of = |bind: [&str; 3]| argv.windows(3).position(|w| w == bind);
+            let position_of = |bind: [&str; 3]| argv.windows(3).rposition(|w| w == bind);
             let bound = position_of(user_bind).expect("the user's bind");
             assert_eq!(
                 position_of(lock).is_some_and(|lock| lock > bound),
@@ -737,28 +714,6 @@ mod tests {
             assert!(unrestricted.contains(&path_of(mounted)), "{unrestricted:?}");
         }
         assert!(unrestricted.iter().any(|mounted| mounted == "/srv/data"));
-    }
-
-    #[test]
-    fn a_read_only_script_gets_the_extra_args_with_nothing_writable_in_them() {
-        let extra_args: Vec<String> = ["--bind", "/srv/data", "/srv/data"]
-            .into_iter()
-            .chain(["--dev-bind", "/dev", "/dev", "--share-net"])
-            .chain(["--overlay-src", "/srv/base"])
-            .chain(["--overlay", "/srv/upper", "/srv/work", "/srv/merged"])
-            .map(String::from)
-            .collect();
-        let read_only: Vec<&str> = ["--ro-bind", "/srv/data", "/srv/data", "--share-net"]
-            .into_iter()
-            .chain(["--overlay-src", "/srv/base", "--overlay-src", "/srv/upper"])
-            .chain(["--ro-overlay", "/srv/merged"])
-            .collect();
-
-        assert_eq!(extra_args_for(&extra_args, HomeAccess::ReadOnly), read_only);
-        assert_eq!(
-            extra_args_for(&extra_args, HomeAccess::Writable),
-            extra_args
-        );
     }
 
     #[test]

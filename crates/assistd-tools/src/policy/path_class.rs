@@ -23,8 +23,8 @@ const HOME_CREDENTIALS: &[&str] = &[".gnupg", ".netrc", ".ssh"];
 /// Keyrings, below each data directory.
 const DATA_CREDENTIALS: &[&str] = &["keyrings", "kwalletd"];
 
-/// What starts programs at login, below each config directory.
-const CONFIG_STARTUP: &[&str] = &["autostart", "environment.d", "systemd/user"];
+/// What starts programs at login or sets their environment, below each config directory.
+const CONFIG_STARTUP: &[&str] = &["autostart", "environment.d", "systemd"];
 
 /// User units, below each data directory, for when systemd cannot be asked.
 const DATA_STARTUP: &[&str] = &["systemd/user"];
@@ -114,6 +114,35 @@ pub struct GuardRoots {
     pub exempt: Vec<PathBuf>,
 }
 
+/// What runs without being asked for once written: at login, by systemd or in every shell.
+#[derive(Debug, Clone, Default)]
+pub(super) struct StartupPaths {
+    pub(super) dirs: Vec<PathBuf>,
+    /// Shell startup files, and the directories fish reads them from.
+    pub(super) shell_profiles: Vec<PathBuf>,
+}
+
+impl StartupPaths {
+    /// Those of `home`, whose config and data directories are also at `config_home` and
+    /// `data_home`; not all of them exist.
+    pub(super) fn of(
+        home: &Path,
+        config_home: Option<PathBuf>,
+        data_home: Option<PathBuf>,
+    ) -> Self {
+        let config = xdg_dirs(config_home, home, DEFAULT_CONFIG_HOME);
+        let data = xdg_dirs(data_home, home, DEFAULT_DATA_HOME);
+        let mut dirs = names_below(&config, CONFIG_STARTUP);
+        dirs.extend(names_below(&data, DATA_STARTUP));
+        let mut shell_profiles = names_below(&[home.to_path_buf()], HOME_SHELL_PROFILES);
+        shell_profiles.extend(names_below(&config, CONFIG_SHELL_PROFILES));
+        Self {
+            dirs,
+            shell_profiles,
+        }
+    }
+}
+
 /// The guarded paths of one `$HOME`, canonical, and the working directory relative targets
 /// resolve against.
 #[derive(Debug, Clone, Default)]
@@ -196,24 +225,18 @@ impl PathGuards {
                 ..Self::default()
             };
         };
+        let startup = StartupPaths::of(
+            real_home,
+            roots.config_home.clone(),
+            roots.data_home.clone(),
+        );
         let config = xdg_dirs(roots.config_home, real_home, DEFAULT_CONFIG_HOME);
         let data = xdg_dirs(roots.data_home, real_home, DEFAULT_DATA_HOME);
-        let home_dir = [real_home.to_path_buf()];
-        let below = |bases: &[PathBuf], names: &[&str]| -> Vec<PathBuf> {
-            bases
-                .iter()
-                .flat_map(|base| names.iter().map(move |name| base.join(name)))
-                .collect()
-        };
-        let mut credentials = below(&home_dir, HOME_CREDENTIALS);
-        credentials.extend(below(&data, DATA_CREDENTIALS));
-        let mut startup = below(&config, CONFIG_STARTUP);
-        startup.extend(below(&data, DATA_STARTUP));
-        let mut profiles = below(&home_dir, HOME_SHELL_PROFILES);
-        profiles.extend(below(&config, CONFIG_SHELL_PROFILES));
+        let mut credentials = names_below(&[real_home.to_path_buf()], HOME_CREDENTIALS);
+        credentials.extend(names_below(&data, DATA_CREDENTIALS));
         sensitive.extend(tagged(credentials, Guarded::Credentials));
-        sensitive.extend(tagged(startup, Guarded::Startup));
-        sensitive.extend(tagged(profiles, Guarded::ShellProfile));
+        sensitive.extend(tagged(startup.dirs, Guarded::Startup));
+        sensitive.extend(tagged(startup.shell_profiles, Guarded::ShellProfile));
         let mut irreplaceable = vec![(real_home.to_path_buf(), Guarded::Home)];
         irreplaceable.extend(tagged(
             personal_folders(real_home, &config),
@@ -704,6 +727,13 @@ fn tagged(paths: Vec<PathBuf>, guarded: Guarded) -> Vec<(PathBuf, Guarded)> {
         .collect()
 }
 
+fn names_below(bases: &[PathBuf], names: &[&str]) -> Vec<PathBuf> {
+    bases
+        .iter()
+        .flat_map(|base| names.iter().map(move |name| base.join(name)))
+        .collect()
+}
+
 /// `xdg_home` when it is absolute, and `home`'s `default` below it, deduplicated.
 fn xdg_dirs(xdg_home: Option<PathBuf>, home: &Path, default: &str) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = xdg_home
@@ -1031,6 +1061,7 @@ mod tests {
             "cd ~ && grep -r -A 1 BEGIN",
             "echo 'run' >> ~/.bashrc",
             "cp unit ~/.config/systemd/user/evil.service",
+            "cp conf ~/.config/systemd/user.conf",
             "mv .zshrc ~",
             "echo 'run' >> ~/.bash_login",
             "cat ~/.config/gh/hosts.yml",
