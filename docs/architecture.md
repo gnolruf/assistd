@@ -484,6 +484,10 @@ One per-query state machine, single-threaded per turn. The loop:
    image attachments to the history.
 2. `backend.step(tools.openai_schemas(), tx)` — send `messages +
    tools` to llama-server, stream tokens.
+   llama-server refuses the whole request when it cannot convert one tool's
+   schema, without naming the tool. `LlamaClient` then finds the tools at
+   fault with one-token requests, repeats the step without them, and leaves
+   them out of every later request until the daemon restarts.
 3. The response is either text (`StepOutcome::Final` → emit
    `EventBody::Delta` per token, then `EventBody::Done`) or tool calls
    (`StepOutcome::ToolCalls` → step 4). A response cut off at the

@@ -4,6 +4,7 @@
 pub mod client;
 pub mod error;
 pub mod history;
+mod refused_tools;
 pub mod sse;
 pub mod think_splitter;
 pub mod wire;

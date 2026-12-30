@@ -1102,6 +1102,131 @@ async fn step_refused_as_over_the_context_window_drops_old_history_and_retries_o
     );
 }
 
+fn named_tool(name: &str) -> Value {
+    json!({
+        "type": "function",
+        "function": {"name": name, "parameters": {"type": "object"}},
+    })
+}
+
+fn offered_tools(request: &CapturedRequest) -> Vec<&str> {
+    request.body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect()
+}
+
+fn schema_refusal() -> StreamResponse {
+    StreamResponse::HttpError(500, "JSON schema error".into())
+}
+
+fn ok_reply() -> StreamResponse {
+    StreamResponse::Deltas(vec!["ok".into()])
+}
+
+async fn scripted_client(responses: Vec<StreamResponse>) -> (Script, LlamaClient) {
+    let script = Script::new();
+    for response in responses {
+        script.push_stream(response).await;
+    }
+    let (port, _server) = spawn_fake(script.clone()).await;
+    (script, build_client(&client_spec(port)))
+}
+
+/// Run one step that offers `tools` and return the messages of its `ToolsWithdrawn` events.
+async fn withdrawals(backend: &dyn LlmBackend, tools: Vec<Value>) -> Vec<String> {
+    backend.push_user("question".into(), vec![]).await.unwrap();
+    let (tx, mut rx) = mpsc::channel(32);
+    backend.step(tools, tx).await.unwrap();
+    drain(&mut rx)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            LlmEvent::Status {
+                event: StatusKind::ToolsWithdrawn,
+                message,
+                ..
+            } => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tool_the_server_refuses_is_left_out_from_then_on_and_each_client_reports_it_once() {
+    let (script, client) = scripted_client(vec![
+        schema_refusal(),
+        ok_reply(),
+        schema_refusal(),
+        ok_reply(),
+        schema_refusal(),
+        schema_refusal(),
+        ok_reply(),
+    ])
+    .await;
+    let tools: Vec<Value> = ["run", "bad", "search"].map(named_tool).into();
+    let sub_agent = client
+        .isolated_backend("sub".into(), SlotAssignment::Unassigned)
+        .unwrap();
+
+    for reporting in [&client as &dyn LlmBackend, sub_agent.as_ref()] {
+        let reported = withdrawals(reporting, tools.clone()).await;
+        assert!(
+            matches!(reported.as_slice(), [message] if message.ends_with(": bad")),
+            "{reported:?}"
+        );
+    }
+    assert!(withdrawals(&client, tools).await.is_empty());
+
+    let captured = script.captured().await;
+    let offered: Vec<_> = captured.iter().map(offered_tools).collect();
+    assert_eq!(
+        offered,
+        [
+            vec!["run", "bad", "search"],
+            vec![],
+            vec!["run", "bad", "search"],
+            vec!["run"],
+            vec!["run", "bad"],
+            vec!["bad"],
+            vec![],
+            vec!["run", "search"],
+            vec!["run", "search"],
+            vec!["run", "search"],
+            vec!["run", "search"],
+        ]
+    );
+    assert!(captured[8].body.to_string().contains("question"));
+}
+
+#[tokio::test]
+async fn a_passing_server_error_during_the_search_withdraws_no_working_tool() {
+    let passing_error = StreamResponse::HttpError(500, "decode failed".into());
+    let (script, client) = scripted_client(vec![
+        schema_refusal(),
+        ok_reply(),
+        schema_refusal(),
+        passing_error,
+        ok_reply(),
+        ok_reply(),
+        schema_refusal(),
+        schema_refusal(),
+        ok_reply(),
+    ])
+    .await;
+
+    let reported = withdrawals(&client, ["run", "bad"].map(named_tool).into()).await;
+
+    assert!(
+        matches!(reported.as_slice(), [message] if message.ends_with(": bad")),
+        "{reported:?}"
+    );
+    let captured = script.captured().await;
+    assert_eq!(offered_tools(captured.last().unwrap()), ["run"]);
+}
+
 #[tokio::test]
 async fn step_fails_with_the_error_llama_server_reports_mid_stream() {
     let partial = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
