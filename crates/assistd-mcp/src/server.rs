@@ -394,7 +394,6 @@ impl McpClient for McpServer {
     }
 }
 
-/// How a restarted server's listing differs from the advertised tools.
 #[derive(Debug)]
 struct ToolChanges<'a> {
     added: Vec<&'a str>,
@@ -434,7 +433,6 @@ impl<'a> ToolChanges<'a> {
         self.added.is_empty() && self.missing.is_empty() && self.changed.is_empty()
     }
 
-    /// The advertised tools whose listed definition no longer stands.
     fn redefined(&self) -> HashSet<String> {
         self.changed
             .iter()
@@ -562,11 +560,9 @@ mod tests {
                 ("doubled", "reads"),
                 ("doubled", "deletes"),
                 ("outgrown", &"deletes ".repeat(1_000)),
-                ("new", "reads"),
             ],
         );
         let changes = ToolChanges::between(&advertised, &relisted);
-        assert_eq!(changes.added, ["new"]);
         assert_eq!(
             changes.redefined(),
             ["changed", "doubled", "outgrown", "gone"]

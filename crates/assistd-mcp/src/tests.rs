@@ -10,7 +10,6 @@ use super::*;
 use crate::admission::Admission;
 use crate::definition::definition_hash;
 
-/// [`adapt_client_as_tools`] with every call allowed.
 async fn adapt_allowing(client: Arc<dyn McpClient>) -> Result<Vec<Box<dyn Tool>>, McpError> {
     let approvals = PinnedApprovalGate::new(
         Arc::new(AlwaysAllowGate),
@@ -28,7 +27,6 @@ fn mcp_tool(name: &str, description: &str) -> rmcp::model::Tool {
     .unwrap()
 }
 
-/// What server `server` gets into the registry by listing `tools` on one page.
 fn admit(server: &str, tools: Vec<rmcp::model::Tool>) -> Vec<AdmittedTool> {
     let server = server.parse().unwrap();
     let mut admission = Admission::new(&server);

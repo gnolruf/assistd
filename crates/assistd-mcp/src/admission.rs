@@ -31,7 +31,7 @@ pub(crate) const MAX_TOOLS_PER_SERVER: usize = 128;
 /// Largest combined description-plus-schema size, in bytes, admitted from one server.
 const MAX_SERVER_CATALOG_BYTES: usize = 128 * 1024;
 
-/// Most skipped tools of one listing that get a log line each; the rest are only counted.
+/// Most skipped tools of one listing that get a log line each.
 const MAX_LOGGED_SKIPS: usize = 16;
 
 /// Why an advertised tool was left out of the registry.
@@ -61,7 +61,6 @@ pub struct AdmittedTool {
     pub definition: DefinitionHash,
 }
 
-/// What was kept of a server's listing.
 #[derive(Debug)]
 pub(crate) struct Listing {
     pub(crate) tools: Vec<AdmittedTool>,
@@ -70,7 +69,6 @@ pub(crate) struct Listing {
     pub(crate) redefined: HashSet<String>,
 }
 
-/// The tools admitted so far from one server's listing, which arrives in pages.
 #[derive(Debug)]
 pub(crate) struct Admission<'a> {
     server: &'a McpServerName,
@@ -93,7 +91,6 @@ impl<'a> Admission<'a> {
         }
     }
 
-    /// An admission that also notes which of the `advertised` tools are listed differently.
     pub(crate) fn relisting(
         server: &'a McpServerName,
         advertised: &'a BTreeMap<String, DefinitionHash>,
@@ -108,10 +105,9 @@ impl<'a> Admission<'a> {
         self.server
     }
 
-    /// Admit the tools of `page` in listed order, each with the chat-template tokens in its
-    /// description and schema made inert, skipping with a warning any whose name is invalid
-    /// or taken, or whose description or schema is over its cap. Breaks once a tool does not
-    /// fit the server's count or byte budget: no later one is to be admitted.
+    /// Admit the acceptable tools of `page` in listed order, their chat-template tokens made
+    /// inert. Breaks once a tool does not fit the server's count or byte budget: no later one
+    /// is to be admitted.
     pub(crate) fn admit_page(&mut self, page: Vec<Tool>) -> ControlFlow<()> {
         let page: Vec<Tool> = page.into_iter().map(without_template_tokens).collect();
         self.note_redefined(&page);
@@ -149,7 +145,6 @@ impl<'a> Admission<'a> {
         ControlFlow::Continue(())
     }
 
-    /// End the listing, logging how many skipped tools got no line of their own.
     pub(crate) fn finish(self) -> Listing {
         let unlogged = self.skipped.saturating_sub(MAX_LOGGED_SKIPS);
         if unlogged > 0 {

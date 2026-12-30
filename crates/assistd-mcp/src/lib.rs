@@ -287,8 +287,9 @@ impl Tool for McpToolAdapter {
     }
 }
 
-/// [`Tool`] entries for every tool `client` lists, under its registry name. Calls ask first unless `approvals` holds the tool's definition, and always once they could
-/// carry off what was read from this machine; images become a text note when `vision` says no.
+/// [`Tool`] entries for every tool `client` lists. Calls ask first unless `approvals` holds the
+/// tool's definition, and always once they could carry off what was read from this machine;
+/// images become a text note when `vision` says no.
 pub async fn adapt_client_as_tools(
     client: Arc<dyn McpClient>,
     approvals: &PinnedApprovalGate,

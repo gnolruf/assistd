@@ -1682,8 +1682,9 @@ An MCP tool's approval is kept with the SHA-256 of the definition its server lis
 still hashes to it: a redefined tool asks again, with a prompt that says it has changed
 since it was approved, and a grant a plan or saved task carries is pinned the same way.
 When a server restarts under a running daemon and lists a tool differently, even once
-beside the original, or no longer lists it, every call to that tool asks, with no "always allow", until the daemon restarts
-and offers the new definition. The hash pins what a server declares, not what it does.
+beside the original, or no longer lists it, every call to that tool asks, with no
+"always allow", until the daemon restarts and offers the new definition. The hash pins
+what a server declares, not what it does.
 An approved host is trusted with what the model was told, not with what it
 has read. Once a tool call has read this machine into a history, `web fetch`
 asks about every URL, approved host or not, with no "always allow", and `relay`
@@ -2948,11 +2949,9 @@ server's `request_timeout_secs`, and a timeout surfaces as a structured
 error to the model. Each message is capped at 64 MiB, whether a stdio
 line, an HTTP body or one SSE event; an oversized reply fails that call
 and leaves the session up. A tool listing is read a page at a time and
-stops at 128 tools, 128 KiB of descriptions and schemas, or 128 pages. Only
-the admitted tools are kept: `rmcp`'s response cache, which would hold
-every page, is off, and an HTTP server that answers the handshake with
-protocol 2026-07-28 is refused, because `rmcp` keeps every listed schema
-at that version. HTTP redirects are followed only within the
+stops at 128 tools, 128 KiB of descriptions and schemas, or 128 pages. An
+HTTP server that answers the handshake with protocol 2026-07-28 is
+refused, because `rmcp` keeps every listed schema at that version. HTTP redirects are followed only within the
 configured origin, and logs name a remote server by its origin alone.
 
 An `auth = "oauth"` entry also sends an OAuth 2.1 bearer token. At

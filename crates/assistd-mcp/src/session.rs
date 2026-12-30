@@ -62,8 +62,6 @@ impl McpPeer {
             .map_err(McpError::from)
     }
 
-    /// The server's tools that pass `admission`, read a page at a time until its budget or
-    /// [`MAX_LISTED_PAGES`] runs out.
     pub(crate) async fn list_tools(&self, admission: Admission<'_>) -> Result<Listing, McpError> {
         self.within_timeout(self.admit_pages(admission)).await
     }
