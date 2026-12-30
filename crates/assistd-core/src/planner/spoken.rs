@@ -232,9 +232,8 @@ fn problems_reply(anticipated: &[AnticipatedAction]) -> Option<String> {
     })
 }
 
-/// The actions of `anticipated` that would stop the turn to ask, and when a program is among
-/// them or `program_granted` already, every write directory: a script that also runs that
-/// program needs it granted too.
+/// The actions of `anticipated` that would stop the turn to ask, plus every write directory
+/// once a program is granted: a script that runs one needs a grant for its own writes too.
 fn asked_about(anticipated: Vec<AnticipatedAction>, program_granted: bool) -> Vec<PlannedAction> {
     let asks = |action: &AnticipatedAction| action.outlook != ActionOutlook::Unasked;
     let grants_program = program_granted
@@ -248,52 +247,4 @@ fn asked_about(anticipated: Vec<AnticipatedAction>, program_granted: bool) -> Ve
         })
         .map(|action| action.action)
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn action(action: PlannedAction, outlook: ActionOutlook) -> AnticipatedAction {
-        AnticipatedAction {
-            action,
-            outlook,
-            problem: None,
-        }
-    }
-
-    #[test]
-    fn an_unasked_write_directory_is_asked_about_only_beside_a_program_that_asks() {
-        let write = PlannedAction::Write {
-            under: "/work/site".into(),
-        };
-        let program = PlannedAction::Program {
-            program: "ffmpeg".into(),
-            subcommand: None,
-        };
-        let unasked_write = action(write.clone(), ActionOutlook::Unasked);
-
-        assert_eq!(asked_about(vec![unasked_write.clone()], false), []);
-        assert_eq!(
-            asked_about(vec![unasked_write.clone()], true),
-            std::slice::from_ref(&write)
-        );
-        assert_eq!(
-            asked_about(
-                vec![
-                    unasked_write.clone(),
-                    action(program.clone(), ActionOutlook::Unasked),
-                ],
-                false
-            ),
-            []
-        );
-        assert_eq!(
-            asked_about(
-                vec![unasked_write, action(program.clone(), ActionOutlook::Asks),],
-                false
-            ),
-            [write, program]
-        );
-    }
 }

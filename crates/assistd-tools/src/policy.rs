@@ -320,8 +320,7 @@ pub(crate) fn guarded_review(
     }
 }
 
-/// The paths `changes` name, as written and each once, with those removed ahead of the rest: a
-/// spoken list names only its first few.
+/// Removed paths lead because a spoken list names only its first few.
 fn removals_first(mut changes: Vec<Effect>) -> Vec<String> {
     changes.sort_by_key(|change| change.action != Action::Delete);
     let mut paths: Vec<String> = Vec::with_capacity(changes.len());

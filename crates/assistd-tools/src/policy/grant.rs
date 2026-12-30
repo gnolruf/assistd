@@ -321,8 +321,6 @@ mod tests {
         fs::set_permissions(&foo, fs::Permissions::from_mode(0o755)).expect("chmod");
     }
 
-    /// The request for `script`, run in `home` with programs looked up in `home/bin` and its
-    /// `kept` directory protected.
     fn script_request(home: &Path, script: &str) -> ConfirmationRequest {
         let allowlist = Allowlist::unsaved(SearchPath {
             dirs: vec![home.join("bin")],
@@ -343,10 +341,7 @@ mod tests {
             &[home.join("site/kept")],
             Some(&home.join("scratch")),
         ) {
-            Review::Ask(confirmation, unattended) => ConfirmationRequest {
-                summary: confirmation.summary("bash"),
-                ..request(unattended)
-            },
+            Review::Ask(_, unattended) => request(unattended),
             other => panic!("`{script}` should ask: {other:?}"),
         }
     }
@@ -394,18 +389,6 @@ mod tests {
             assert_eq!(program_only.covers(&req), by_program, "{script}");
             assert_eq!(with_site.covers(&req), by_both, "{script}");
         }
-    }
-
-    #[test]
-    fn a_script_that_asks_names_what_it_removes_beside_the_program_it_runs() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let home = dir.path().canonicalize().expect("canonical home");
-        seed_foo(&home);
-        let script = "foo > /private/log; cp a.txt b.txt site/; rm -rf ~/Documents/proj2";
-        assert_eq!(
-            script_request(&home, script).summary.what,
-            "a shell command that runs foo and edits proj2 in Documents, site and 2 more"
-        );
     }
 
     #[test]

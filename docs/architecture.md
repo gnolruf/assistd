@@ -1776,8 +1776,7 @@ that runs a granted program and also changes files itself (`foo && rm -r old`)
 needs a granted write directory for each path it changes, even inside the edit
 scope, but none for the sandbox's private `/tmp` or its scratch directory.
 Paths passed to the granted program count as that program's, unless one is in
-a protected directory, which no grant covers. A script that asks anyway names
-the paths it changes in its question, removals first. Prompts no
+a protected directory, which no grant covers. Prompts no
 mode approves unasked are never covered and still ask one at a time: a
 sensitive path, a fetch or a networked MCP call after local reads, a fetch over plain HTTP, a write too long
 to show, a launch with files or a URL, and a script whose programs the

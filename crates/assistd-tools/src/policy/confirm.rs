@@ -678,7 +678,6 @@ impl ConfirmRouter {
         }
     }
 
-    /// Whether a headless turn was granted a program to run.
     pub fn has_granted_program(&self) -> bool {
         matches!(&self.answerer, Answerer::Voice(asks) if asks.grant.lock().has_program())
     }

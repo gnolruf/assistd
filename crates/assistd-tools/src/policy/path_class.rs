@@ -449,8 +449,7 @@ impl PathGuards {
         }
     }
 
-    /// Why the first of the copied or moved `sources` that cannot be vetted cannot. Blocks on
-    /// the filesystem.
+    /// Why a copy or move of `sources` cannot be vetted. Blocks on the filesystem.
     pub(crate) fn unnamed_cargo_in(&self, sources: &[String]) -> Option<String> {
         sources.iter().find_map(|source| self.unnamed_cargo(source))
     }
