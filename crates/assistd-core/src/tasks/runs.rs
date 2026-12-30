@@ -475,7 +475,7 @@ impl TaskService {
     }
 
     /// The context of the run's turn on `lane`: every confirmation labelled as the run's
-    /// and approved by the task's mode or hosts, or parked, its history starting from the
+    /// and approved by the task's mode or allowances, or parked, its history starting from the
     /// reads of `opening`, and its `relay` calls stored as they run when it is persisted.
     fn task_turn_context(
         &self,
@@ -502,7 +502,7 @@ impl TaskService {
             source,
             spec.mode,
             safety_judge(&self.deps.config, judge_model),
-            spec.allowed_hosts.clone(),
+            spec.allowances(),
             Arc::new(parking),
             self.deps.open_prompts.clone(),
         );

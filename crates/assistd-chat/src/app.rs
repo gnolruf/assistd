@@ -214,7 +214,7 @@ pub(super) struct ConfirmationRequest {
 pub(super) enum AnswerTo {
     /// The active reply's query connection.
     Reply,
-    /// This paused task run, where a confirmation's "always" allows the host for its task.
+    /// This paused task run, where a confirmation's "always" allows the host or app for its task.
     TaskRun(TaskRunId),
 }
 
@@ -240,13 +240,14 @@ impl ConfirmationPrompt {
         Self::answered_to(confirm_id, request, AnswerTo::Reply)
     }
 
-    /// The prompt paused task run `run` waits on, offering "always" when it names a host.
+    /// The prompt paused task run `run` waits on, offering "always" when its task can
+    /// allow what it asks for.
     pub(super) fn for_task_run(run: TaskRunId, prompt: PausedConfirmation) -> Self {
         let request = ConfirmationRequest {
             tool: prompt.tool,
             script: prompt.script,
             matched_pattern: prompt.matched_pattern,
-            always_allow: prompt.host.into_iter().map(String::from).collect(),
+            always_allow: prompt.allowance.iter().map(ToString::to_string).collect(),
             source: prompt.source,
         };
         Self::answered_to(prompt.confirm_id, request, AnswerTo::TaskRun(run))

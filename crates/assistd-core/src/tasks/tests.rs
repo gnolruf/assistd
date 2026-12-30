@@ -9,9 +9,9 @@ use tokio::sync::{Notify, mpsc, watch};
 
 use assistd_config::Config;
 use assistd_ipc::{
-    Event, EventBody, EventKind, HostName, LaneHolder, PausedPrompt, PermissionMode, PlanMode,
+    Event, EventBody, EventKind, LaneHolder, PausedPrompt, PermissionMode, PlanMode,
     PresenceTarget, QuestionAnswer, Request, RequestBody, SubscribeFilter, SuspendReason,
-    TaskQueueOp, TaskRequest, TaskRunState,
+    TaskAllowance, TaskQueueOp, TaskRequest, TaskRunState,
 };
 use assistd_llm::{EchoBackend, LlmBackend, ScriptedBackend, Step, ToolCall, TurnBackend};
 use assistd_memory::{HistoryScope, SessionId};
@@ -573,10 +573,7 @@ async fn always_allowing_a_paused_fetch_adds_its_host_to_the_task_and_stops_aski
 
     let run = queue_task_run(&state, task).await;
     let prompt = await_task_queue(&state, paused_confirmation).await;
-    assert_eq!(
-        prompt.host.as_ref().map(HostName::as_str),
-        Some("new.example")
-    );
+    assert_eq!(prompt.allowance, TaskAllowance::web_host("new.example"));
 
     let (res, events) = dispatch(
         &state,
@@ -606,7 +603,7 @@ async fn always_allowing_a_paused_fetch_adds_its_host_to_the_task_and_stops_aski
     else {
         panic!("unexpected events: {events:?}");
     };
-    assert_eq!(spec.allowed_hosts, [prompt.host.clone().unwrap()]);
+    assert_eq!(spec.allowances(), Vec::from_iter(prompt.allowance.clone()));
     runs_end_unasked(&state, Some(&prompt.confirm_id)).await;
     settle_task_runs(&state).await;
     assert_eq!(*outcomes.lock(), ["fetched", "fetched"]);
@@ -707,6 +704,7 @@ async fn a_refine_sends_the_rewrite_and_none_of_its_planning_turn() {
         prompt: "summarize my inbox".to_string().try_into().unwrap(),
         mode: PermissionMode::Manual,
         allowed_hosts: Vec::new(),
+        allowed_apps: Vec::new(),
         feedback: None,
     };
 

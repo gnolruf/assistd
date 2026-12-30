@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use assistd_ipc::{ActionOutlook, HostName, PermissionMode, PlannedAction};
+use assistd_ipc::{ActionOutlook, HostName, PermissionMode, PlannedAction, TaskAllowance};
 use assistd_utils::path::canonical_existing;
 use assistd_utils::program::find_program;
 
@@ -44,6 +44,19 @@ impl ActionCheck {
         }
     }
 
+    /// The same checks for the work of a task run, which works in an app's windows unasked
+    /// only when its task allows the app, not when the app is approved for good.
+    pub fn for_task_run(&self) -> Self {
+        let approvals = self.approvals.clone().map(|approvals| StandingApprovals {
+            app_windows: Arc::new(Approvals::unsaved()),
+            ..approvals
+        });
+        Self {
+            search_path: self.search_path.clone(),
+            approvals,
+        }
+    }
+
     /// Why `action` would fail here: a program not on the search path, a host that is not one,
     /// an MCP tool `tools` lacks, an app that cannot be launched or whose windows are never
     /// read, or a write directory that is relative or not one. Blocks on the filesystem.
@@ -62,20 +75,16 @@ impl ActionCheck {
         }
     }
 
-    /// Whether work under `mode`, also fetching from `allowed_hosts` unasked, would run `action`
+    /// Whether work under `mode`, also doing what `allowed` covers unasked, would run `action`
     /// without asking. Blocks on the filesystem.
     pub fn outlook(
         &self,
         action: &PlannedAction,
         mode: PermissionMode,
-        allowed_hosts: &[HostName],
+        allowed: &[TaskAllowance],
     ) -> ActionOutlook {
-        let listed = match action {
-            PlannedAction::WebHost { host } => allowed_hosts
-                .iter()
-                .any(|allowed| allowed.as_str().eq_ignore_ascii_case(host)),
-            _ => false,
-        };
+        let listed =
+            TaskAllowance::covering(action).is_some_and(|allowance| allowed.contains(&allowance));
         let approved = self
             .approvals
             .as_ref()

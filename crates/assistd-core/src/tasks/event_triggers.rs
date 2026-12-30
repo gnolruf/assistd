@@ -213,6 +213,7 @@ mod tests {
                 enabled: true,
                 mode: assistd_ipc::PermissionMode::Manual,
                 allowed_hosts: Vec::new(),
+                allowed_apps: Vec::new(),
                 announce: false,
                 kept_runs: None,
                 handoff: None,

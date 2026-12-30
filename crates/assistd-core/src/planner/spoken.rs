@@ -119,7 +119,7 @@ impl ProposeSpokenPlanTool {
         let tools = self.catalog.snapshot();
         let permissions = WorkPermissions {
             mode: PermissionMode::AcceptEdits,
-            allowed_hosts: Vec::new(),
+            allowed: Vec::new(),
         };
         on_blocking_pool(move || anticipated(actions, &checks, &tools, &permissions)).await
     }

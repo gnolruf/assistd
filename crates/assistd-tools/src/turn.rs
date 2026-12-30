@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
-use tracing::warn;
+use tracing::{info, warn};
 
 use assistd_config::McpServerName;
 use assistd_ipc::{AgentId, Attachment, LlmEvent, PermissionMode, Question, RelayCallId, TaskId};
@@ -113,10 +113,29 @@ impl HostReads {
     }
 }
 
-/// What the user said in place of approving an agent's prompts, kept until that agent is
-/// told. Clones share the messages.
+/// What an agent is told of a prompt its tool call was denied, beside the call's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decline {
+    /// The user declined with these words.
+    Said(String),
+    /// The user said no to what the agent asked, in this call or earlier in the turn.
+    Stands,
+    /// The user said no to what a sub-agent the call started asked.
+    StandsForSubAgent,
+}
+
+/// The declines an agent is yet to be told of. Clones share them.
 #[derive(Debug, Clone, Default)]
-struct DeclineMessages(Arc<Mutex<Vec<String>>>);
+struct Declines(Arc<Mutex<Vec<Decline>>>);
+
+impl Declines {
+    fn add(&self, decline: Decline) {
+        let mut declines = self.0.lock();
+        if !declines.contains(&decline) {
+            declines.push(decline);
+        }
+    }
+}
 
 /// What an agent is told beside the result of its tool call in flight if the call is cut
 /// off. Clones share the note.
@@ -147,7 +166,9 @@ struct CallStream {
 #[derive(Debug, Clone)]
 pub struct TurnContext {
     router: Option<Arc<ConfirmRouter>>,
-    decline_messages: DeclineMessages,
+    declines: Declines,
+    /// The declines of each agent that called down to this one, outermost first.
+    callers_declines: Vec<Declines>,
     cut_off_note: CutOffNote,
     passed_up: PassedUp,
     agent_ids: AgentIds,
@@ -179,7 +200,8 @@ impl Default for TurnContext {
     fn default() -> Self {
         Self {
             router: None,
-            decline_messages: DeclineMessages::default(),
+            declines: Declines::default(),
+            callers_declines: Vec::new(),
             cut_off_note: CutOffNote::default(),
             passed_up: PassedUp::default(),
             agent_ids: AgentIds::default(),
@@ -260,7 +282,8 @@ impl TurnContext {
     /// the prompts its tool calls raise and takes the questions they pass up. It has its own
     /// sub-agent numbers, `ui` elements, looks, grants, devices and output, and no call in flight.
     pub fn for_agent(mut self) -> Self {
-        self.decline_messages = DeclineMessages::default();
+        self.callers_declines
+            .push(std::mem::take(&mut self.declines));
         self.cut_off_note = CutOffNote::default();
         self.passed_up = PassedUp::default();
         self.agent_ids = AgentIds::default();
@@ -292,9 +315,9 @@ impl TurnContext {
         }
     }
 
-    /// Ask whoever answers the turn's prompts, keeping a message given instead of an
-    /// approval for [`take_decline_messages`](Self::take_decline_messages). Denied when
-    /// nobody answers.
+    /// Ask whoever answers the turn's prompts, unless they already declined the same thing in
+    /// this turn. Denied when nobody answers. What the agent is to hear of a denial waits in
+    /// [`take_declines`](Self::take_declines).
     pub async fn ask(&self, req: ConfirmationRequest) -> Approval {
         let Some(router) = &self.router else {
             warn!(
@@ -305,18 +328,41 @@ impl TurnContext {
             );
             return Approval::Deny;
         };
-        match router.ask(req).await {
+        if router.already_declined(&req) {
+            info!(
+                target: "assistd::policy",
+                tool = %req.tool,
+                pattern = %req.matched_pattern,
+                "command denied: the user already declined it in this turn"
+            );
+            self.tell_decline_stands();
+            return Approval::Deny;
+        }
+        match router.ask(req.clone()).await {
+            Answer::Choice(Approval::Deny) => {
+                if router.already_declined(&req) {
+                    self.tell_decline_stands();
+                }
+                Approval::Deny
+            }
             Answer::Choice(approval) => approval,
             Answer::Message(message) => {
-                self.decline_messages.0.lock().push(message);
+                self.declines.add(Decline::Said(message));
                 Approval::Deny
             }
         }
     }
 
-    /// What the user said when declining prompts since the last call, oldest first.
-    pub fn take_decline_messages(&self) -> Vec<String> {
-        std::mem::take(&mut self.decline_messages.0.lock())
+    fn tell_decline_stands(&self) {
+        self.declines.add(Decline::Stands);
+        for caller in &self.callers_declines {
+            caller.add(Decline::StandsForSubAgent);
+        }
+    }
+
+    /// What the agent is to be told of the prompts denied since the last call, oldest first.
+    pub fn take_declines(&self) -> Vec<Decline> {
+        std::mem::take(&mut self.declines.0.lock())
     }
 
     /// Have the calling agent told `note` beside the result of its tool call in flight if

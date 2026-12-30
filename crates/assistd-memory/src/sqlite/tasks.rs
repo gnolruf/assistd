@@ -28,7 +28,8 @@ mod session_tasks;
 
 const TASK_COLUMNS: &str = "id, name, prompt, triggers, enabled, mode, allowed_hosts, announce, \
      next_fire_at, kept_runs, agent, agent_inputs, created_by, \
-     (SELECT uuid FROM sessions s WHERE s.id = tasks.session_id), one_off";
+     (SELECT uuid FROM sessions s WHERE s.id = tasks.session_id), one_off, \
+     allowed_apps";
 
 const RUN_RECORD_COLUMNS: &str = "id, trigger, state, suspend_reason, failure, queued_at, \
      started_at, ended_at, reply, \
@@ -744,8 +745,9 @@ fn insert_task(tx: &Transaction<'_>, spec: TaskSpec, now: i64) -> rusqlite::Resu
     let (agent, inputs) = handoff_columns(spec.handoff.as_ref())?;
     let id = tx.query_row(
         "INSERT INTO tasks (name, prompt, triggers, enabled, mode, allowed_hosts, announce,
-                            kept_runs, agent, agent_inputs, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+                            kept_runs, agent, agent_inputs, created_at, updated_at,
+                            allowed_apps)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)
          RETURNING id",
         rusqlite::params![
             spec.name.as_str(),
@@ -759,6 +761,7 @@ fn insert_task(tx: &Transaction<'_>, spec: TaskSpec, now: i64) -> rusqlite::Resu
             agent,
             inputs,
             now,
+            to_json(&spec.allowed_apps)?,
         ],
         |r| r.get(0),
     )?;
@@ -785,7 +788,8 @@ fn replace_task(
         "UPDATE tasks SET name = ?2, prompt = ?3, triggers = ?4, enabled = ?5, mode = ?6,
                           allowed_hosts = ?7, announce = ?8, kept_runs = ?9, agent = ?10,
                           agent_inputs = ?11, next_fire_at = NULL,
-                          updated_at = MAX(?12, created_at)
+                          updated_at = MAX(?12, created_at),
+                          allowed_apps = ?13
          WHERE id = ?1 AND one_off = 0
          RETURNING created_by, (SELECT uuid FROM sessions s WHERE s.id = tasks.session_id)",
         rusqlite::params![
@@ -801,6 +805,7 @@ fn replace_task(
             agent,
             inputs,
             now,
+            to_json(&spec.allowed_apps)?,
         ],
         |row| Ok((author_at(row, 0)?, row.get(1)?)),
     )?;
@@ -840,6 +845,7 @@ fn task_record(row: &Row<'_>) -> rusqlite::Result<TaskRecord> {
             enabled: row.get(4)?,
             mode: mode_at(row, 5)?,
             allowed_hosts: json_at(row, 6)?,
+            allowed_apps: json_at(row, 15)?,
             announce: row.get(7)?,
             kept_runs: kept_runs_at(row, 9)?,
             handoff: handoff_at(row, 10)?,
@@ -990,6 +996,7 @@ mod tests {
             enabled: true,
             mode: PermissionMode::AcceptEdits,
             allowed_hosts: vec!["example.org".to_string().try_into().unwrap()],
+            allowed_apps: vec!["firefox".to_string().try_into().unwrap()],
             announce: true,
             kept_runs: None,
             handoff: Some(Handoff {

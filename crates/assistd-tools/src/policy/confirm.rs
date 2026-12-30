@@ -16,8 +16,8 @@ use tracing::{info, warn};
 
 use assistd_config::defaults::CONFIRMATION_PROMPT_SECS;
 use assistd_ipc::{
-    ConfirmSource, Event, EventBody, HostName, PermissionMode, PlanVerdict, PlannedAction,
-    Question, QuestionAnswer, TaskId,
+    ConfirmSource, Event, EventBody, PermissionMode, PlanVerdict, PlannedAction, Question,
+    QuestionAnswer, TaskAllowance, TaskId,
 };
 
 use super::grant::{TurnGrant, spoken_needs};
@@ -96,8 +96,21 @@ pub enum Unattended {
     /// A fetch from this host, which a task run approves when its task allows the host; no
     /// mode approves it.
     WebHost(String),
-    /// Reading and acting in the windows of the app with this name; no mode approves it.
+    /// Reading and acting in the windows of the app with this name, which a task run approves
+    /// when its task allows the app; no mode approves it.
     AppWindows(String),
+}
+
+impl Unattended {
+    /// What a task must allow for its runs to approve the request; `None` when it can allow
+    /// nothing of the kind.
+    pub fn allowance(&self) -> Option<TaskAllowance> {
+        match self {
+            Self::WebHost(host) => TaskAllowance::web_host(host),
+            Self::AppWindows(app) => TaskAllowance::app_windows(app),
+            Self::Never | Self::ScopedEdit | Self::Judged(_) => None,
+        }
+    }
 }
 
 /// What the safety judge is told about a command besides its text, and what a turn's grant
@@ -352,7 +365,8 @@ impl VoiceAsks {
     }
 
     /// Approve `req` once when the user says so; an answer never approves anything for good.
-    async fn ask(&self, req: &ConfirmationRequest) -> Answer {
+    /// `None` when the user gave none.
+    async fn ask(&self, req: &ConfirmationRequest) -> Option<Answer> {
         if matches!(req.unattended, Unattended::WebHost(_)) && self.sites_left().is_some() {
             self.unplanned_sites.fetch_add(1, Ordering::AcqRel);
         }
@@ -363,7 +377,7 @@ impl VoiceAsks {
                 tool = %req.tool,
                 "command denied: an earlier spoken prompt of this turn went unanswered"
             );
-            return Approval::Deny.into();
+            return None;
         }
         let answer = self.gate.ask_aloud(req).await;
         info!(
@@ -375,9 +389,10 @@ impl VoiceAsks {
         );
         *unanswered = answer == SpokenAnswer::Unanswered;
         match answer {
-            SpokenAnswer::Confirm => Approval::Once.into(),
-            SpokenAnswer::Deny | SpokenAnswer::Unanswered => Approval::Deny.into(),
-            SpokenAnswer::Message(said) => Answer::Message(said),
+            SpokenAnswer::Confirm => Some(Approval::Once.into()),
+            SpokenAnswer::Deny => Some(Approval::Deny.into()),
+            SpokenAnswer::Message(said) => Some(Answer::Message(said)),
+            SpokenAnswer::Unanswered => None,
         }
     }
 
@@ -406,11 +421,35 @@ impl VoiceAsks {
     }
 }
 
-/// The hosts a task run fetches from unasked, and where its other prompts wait.
+/// What a task run does unasked, and where its other prompts wait.
 #[derive(Debug)]
 struct TaskRunAsks {
-    allowed_hosts: Mutex<Vec<HostName>>,
+    allowed: Mutex<Vec<TaskAllowance>>,
     parking: Arc<dyn PromptParking>,
+}
+
+/// A request the user said no to, which stands for every later one of the same command, web
+/// host or app.
+#[derive(Debug)]
+struct DeclinedRequest {
+    tool: String,
+    script: String,
+    allowance: Option<TaskAllowance>,
+}
+
+impl DeclinedRequest {
+    fn of(req: &ConfirmationRequest) -> Self {
+        Self {
+            tool: req.tool.clone(),
+            script: req.script.clone(),
+            allowance: req.unattended.allowance(),
+        }
+    }
+
+    fn stands_for(&self, req: &ConfirmationRequest) -> bool {
+        let same_command = self.tool == req.tool && self.script == req.script;
+        same_command || (self.allowance.is_some() && self.allowance == req.unattended.allowance())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -454,6 +493,8 @@ pub struct ConfirmRouter {
     timeout: Duration,
     pending: Mutex<PendingPrompts>,
     mode: Mutex<PermissionMode>,
+    /// What the user said no to, until they answer a question or set the mode.
+    declined: Mutex<Vec<DeclinedRequest>>,
     /// Answers for the user in [`PermissionMode::Auto`], which is refused without one.
     judge: Option<SafetyJudge>,
     /// Replaces [`ConfirmSource::Main`] on every prompt asked through this router.
@@ -484,6 +525,7 @@ impl ConfirmRouter {
             timeout,
             pending: Mutex::new(PendingPrompts::default()),
             mode: Mutex::new(PermissionMode::Manual),
+            declined: Mutex::default(),
             judge,
             main_source: None,
             answerer: Answerer::Client,
@@ -495,20 +537,20 @@ impl ConfirmRouter {
     }
 
     /// A router for a task run with no client behind it, labelling its prompts with `source`:
-    /// a prompt `mode` approves unasked, as for a client, or a fetch from one of
-    /// `allowed_hosts` is approved once, and any other waits in `parking`, counted in
+    /// a prompt `mode` approves unasked, as for a client, or one that `allowed`
+    /// covers is approved once, and any other waits in `parking`, counted in
     /// `open_prompts`. Auto mode falls back to Manual without a `judge`.
     pub fn for_task_run(
         request_id: String,
         source: ConfirmSource,
         mode: PermissionMode,
         judge: Option<SafetyJudge>,
-        allowed_hosts: Vec<HostName>,
+        allowed: Vec<TaskAllowance>,
         parking: Arc<dyn PromptParking>,
         open_prompts: OpenPrompts,
     ) -> Arc<Self> {
         let asks = TaskRunAsks {
-            allowed_hosts: Mutex::new(allowed_hosts),
+            allowed: Mutex::new(allowed),
             parking,
         };
         let router = Self {
@@ -565,6 +607,7 @@ impl ConfirmRouter {
                 ..PendingPrompts::default()
             }),
             mode: Mutex::new(PermissionMode::Manual),
+            declined: Mutex::default(),
             judge: None,
             main_source,
             answerer,
@@ -670,13 +713,21 @@ impl ConfirmRouter {
     /// Put `questions` to the user and await the answers, in order and with no timeout: shown
     /// to the client, asked out loud in a headless turn, or parked in a task run. Questions
     /// past the last answer went unanswered; `None` when nobody can answer, or they leave first.
+    /// An answer lets what the user declined before be asked about again.
     pub async fn raise(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
         let _open = self.open_prompts.open();
-        match &self.answerer {
+        let answers = match &self.answerer {
             Answerer::Client => self.raise_to_client(questions).await,
             Answerer::TaskRun(run) => run.parking.park_questions(questions).await,
             Answerer::Voice(asks) => asks.raise(&questions).await,
+        }?;
+        if answers
+            .iter()
+            .any(|answer| matches!(answer, QuestionAnswer::Answered { .. }))
+        {
+            self.declined.lock().clear();
         }
+        Some(answers)
     }
 
     async fn raise_to_client(&self, questions: Vec<Question>) -> Option<Vec<QuestionAnswer>> {
@@ -751,7 +802,8 @@ impl ConfirmRouter {
     }
 
     /// Answer later asks under `mode`, or under [`PermissionMode::Manual`] when it is Auto and
-    /// there is no judge; prompts already shown stay open.
+    /// there is no judge; prompts already shown stay open, and what the user declined before
+    /// may be asked about again.
     pub fn set_mode(&self, mode: PermissionMode) {
         let mode = if mode == PermissionMode::Auto && self.judge.is_none() {
             warn!(
@@ -763,11 +815,24 @@ impl ConfirmRouter {
             mode
         };
         *self.mode.lock() = mode;
+        self.declined.lock().clear();
+    }
+
+    /// Whether the user already said no to what `req` asks, for any agent of the turn, and has
+    /// not granted it since. A timeout or a refusal with a message is not such a no.
+    pub(crate) fn already_declined(&self, req: &ConfirmationRequest) -> bool {
+        !self.planning()
+            && self
+                .declined
+                .lock()
+                .iter()
+                .any(|declined| declined.stands_for(req))
+            && !self.granted(req)
     }
 
     /// Approve `req` once when a headless turn's grant or the mode lets it run unasked;
     /// otherwise prompt the client and await the answer, for a task run settle it by the
-    /// task's hosts or park it, or for a headless turn ask it out loud. Every failure is [`Approval::Deny`].
+    /// task's allowances or park it, or for a headless turn ask it out loud. Every failure is [`Approval::Deny`].
     pub(crate) async fn ask(&self, mut req: ConfirmationRequest) -> Answer {
         self.label(&mut req.source);
         if self.planning() {
@@ -778,11 +843,16 @@ impl ConfirmRouter {
             return Approval::Once.into();
         }
         let _open = self.open_prompts.open();
-        match &self.answerer {
-            Answerer::TaskRun(run) => self.ask_for_task_run(run, req).await,
+        let asked = DeclinedRequest::of(&req);
+        let answer = match &self.answerer {
+            Answerer::TaskRun(run) => Some(self.ask_for_task_run(run, req).await),
             Answerer::Voice(asks) => asks.ask(&req).await,
             Answerer::Client => self.ask_client(req).await,
+        };
+        if answer == Some(Approval::Deny.into()) {
+            self.declined.lock().push(asked);
         }
+        answer.unwrap_or(Approval::Deny.into())
     }
 
     /// Whether a headless turn's grant covers `req`, which then needs no verdict from the judge.
@@ -810,23 +880,20 @@ impl ConfirmRouter {
         }
     }
 
-    /// Approve `req` once when it fetches from a host the task allows; otherwise park it. An
-    /// answer holds for this prompt alone, except that "always" allows its host for the rest
+    /// Approve `req` once when the task allows its host or app; otherwise park it. An answer
+    /// holds for this prompt alone, except that "always" allows the host or app for the rest
     /// of the run.
     async fn ask_for_task_run(&self, run: &TaskRunAsks, req: ConfirmationRequest) -> Answer {
-        let host = match &req.unattended {
-            Unattended::WebHost(host) => HostName::try_from(host.clone()).ok(),
-            _ => None,
-        };
-        if let Some(host) = &host
-            && run.allowed_hosts.lock().contains(host)
+        let allowance = req.unattended.allowance();
+        if let Some(allowance) = &allowance
+            && run.allowed.lock().contains(allowance)
         {
             info!(
                 target: "assistd::policy",
                 tool = %req.tool,
                 source = ?req.source,
-                host = %host,
-                "approved: the task allows this host"
+                %allowance,
+                "approved: the task allows this host or app"
             );
             return Approval::Once.into();
         }
@@ -836,7 +903,7 @@ impl ConfirmRouter {
         };
         match answer {
             Answer::Choice(Approval::Always) => {
-                run.allowed_hosts.lock().extend(host);
+                run.allowed.lock().extend(allowance);
                 Approval::Once.into()
             }
             answer => answer,
@@ -884,10 +951,9 @@ impl ConfirmRouter {
         }
     }
 
-    async fn ask_client(&self, req: ConfirmationRequest) -> Answer {
-        let Some((prompt, answer)) = self.register(&req) else {
-            return Approval::Deny.into();
-        };
+    /// The client's answer to `req`; `None` when it gave none.
+    async fn ask_client(&self, req: ConfirmationRequest) -> Option<Answer> {
+        let (prompt, answer) = self.register(&req)?;
         let event = Event::new(
             self.request_id.clone(),
             EventBody::ConfirmRequest {
@@ -905,7 +971,7 @@ impl ConfirmRouter {
                 tool = %req.tool,
                 "command denied: client disconnected before confirm"
             );
-            return Approval::Deny.into();
+            return None;
         }
         self.await_answer(&req, answer).await
     }
@@ -951,16 +1017,16 @@ impl ConfirmRouter {
         &self,
         req: &ConfirmationRequest,
         answer: oneshot::Receiver<Answer>,
-    ) -> Answer {
+    ) -> Option<Answer> {
         match tokio::time::timeout(self.timeout, answer).await {
-            Ok(Ok(answer)) => answer,
+            Ok(Ok(answer)) => Some(answer),
             Ok(Err(_)) => {
                 warn!(
                     target: "assistd::policy",
                     tool = %req.tool,
                     "command denied: confirmation channel dropped"
                 );
-                Approval::Deny.into()
+                None
             }
             Err(_) => {
                 warn!(
@@ -969,7 +1035,7 @@ impl ConfirmRouter {
                     timeout_secs = self.timeout.as_secs(),
                     "command denied: no answer before timeout"
                 );
-                Approval::Deny.into()
+                None
             }
         }
     }
@@ -1099,6 +1165,7 @@ impl ConfirmationGate for IpcConfirmationGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Decline;
     use crate::commands::test_support::{FixedJudge, RecordingParking};
     use PermissionMode::{AcceptEdits, Auto, Manual};
 
@@ -1396,19 +1463,117 @@ mod tests {
         router.route_response(&confirm_id, answer).expect("routed");
 
         assert_eq!(asked.await.expect("spawned gate"), Approval::Deny);
-        assert!(main.take_decline_messages().is_empty());
-        assert_eq!(sub_agent.take_decline_messages(), ["yes, but in /tmp"]);
+        assert!(main.take_declines().is_empty());
+        assert_eq!(
+            sub_agent.take_declines(),
+            [Decline::Said("yes, but in /tmp".into())]
+        );
         assert_eq!(
             Answer::from_wire(true, false, Some("  ")),
             Approval::Once.into()
         );
     }
 
+    fn windows_of(app: &str, script: &str) -> ConfirmationRequest {
+        ConfirmationRequest {
+            tool: "ui".into(),
+            script: script.into(),
+            unattended: Unattended::AppWindows(app.into()),
+            ..sample_request()
+        }
+    }
+
     #[tokio::test]
-    async fn a_task_run_parks_all_but_its_allowed_hosts_and_what_its_mode_approves() {
+    async fn a_no_stands_for_every_agent_of_the_turn_until_the_user_sets_the_mode() {
+        let parking = Arc::new(RecordingParking {
+            parked: Mutex::new(Vec::new()),
+            answer: Approval::Deny,
+        });
+        let router = ConfirmRouter::for_task_run(
+            "t".into(),
+            ConfirmSource::Main,
+            Manual,
+            None,
+            Vec::new(),
+            Arc::clone(&parking) as Arc<dyn PromptParking>,
+            OpenPrompts::default(),
+        );
+        let main = TurnContext::answered_by(Arc::clone(&router));
+        let sub_agent = main.clone().for_agent();
+
+        for req in [windows_of("firefox", "ui tree 5"), sample_request()] {
+            assert_eq!(sub_agent.ask(req).await, Approval::Deny);
+        }
+        assert_eq!(sub_agent.take_declines(), [Decline::Stands]);
+        assert_eq!(main.take_declines(), [Decline::StandsForSubAgent]);
+        for req in [windows_of("Firefox", "ui look 6"), sample_request()] {
+            assert_eq!(main.ask(req).await, Approval::Deny);
+        }
+        assert_eq!(main.take_declines(), [Decline::Stands]);
+        main.ask(windows_of("thunderbird", "ui tree 7")).await;
+        router.set_mode(Manual);
+        main.ask(windows_of("firefox", "ui tree 5")).await;
+
+        assert_eq!(
+            *parking.parked.lock(),
+            ["ui tree 5", "rm -rf foo", "ui tree 7", "ui tree 5"]
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_plain_no_is_remembered_and_an_answered_question_lifts_it() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let router = ConfirmRouter::new(
+            "r".into(),
+            tx,
+            Duration::from_millis(200),
+            None,
+            OpenPrompts::default(),
+        );
+        let turn = TurnContext::answered_by(Arc::clone(&router));
+        let message = Answer::Message("close the tab first".into());
+        for answer in [None, Some(message), Some(Approval::Deny.into())] {
+            let answered = async {
+                let confirm_id = recv_confirm_id(&mut rx).await;
+                if let Some(answer) = answer {
+                    router.route_response(&confirm_id, answer).expect("routed");
+                }
+            };
+            let (approval, ()) = tokio::join!(turn.ask(sample_request()), answered);
+            assert_eq!(approval, Approval::Deny);
+        }
+        assert_eq!(
+            turn.take_declines(),
+            [Decline::Said("close the tab first".into()), Decline::Stands]
+        );
+        assert!(router.already_declined(&sample_request()));
+
+        let question = Question {
+            text: "Run it after all?".into(),
+            options: Vec::new(),
+        };
+        let replied = async {
+            let EventBody::Questions { raise_id, .. } = rx.recv().await.expect("questions").body
+            else {
+                panic!("expected questions");
+            };
+            let yes = QuestionAnswer::Answered { text: "yes".into() };
+            router.route_answers(&raise_id, vec![yes]).expect("routed");
+        };
+        tokio::join!(router.raise(vec![question]), replied);
+        assert!(!router.already_declined(&sample_request()));
+    }
+
+    #[tokio::test]
+    async fn a_task_run_parks_all_but_its_allowances_and_what_its_mode_approves() {
         let host = |host: &str| ConfirmationRequest {
             script: format!("fetch {host}"),
             unattended: Unattended::WebHost(host.into()),
+            ..sample_request()
+        };
+        let windows = |app: &str| ConfirmationRequest {
+            script: format!("ui {app}"),
+            unattended: Unattended::AppWindows(app.into()),
             ..sample_request()
         };
         let edit = ConfirmationRequest {
@@ -1426,14 +1591,32 @@ mod tests {
                 ConfirmSource::Main,
                 mode,
                 None,
-                vec!["allowed.example".to_string().try_into().unwrap()],
+                [
+                    TaskAllowance::web_host("allowed.example"),
+                    TaskAllowance::app_windows("firefox"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
                 Arc::clone(&parking) as Arc<dyn PromptParking>,
                 OpenPrompts::default(),
             );
-            for req in [host("Allowed.example"), host("other.example"), edit.clone()] {
+            for req in [
+                host("Allowed.example"),
+                host("other.example"),
+                windows("Firefox"),
+                windows("allowed.example"),
+                windows("thunderbird"),
+                windows("thunderbird"),
+                edit.clone(),
+            ] {
                 assert_eq!(router.ask(req).await, Approval::Once.into(), "{mode:?}");
             }
-            let mut expected = vec!["fetch other.example".to_string()];
+            let mut expected = vec![
+                "fetch other.example".to_string(),
+                "ui allowed.example".into(),
+                "ui thunderbird".into(),
+            ];
             if edit_parked {
                 expected.push("edit".into());
             }

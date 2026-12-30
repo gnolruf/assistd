@@ -43,7 +43,11 @@ Beside it the agent has the commands that read the files it is handed, and
 - **Prompts.** `ui` acts as you, outside the sandbox. You are asked before the
   agent first reads an app's windows, and the prompt shows the agent's task.
   A yes covers every window of that app until the agent has answered; "always"
-  saves the app.
+  saves the app. In a run of a saved task it does not count: the run works
+  in the apps the task's Allowed apps row in `/tasks` names, and pauses to ask
+  about any other, where "always" adds the app to that row. A no holds until
+  the turn or run ends: no agent in it asks about that app again unless you
+  answer a question it raises or change the permission mode.
 - **How it works.** Its prompt has it read a window before it acts, act only
   on what the reading listed, and read again after each action. On Sway and
   i3, with a model that takes images, it can also look at one window as an image and

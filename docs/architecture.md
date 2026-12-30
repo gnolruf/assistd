@@ -1294,7 +1294,10 @@ judge is given the task's prompt as the whole of what the user asked for, and
 nothing from the main backend's history. A
 `web` fetch from a host not yet approved asks as `Unattended::WebHost`, which no
 mode approves but a run does once when the host is one of the task's
-`allowed_hosts`, matched exactly. What the mode and hosts approve runs once,
+`allowed_hosts`, matched exactly. An app's windows ask as
+`Unattended::AppWindows` and are approved the same way when the app, as `ui windows` names
+it without regard to case, is one of the task's `allowed_apps`; an app saved in
+`approved_app_windows.toml` counts for nothing in a run. What the mode, hosts and apps approve runs once,
 logged on `assistd::policy`, and never reaches the allowlist or the
 `approved_*.toml` files. Once the run has read this machine, each fetch is
 parked instead, whatever its host, and so is each call to a networked MCP server, unless all it read is what that
@@ -1305,7 +1308,8 @@ so a client that subscribes later can still answer it. Questions the run
 [raises](#questions-for-the-user-raise) are parked the same way, as one
 `PausedPrompt::Questions`, and answered together with `TaskRequest::Answer`. The tool deadline stops while a prompt is
 parked. `TaskRequest::Confirm` answers a confirmation for that prompt alone, except that
-`always` on a host fetch adds the host to the task's `allowed_hosts`, for the
+`always` on a host fetch or an app's windows adds the host or app to the task's
+`allowed_hosts` or `allowed_apps` (a `TaskAllowance`), for the
 rest of the run and later ones; the run then waits first in the queue for a lane,
 moving its backend to that lane's slot. `TaskRequest::Runs` lists a task's
 latest runs with their trigger, times, final reply and session. The task's
@@ -1519,12 +1523,13 @@ draft of a summary and steps, each with actions named by a kind (`program`,
 sandbox's `PATH`, a malformed host, an MCP tool no connected server offers,
 an app with no launchable desktop entry, an app whose windows `ui` never
 reads, a write directory that is relative or not a directory. It also gives each an `ActionOutlook` under the work's
-`WorkPermissions`: `Unasked` when a standing approval, an allowed host or the
+`WorkPermissions`: `Unasked` when a standing approval (for a refined task, not one
+of an app's windows), an allowed host or app, or the
 mode with the edit scope covers it, `JudgeDecides` for programs and MCP tools
 in Auto, else `Asks`. The result is a `Plan` of the brief with a fresh `PlanId`.
 
 `TaskRequest::Refine` refines a task prompt, saved or not, under the permission
-mode and allowed hosts the request gives, on an isolated backend with the
+mode, allowed hosts and allowed apps the request gives, on an isolated backend with the
 task-run system prompt, keyed `TaskRefine` in the `SlotStash`. Only the latest
 refine's backend is kept; a new one ends it. It takes the main lane and
 request guard as a query does, and `InterruptTurn` cancels it; its planning turn
@@ -1544,8 +1549,8 @@ with its triggers, next fire, last outcome and whether it is enabled; its
 editor saves the name, prompt, the sub-agent every run's prompt is handed to
 (one of those the daemon offers, or none) with the paths the prompt mentions
 as `@path`, mode (Auto only when the daemon offers it),
-allowed hosts, triggers and enabled flag. Ctrl+R in the prompt box refines its
-text under the editor's mode and hosts without drawing the planning turn; Esc
+allowed hosts, allowed apps, triggers and enabled flag. Ctrl+R in the prompt box refines its
+text under the editor's mode, hosts and apps without drawing the planning turn; Esc
 cancels it. The rewrite replaces the box's text, unapplied, with the
 recommended mode and a brief reason on a line below. `r` on a task queues a
 manual run. The Queue tab draws the broadcast `TaskQueue` and reorders, cancels
@@ -1786,7 +1791,18 @@ denying, a prompt can be answered with a message for the agent
 chat's last choice). A message always denies the command, whatever else the
 answer says. `TurnContext::ask` keeps it for the agent whose tool call raised
 the prompt, a relay sub-agent's own included, and that agent's loop appends it
-to the call's result as "The user declined and said: …". A client can switch modes with a mid-stream `RequestBody::SetPermissionMode`
+to the call's result as "The user declined and said: …".
+
+A plain no holds for the rest of the turn or task run, for the main agent and every
+sub-agent (`ConfirmRouter::already_declined`): the same command, any fetch that asks for
+the same web host's approval, and any window of the same app are then denied without a prompt. The result
+of the declined call says that the no stands, and so does the result of the
+call that started the sub-agent, since a report is read as untrusted. A prompt nobody answered and one declined with a
+message are not remembered. The user lifts every no of the turn by
+answering a raised question, setting the permission mode or accepting a plan;
+the next turn starts with none.
+
+A client can switch modes with a mid-stream `RequestBody::SetPermissionMode`
 (the TUI's Shift+Tab). Read-only `bash` scripts run in every mode, scripts that
 would destroy the home directory, a personal folder or a work tree are refused
 in every mode, and those touching a sensitive path, or handing the home directory
@@ -2538,7 +2554,8 @@ app for the asking agent until its turn ends (the grants are kept on
 its `TurnContext`, beside the element numbers), and "always" saves the
 app's name in `approved_app_windows.toml`. The request is
 `Unattended::AppWindows`: no permission mode approves it and the safety
-judge is not asked, a task run parks on it, and the grant a headless
+judge is not asked, a task run parks on it unless the app is one of the
+task's `allowed_apps`, whatever apps are saved, and the grant a headless
 turn's user gives a plan that names the app (`PlannedAction::AppWindows`)
 covers it. An app that gives no name is asked about on every read.
 Nothing asks again after the grant, whatever is pressed. Listing the

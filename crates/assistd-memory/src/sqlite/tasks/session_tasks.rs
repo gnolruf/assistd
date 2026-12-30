@@ -89,6 +89,7 @@ fn one_off_record(id: TaskId, task: OneOffTask) -> TaskRecord {
             enabled: true,
             mode: task.mode,
             allowed_hosts: task.allowed_hosts,
+            allowed_apps: Vec::new(),
             announce: false,
             kept_runs: None,
             handoff: None,

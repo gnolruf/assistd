@@ -221,6 +221,8 @@ CREATE TABLE tasks (
     mode          INTEGER NOT NULL DEFAULT 0 CHECK (mode BETWEEN 0 AND 2),
     allowed_hosts TEXT NOT NULL DEFAULT '[]'
         CHECK (json_valid(allowed_hosts) AND json_type(allowed_hosts) = 'array'),
+    allowed_apps  TEXT NOT NULL DEFAULT '[]'
+        CHECK (json_valid(allowed_apps) AND json_type(allowed_apps) = 'array'),
     announce      INTEGER NOT NULL DEFAULT 0,
     kept_runs     INTEGER CHECK (kept_runs BETWEEN 1 AND 10000),
     agent         TEXT CHECK (agent <> ''),

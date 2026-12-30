@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 
 use assistd_ipc::{
     AnticipatedAction, Event, EventBody, PermissionMode, Plan, PlanId, PlanStep, PlannedAction,
+    TaskAllowance,
 };
 use assistd_tools::test_support::{bash_policy, inert_sandbox};
 use assistd_tools::{
@@ -134,14 +135,14 @@ fn recommends_auto_only_when_offered_and_the_least_permissive_mode_on_ties() {
         }],
     };
     let checks = ActionCheck::new(SearchPath { dirs: Vec::new() }, None);
-    let hosts = vec!["example.org".to_string().try_into().unwrap()];
+    let allowed = Vec::from_iter(TaskAllowance::web_host("example.org"));
 
-    let offered = recommended_mode(&plan, &checks, &hosts, true);
+    let offered = recommended_mode(&plan, &checks, &allowed, true);
     assert_eq!(offered.mode, PermissionMode::Auto);
     assert_eq!(offered.covers, vec![push.clone()]);
     assert!(offered.still_asks.is_empty());
 
-    let withheld = recommended_mode(&plan, &checks, &hosts, false);
+    let withheld = recommended_mode(&plan, &checks, &allowed, false);
     assert_eq!(withheld.mode, PermissionMode::Manual);
     assert!(withheld.covers.is_empty());
     assert_eq!(withheld.still_asks, vec![push]);

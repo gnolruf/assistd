@@ -877,6 +877,7 @@ fn sample_task_spec() -> TaskSpec {
         enabled: true,
         mode: PermissionMode::AcceptEdits,
         allowed_hosts: vec!["Example.org".to_string().try_into().unwrap()],
+        allowed_apps: vec!["Firefox".to_string().try_into().unwrap()],
         announce: true,
         kept_runs: Some(KeptRuns::try_from(200).unwrap()),
         handoff: Some(Handoff {
@@ -944,7 +945,7 @@ fn sample_plan() -> Plan {
 
 const SAMPLE_PLAN_WIRE: &str = r#"{"id":"p1","summary":"read and summarize","steps":[{"description":"list mail","actions":[{"action":{"kind":"program","program":"git","subcommand":"status"},"outlook":"judge_decides"},{"action":{"kind":"web_host","host":"example.org"},"outlook":"unasked"},{"action":{"kind":"mcp_tool","name":"mcp__mail__list","definition":"5f2a"},"problem":"no such tool","outlook":"asks"},{"action":{"kind":"app","desktop_entry":"firefox.desktop"},"outlook":"asks"},{"action":{"kind":"app_windows","app":"firefox"},"outlook":"asks"},{"action":{"kind":"write","under":"/home/u/notes"},"outlook":"unasked"}]}]}"#;
 
-const SAMPLE_TASK_SPEC_WIRE: &str = r#"{"name":"digest","prompt":"summarize my inbox","triggers":[{"kind":"manual"},{"kind":"at","at":"2026-11-04T23:00:00"},{"kind":"schedule","cron":"0 9 * * 1-5","missed":"skip"},{"kind":"event","event":{"kind":"daemon_started"},"cooldown_secs":0},{"kind":"event","event":{"kind":"path_changed","path":"/home/u/inbox","debounce_secs":5},"cooldown_secs":300},{"kind":"event","event":{"kind":"task_finished","task":3,"outcome":"failed"},"cooldown_secs":60}],"enabled":true,"mode":"accept_edits","allowed_hosts":["example.org"],"announce":true,"kept_runs":200,"handoff":{"agent":"file_review"}}"#;
+const SAMPLE_TASK_SPEC_WIRE: &str = r#"{"name":"digest","prompt":"summarize my inbox","triggers":[{"kind":"manual"},{"kind":"at","at":"2026-11-04T23:00:00"},{"kind":"schedule","cron":"0 9 * * 1-5","missed":"skip"},{"kind":"event","event":{"kind":"daemon_started"},"cooldown_secs":0},{"kind":"event","event":{"kind":"path_changed","path":"/home/u/inbox","debounce_secs":5},"cooldown_secs":300},{"kind":"event","event":{"kind":"task_finished","task":3,"outcome":"failed"},"cooldown_secs":60}],"enabled":true,"mode":"accept_edits","allowed_hosts":["example.org"],"allowed_apps":["firefox"],"announce":true,"kept_runs":200,"handoff":{"agent":"file_review"}}"#;
 
 fn task_request_cases() -> Vec<(Request, &'static str)> {
     let save_wire = format!(
@@ -968,6 +969,7 @@ fn task_request_cases() -> Vec<(Request, &'static str)> {
                 spec: TaskSpec {
                     mode: PermissionMode::Manual,
                     allowed_hosts: Vec::new(),
+                    allowed_apps: Vec::new(),
                     announce: false,
                     kept_runs: None,
                     handoff: None,
@@ -1074,6 +1076,7 @@ fn task_refine_request_cases() -> Vec<(Request, &'static str)> {
                 prompt: "summarize my inbox".to_string().try_into().unwrap(),
                 mode: PermissionMode::Manual,
                 allowed_hosts: Vec::new(),
+                allowed_apps: Vec::new(),
                 feedback: None,
             })),
             r#"{"id":"r","type":"task","action":"refine","prompt":"summarize my inbox","mode":"manual"}"#,
@@ -1083,9 +1086,10 @@ fn task_refine_request_cases() -> Vec<(Request, &'static str)> {
                 prompt: "summarize my inbox".to_string().try_into().unwrap(),
                 mode: PermissionMode::AcceptEdits,
                 allowed_hosts: vec!["example.org".to_string().try_into().unwrap()],
+                allowed_apps: vec!["firefox".to_string().try_into().unwrap()],
                 feedback: Some("skip the mail".into()),
             })),
-            r#"{"id":"r","type":"task","action":"refine","prompt":"summarize my inbox","mode":"accept_edits","allowed_hosts":["example.org"],"feedback":"skip the mail"}"#,
+            r#"{"id":"r","type":"task","action":"refine","prompt":"summarize my inbox","mode":"accept_edits","allowed_hosts":["example.org"],"allowed_apps":["firefox"],"feedback":"skip the mail"}"#,
         ),
         (
             request(RequestBody::Task(TaskRequest::CheckTrigger {
@@ -1393,7 +1397,7 @@ fn task_queue_event_cases() -> Vec<(Event, &'static str)> {
                                 tool: "web".into(),
                                 script: "web fetch https://example.org/".into(),
                                 matched_pattern: "fetches from example.org".into(),
-                                host: Some("example.org".to_string().try_into().unwrap()),
+                                allowance: TaskAllowance::web_host("example.org"),
                                 source: ConfirmSource::Task {
                                     task: TaskId(5),
                                     run: TaskRunId(8),
@@ -1433,7 +1437,7 @@ fn task_queue_event_cases() -> Vec<(Event, &'static str)> {
                     }),
                 },
             }),
-            r#"{"id":"r","type":"task_queue","snapshot":{"items":[{"kind":"run","run":9,"task":4,"task_name":"digest","state":{"state":"suspended","reason":"gpu_busy"}},{"kind":"run","run":8,"task":5,"task_name":"fetch","state":{"state":"needs_input"},"prompt":{"kind":"confirmation","confirm_id":"c","tool":"web","script":"web fetch https://example.org/","matched_pattern":"fetches from example.org","host":"example.org","source":{"agent":"task","task":5,"run":8}},"started_at":"2026-11-05T14:00:00Z"},{"kind":"run","run":7,"task":6,"task_name":"release","state":{"state":"needs_input"},"prompt":{"kind":"questions","raise_id":"q","questions":[{"text":"Which branch?","options":["main","develop"]}]}},{"kind":"user_turn","id":"q","preview":"hi"}],"lanes":[{"holder":"main"},{"holder":"task","run":8},{"holder":"idle"}],"paused":false,"held":{"resumes_at":"2026-11-05T09:30:00Z"}}}"#,
+            r#"{"id":"r","type":"task_queue","snapshot":{"items":[{"kind":"run","run":9,"task":4,"task_name":"digest","state":{"state":"suspended","reason":"gpu_busy"}},{"kind":"run","run":8,"task":5,"task_name":"fetch","state":{"state":"needs_input"},"prompt":{"kind":"confirmation","confirm_id":"c","tool":"web","script":"web fetch https://example.org/","matched_pattern":"fetches from example.org","allowance":{"kind":"web_host","host":"example.org"},"source":{"agent":"task","task":5,"run":8}},"started_at":"2026-11-05T14:00:00Z"},{"kind":"run","run":7,"task":6,"task_name":"release","state":{"state":"needs_input"},"prompt":{"kind":"questions","raise_id":"q","questions":[{"text":"Which branch?","options":["main","develop"]}]}},{"kind":"user_turn","id":"q","preview":"hi"}],"lanes":[{"holder":"main"},{"holder":"task","run":8},{"holder":"idle"}],"paused":false,"held":{"resumes_at":"2026-11-05T09:30:00Z"}}}"#,
         ),
         (
             event(EventBody::TaskReply {

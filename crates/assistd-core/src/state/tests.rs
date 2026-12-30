@@ -1480,6 +1480,7 @@ pub(crate) async fn task_state_with(
         enabled: true,
         mode: PermissionMode::Manual,
         allowed_hosts: Vec::new(),
+        allowed_apps: Vec::new(),
         announce: false,
         kept_runs: None,
         handoff: None,
