@@ -3045,16 +3045,9 @@ daemon's own client talks to SearXNG.
 
 A device on the LAN can hold a global IPv6 address, so an IPv6 address also
 counts as non-public when the kernel's route table reaches it without a
-gateway. The interfaces' own prefixes would not do: a network manager may
-give an interface a `/128` and keep the link's `/64` only as a route. Routes
-over a point-to-point interface, such as a WireGuard tunnel, never have a
-gateway, so of those only the machine's own addresses count. With no readable
-route table every IPv6 address is non-public.
-
-Revoking an MCP server's token reaches public addresses only, with two
-exceptions: a server configured by a private address or as `localhost` may
-name any address, and an endpoint on the server's own host may be on the
-local link, provided its address is globally routable.
+gateway. Routes over a point-to-point interface, such as a WireGuard tunnel,
+never have a gateway, so of those only the machine's own addresses count.
+With no readable route table every IPv6 address is non-public.
 
 ## Data flow: end-to-end query
 

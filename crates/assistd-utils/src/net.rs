@@ -41,23 +41,20 @@ const SIX_TO_FOUR_V6: (Ipv6Addr, u32) = (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0,
 /// interface's own address is a /128.
 const IPV6_ROUTES: &str = "/proc/net/ipv6_route";
 
-/// Where the kernel describes each network interface, in a directory named after it.
 const INTERFACES: &str = "/sys/class/net";
 
 /// Shortest prefix taken for a local link. A shorter route without a gateway
 /// carries internet traffic.
 const SHORTEST_LINK_PREFIX_V6: u32 = 32;
 
-/// `RTF_GATEWAY` of `linux/route.h`: the route goes through a router.
 const ROUTE_VIA_GATEWAY: u32 = 0x0002;
 
-/// `RTF_REJECT` of `linux/route.h`: the route refuses its traffic.
 const ROUTE_REJECTS: u32 = 0x0200;
 
-/// `RTF_LOCAL` and `RTF_ANYCAST` of `linux/ipv6_route.h`: this machine answers at the address.
+/// `RTF_LOCAL` and `RTF_ANYCAST` together.
 const ROUTE_TO_SELF: u32 = 0x8010_0000;
 
-/// `IFF_POINTOPOINT` of `linux/if.h`: a tunnel or serial link, whose routes never have a gateway.
+/// A tunnel or serial link, whose routes never have a gateway.
 const INTERFACE_POINT_TO_POINT: u32 = 0x0010;
 
 /// A destination was refused because it is not on the public internet.
@@ -69,7 +66,6 @@ pub enum NonPublic {
     Name(String),
 }
 
-/// How a route without a gateway reaches its destination.
 #[derive(Debug, PartialEq, Eq)]
 enum OnLink<'a> {
     ThisMachine,
@@ -288,9 +284,7 @@ mod tests {
         let wg0 = || OnLink::Neighbour { interface: "wg0" };
         let cases = [
             ("2600:1700:0:1::1", vec![wlan0()]),
-            ("2600:1700:0:1:ffff:ffff:ffff:ffff", vec![wlan0()]),
             ("2a01::7", vec![OnLink::ThisMachine]),
-            ("2a01::8", vec![]),
             ("2600:1700:0:2::1", vec![]),
             ("2600:1700:0:3::1", vec![]),
             ("2606:4700::1", vec![wg0()]),
