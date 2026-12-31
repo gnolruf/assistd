@@ -12,7 +12,7 @@ use serde_json::Value;
 use url::{Host, Url, form_urlencoded};
 
 use assistd_utils::http::remote_client_builder;
-use assistd_utils::net::{FilteredResolver, is_non_public, is_public};
+use assistd_utils::net::{FilteredResolver, is_globally_routable, is_non_public, is_public};
 
 use super::{OAuthConfig, auth_failure, discover, is_web_endpoint};
 use crate::error::McpError;
@@ -82,7 +82,7 @@ async fn revoke(
         Ok(None) => return Revocation::NotOffered,
         Err(reason) => return Revocation::Failed(reason),
     };
-    let reachable = reachable_from(url);
+    let reachable = reachable_from(url, &endpoint);
     if literal_ip(&endpoint).is_some_and(|ip| !reachable(ip)) {
         return Revocation::Failed("the revocation endpoint is not a public address".into());
     }
@@ -171,17 +171,25 @@ async fn post_revocation(
     }
 }
 
-/// The addresses revocation for the server at `url` may reach: any when the server is itself on
-/// a non-public address or `localhost`, otherwise only public ones.
-fn reachable_from(url: &Url) -> fn(IpAddr) -> bool {
-    let server_is_local = match url.host() {
-        Some(Host::Domain(domain)) => {
-            let domain = domain.trim_end_matches('.');
-            domain == "localhost" || domain.ends_with(".localhost")
-        }
-        _ => literal_ip(url).is_some_and(|ip| !is_public(ip)),
+/// The addresses revocation at `endpoint` may reach: any when `server` is on a private address
+/// or `localhost`, any globally routable one on `server`'s own host, otherwise only public ones.
+fn reachable_from(server: &Url, endpoint: &Url) -> fn(IpAddr) -> bool {
+    let server_host = host_without_root_dot(server);
+    let server_is_private = match literal_ip(server) {
+        Some(ip) => !is_globally_routable(ip),
+        None => server_host.is_some_and(|host| host == "localhost" || host.ends_with(".localhost")),
     };
-    if server_is_local { |_| true } else { is_public }
+    if server_is_private {
+        |_| true
+    } else if server_host == host_without_root_dot(endpoint) {
+        is_globally_routable
+    } else {
+        is_public
+    }
+}
+
+fn host_without_root_dot(url: &Url) -> Option<&str> {
+    url.host_str().map(|host| host.trim_end_matches('.'))
 }
 
 fn literal_ip(url: &Url) -> Option<IpAddr> {
@@ -210,21 +218,40 @@ mod tests {
 
     #[test]
     fn only_a_local_server_may_revoke_at_non_public_addresses() {
-        let cases: [(&str, &str, bool); 7] = [
-            ("https://mcp.example.com/mcp", "93.184.216.34", true),
-            ("https://mcp.example.com/mcp", "10.0.0.1", false),
-            ("https://mcp.example.com/mcp", "169.254.169.254", false),
-            ("https://93.184.216.34/mcp", "127.0.0.1", false),
-            ("http://127.0.0.1:8080/mcp", "127.0.0.1", true),
-            ("http://localhost:8080/mcp", "10.0.0.1", true),
-            ("https://192.168.1.5/mcp", "192.168.1.6", true),
+        const ELSEWHERE: &str = "https://auth.example.net/revoke";
+        let cases: [(&str, &str, &str, bool); 9] = [
+            (
+                "https://mcp.example.com/mcp",
+                ELSEWHERE,
+                "93.184.216.34",
+                true,
+            ),
+            ("https://mcp.example.com/mcp", ELSEWHERE, "10.0.0.1", false),
+            (
+                "https://mcp.example.com/mcp",
+                ELSEWHERE,
+                "169.254.169.254",
+                false,
+            ),
+            (
+                "https://mcp.example.com/mcp",
+                "https://mcp.example.com/revoke",
+                "10.0.0.1",
+                false,
+            ),
+            ("https://93.184.216.34/mcp", ELSEWHERE, "127.0.0.1", false),
+            ("https://[2606:4700::1]/mcp", ELSEWHERE, "127.0.0.1", false),
+            ("http://127.0.0.1:8080/mcp", ELSEWHERE, "127.0.0.1", true),
+            ("http://localhost:8080/mcp", ELSEWHERE, "10.0.0.1", true),
+            ("https://192.168.1.5/mcp", ELSEWHERE, "192.168.1.6", true),
         ];
-        for (server, endpoint, allowed) in cases {
-            let reachable = reachable_from(&Url::parse(server).unwrap());
+        for (server, endpoint, addr, allowed) in cases {
+            let reachable =
+                reachable_from(&Url::parse(server).unwrap(), &Url::parse(endpoint).unwrap());
             assert_eq!(
-                reachable(endpoint.parse().unwrap()),
+                reachable(addr.parse().unwrap()),
                 allowed,
-                "{server} → {endpoint}"
+                "{server} → {endpoint} at {addr}"
             );
         }
     }
