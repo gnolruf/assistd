@@ -1,5 +1,5 @@
-//! Telling public internet addresses from loopback, private, link-local and
-//! reserved ones, and resolving names to only the addresses a caller accepts.
+//! Telling public internet addresses from loopback, private, link-local,
+//! on-link and reserved ones, and resolving names to only the addresses a caller accepts.
 
 use std::error::Error;
 use std::io;
@@ -36,6 +36,20 @@ const TEREDO_V6: (Ipv6Addr, u32) = (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 
 
 /// 6to4 addresses carry the IPv4 endpoint in bits 16..48.
 const SIX_TO_FOUR_V6: (Ipv6Addr, u32) = (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16);
+
+/// The kernel's IPv6 routes, which hold every on-link prefix even where the
+/// interface's own address is a /128.
+const IPV6_ROUTES: &str = "/proc/net/ipv6_route";
+
+/// Shortest prefix taken for a local link. A shorter route without a gateway
+/// is a tunnel carrying internet traffic.
+const SHORTEST_LINK_PREFIX_V6: u32 = 32;
+
+/// `RTF_GATEWAY` of `linux/route.h`: the route goes through a router.
+const ROUTE_VIA_GATEWAY: u32 = 0x0002;
+
+/// `RTF_REJECT` of `linux/route.h`: the route refuses its traffic.
+const ROUTE_REJECTS: u32 = 0x0200;
 
 /// A destination was refused because it is not on the public internet.
 #[derive(Debug, thiserror::Error)]
@@ -105,12 +119,15 @@ pub fn is_non_public(err: &reqwest::Error) -> bool {
     })
 }
 
-/// Whether `ip` is globally routable unicast, judging an IPv4 address
-/// embedded in an IPv6 one by the IPv4 rules.
+/// Whether `ip` is globally routable unicast and, for IPv6, on none of this
+/// machine's own links. An IPv4 address embedded in an IPv6 one is judged by
+/// the IPv4 rules. An IPv6 address is not public when the routes are unreadable.
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_public_v4(v4),
-        IpAddr::V6(v6) => embedded_v4(v6).map_or_else(|| is_public_v6(v6), is_public_v4),
+        IpAddr::V6(v6) => {
+            embedded_v4(v6).map_or_else(|| is_public_v6(v6), is_public_v4) && !is_on_link(v6)
+        }
     }
 }
 
@@ -134,6 +151,35 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
     in_v6_prefix(ip, GLOBAL_UNICAST_V6)
         && !in_v6_prefix(ip, DOCUMENTATION_V6)
         && !in_v6_prefix(ip, TEREDO_V6)
+}
+
+fn is_on_link(ip: Ipv6Addr) -> bool {
+    match std::fs::read_to_string(IPV6_ROUTES) {
+        Ok(routes) => is_on_link_in(&routes, ip),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => {
+            tracing::warn!("cannot read {IPV6_ROUTES}, so {ip} counts as local: {e}");
+            true
+        }
+    }
+}
+
+fn is_on_link_in(routes: &str, ip: Ipv6Addr) -> bool {
+    routes
+        .lines()
+        .filter_map(on_link_prefix)
+        .any(|prefix| in_v6_prefix(ip, prefix))
+}
+
+/// The destination of one `/proc/net/ipv6_route` line when it is a local link.
+fn on_link_prefix(route: &str) -> Option<(Ipv6Addr, u32)> {
+    let mut fields = route.split_ascii_whitespace();
+    let network = u128::from_str_radix(fields.next()?, 16).ok()?;
+    let prefix_len = u32::from_str_radix(fields.next()?, 16).ok()?;
+    let flags = u32::from_str_radix(fields.nth(6)?, 16).ok()?;
+    let is_link = flags & (ROUTE_VIA_GATEWAY | ROUTE_REJECTS) == 0
+        && (SHORTEST_LINK_PREFIX_V6..=128).contains(&prefix_len);
+    is_link.then_some((Ipv6Addr::from(network), prefix_len))
 }
 
 fn in_v6_prefix(ip: Ipv6Addr, (network, prefix_len): (Ipv6Addr, u32)) -> bool {
@@ -177,6 +223,34 @@ mod tests {
         ];
         for (addr, public) in cases {
             assert_eq!(is_public(addr.parse().unwrap()), public, "{addr}");
+        }
+    }
+
+    #[test]
+    fn addresses_on_a_link_are_told_from_routed_ones() {
+        const ROUTES: &str = "\
+26001700000000010000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000130 00000002 00000000 00400001    wlan0
+26001700000000020000000000000000 40 00000000000000000000000000000000 00 fe80000000000000a699a8fffea4dff2 00000130 00000001 00000000 00400003    wlan0
+26001700000000030000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo
+20000000000000000000000000000000 03 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001      wg0
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe80000000000000a699a8fffea4dff2 00000258 00000001 00000000 00000003    wlan0
+2a010000000000000000000000000007 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000002 00000000 80200001     eth0
+";
+        let cases: [(&str, bool); 7] = [
+            ("2600:1700:0:1::1", true),
+            ("2600:1700:0:1:ffff:ffff:ffff:ffff", true),
+            ("2a01::7", true),
+            ("2a01::8", false),
+            ("2600:1700:0:2::1", false),
+            ("2600:1700:0:3::1", false),
+            ("2606:4700:4700::1111", false),
+        ];
+        for (addr, on_link) in cases {
+            assert_eq!(
+                is_on_link_in(ROUTES, addr.parse().unwrap()),
+                on_link,
+                "{addr}"
+            );
         }
     }
 }
