@@ -1,5 +1,5 @@
-//! Telling public internet addresses from loopback, private, link-local and
-//! reserved ones, and resolving names to only the addresses a caller accepts.
+//! Telling public internet addresses from loopback, private, link-local,
+//! on-link and reserved ones, and resolving names to only the addresses a caller accepts.
 
 use std::error::Error;
 use std::io;
@@ -37,6 +37,26 @@ const TEREDO_V6: (Ipv6Addr, u32) = (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 
 /// 6to4 addresses carry the IPv4 endpoint in bits 16..48.
 const SIX_TO_FOUR_V6: (Ipv6Addr, u32) = (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16);
 
+/// The kernel's IPv6 routes, which hold every on-link prefix even where the
+/// interface's own address is a /128.
+const IPV6_ROUTES: &str = "/proc/net/ipv6_route";
+
+const INTERFACES: &str = "/sys/class/net";
+
+/// Shortest prefix taken for a local link. A shorter route without a gateway
+/// carries internet traffic.
+const SHORTEST_LINK_PREFIX_V6: u32 = 32;
+
+const ROUTE_VIA_GATEWAY: u32 = 0x0002;
+
+const ROUTE_REJECTS: u32 = 0x0200;
+
+/// `RTF_LOCAL` and `RTF_ANYCAST` together.
+const ROUTE_TO_SELF: u32 = 0x8010_0000;
+
+/// A tunnel or serial link, whose routes never have a gateway.
+const INTERFACE_POINT_TO_POINT: u32 = 0x0010;
+
 /// A destination was refused because it is not on the public internet.
 #[derive(Debug, thiserror::Error)]
 pub enum NonPublic {
@@ -44,6 +64,21 @@ pub enum NonPublic {
     Address(IpAddr),
     #[error("{0} resolves only to non-public addresses")]
     Name(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OnLink<'a> {
+    ThisMachine,
+    Neighbour { interface: &'a str },
+}
+
+impl OnLink<'_> {
+    fn is_local(&self) -> bool {
+        match self {
+            Self::ThisMachine => true,
+            Self::Neighbour { interface } => !is_point_to_point(interface),
+        }
+    }
 }
 
 /// Resolves names with the system resolver, keeping only addresses `reachable` accepts.
@@ -105,16 +140,26 @@ pub fn is_non_public(err: &reqwest::Error) -> bool {
     })
 }
 
-/// Whether `ip` is globally routable unicast, judging an IPv4 address
-/// embedded in an IPv6 one by the IPv4 rules.
+/// Whether `ip` is globally routable and, for IPv6, on none of this machine's
+/// own links. An IPv6 address is not public when the routes are unreadable.
 pub fn is_public(ip: IpAddr) -> bool {
+    is_globally_routable(ip)
+        && match ip {
+            IpAddr::V4(_) => true,
+            IpAddr::V6(v6) => !is_on_link(v6),
+        }
+}
+
+/// Whether `ip` is in a globally routable unicast range, wherever this machine
+/// is. An IPv4 address embedded in an IPv6 one is judged by the IPv4 rules.
+pub fn is_globally_routable(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => is_public_v4(v4),
-        IpAddr::V6(v6) => embedded_v4(v6).map_or_else(|| is_public_v6(v6), is_public_v4),
+        IpAddr::V4(v4) => is_routable_v4(v4),
+        IpAddr::V6(v6) => embedded_v4(v6).map_or_else(|| is_routable_v6(v6), is_routable_v4),
     }
 }
 
-fn is_public_v4(ip: Ipv4Addr) -> bool {
+fn is_routable_v4(ip: Ipv4Addr) -> bool {
     !NON_PUBLIC_V4.iter().any(|&range| in_v4_prefix(ip, range))
 }
 
@@ -130,10 +175,49 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     })
 }
 
-fn is_public_v6(ip: Ipv6Addr) -> bool {
+fn is_routable_v6(ip: Ipv6Addr) -> bool {
     in_v6_prefix(ip, GLOBAL_UNICAST_V6)
         && !in_v6_prefix(ip, DOCUMENTATION_V6)
         && !in_v6_prefix(ip, TEREDO_V6)
+}
+
+fn is_on_link(ip: Ipv6Addr) -> bool {
+    match std::fs::read_to_string(IPV6_ROUTES) {
+        Ok(routes) => routes
+            .lines()
+            .filter_map(|route| on_link(route, ip))
+            .any(|link| link.is_local()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(e) => {
+            tracing::warn!("cannot read {IPV6_ROUTES}, so {ip} counts as local: {e}");
+            true
+        }
+    }
+}
+
+/// How one `/proc/net/ipv6_route` line reaches `ip`, when it does so without a gateway.
+fn on_link(route: &str, ip: Ipv6Addr) -> Option<OnLink<'_>> {
+    let mut fields = route.split_ascii_whitespace();
+    let network = u128::from_str_radix(fields.next()?, 16).ok()?;
+    let prefix_len = u32::from_str_radix(fields.next()?, 16).ok()?;
+    let flags = u32::from_str_radix(fields.nth(6)?, 16).ok()?;
+    let interface = fields.next()?;
+    let reaches_ip = flags & (ROUTE_VIA_GATEWAY | ROUTE_REJECTS) == 0
+        && (SHORTEST_LINK_PREFIX_V6..=128).contains(&prefix_len)
+        && in_v6_prefix(ip, (Ipv6Addr::from(network), prefix_len));
+    reaches_ip.then_some(if flags & ROUTE_TO_SELF == 0 {
+        OnLink::Neighbour { interface }
+    } else {
+        OnLink::ThisMachine
+    })
+}
+
+/// False when the kernel does not say, so that the interface counts as a local link.
+fn is_point_to_point(interface: &str) -> bool {
+    std::fs::read_to_string(format!("{INTERFACES}/{interface}/flags"))
+        .ok()
+        .and_then(|flags| u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).ok())
+        .is_some_and(|flags| flags & INTERFACE_POINT_TO_POINT != 0)
 }
 
 fn in_v6_prefix(ip: Ipv6Addr, (network, prefix_len): (Ipv6Addr, u32)) -> bool {
@@ -146,7 +230,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn public_addresses_are_told_from_non_public_ones() {
+    fn routable_addresses_are_told_from_reserved_ones() {
         let cases: [(&str, bool); 26] = [
             ("1.1.1.1", true),
             ("8.8.8.8", true),
@@ -175,8 +259,41 @@ mod tests {
             ("2002:a9fe:a9fe::1", false),
             ("2001:0:4136:e378:8000:63bf:3fff:fdd2", false),
         ];
-        for (addr, public) in cases {
-            assert_eq!(is_public(addr.parse().unwrap()), public, "{addr}");
+        for (addr, routable) in cases {
+            assert_eq!(
+                is_globally_routable(addr.parse().unwrap()),
+                routable,
+                "{addr}"
+            );
+        }
+    }
+
+    #[test]
+    fn addresses_on_a_link_are_told_from_routed_ones() {
+        const ROUTES: &str = "\
+26001700000000010000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000130 00000002 00000000 00400001    wlan0
+26001700000000020000000000000000 40 00000000000000000000000000000000 00 fe80000000000000a699a8fffea4dff2 00000130 00000001 00000000 00400003    wlan0
+26001700000000030000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo
+20000000000000000000000000000000 03 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001      wg0
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe80000000000000a699a8fffea4dff2 00000258 00000001 00000000 00000003    wlan0
+2a010000000000000000000000000007 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000002 00000000 80200001     eth0
+26064700000000000000000000000000 20 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001      wg0
+26064700000000000000000000000009 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000002 00000000 80200001      wg0
+";
+        let wlan0 = || OnLink::Neighbour { interface: "wlan0" };
+        let wg0 = || OnLink::Neighbour { interface: "wg0" };
+        let cases = [
+            ("2600:1700:0:1::1", vec![wlan0()]),
+            ("2a01::7", vec![OnLink::ThisMachine]),
+            ("2600:1700:0:2::1", vec![]),
+            ("2600:1700:0:3::1", vec![]),
+            ("2606:4700::1", vec![wg0()]),
+            ("2606:4700::9", vec![wg0(), OnLink::ThisMachine]),
+        ];
+        for (addr, expected) in cases {
+            let ip = addr.parse().unwrap();
+            let links: Vec<_> = ROUTES.lines().filter_map(|r| on_link(r, ip)).collect();
+            assert_eq!(links, expected, "{addr}");
         }
     }
 }

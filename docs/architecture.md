@@ -3043,6 +3043,12 @@ the model cannot reach the search port through it, and sandboxed `bash`
 has no network unless `--share-net` is set; in practice only the
 daemon's own client talks to SearXNG.
 
+A device on the LAN can hold a global IPv6 address, so an IPv6 address also
+counts as non-public when the kernel's route table reaches it without a
+gateway. Routes over a point-to-point interface, such as a WireGuard tunnel,
+never have a gateway, so of those only the machine's own addresses count.
+With no readable route table every IPv6 address is non-public.
+
 ## Data flow: end-to-end query
 
 A walk through "what files changed this week?" typed into `assistd chat`:
