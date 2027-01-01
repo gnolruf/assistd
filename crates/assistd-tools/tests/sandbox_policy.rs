@@ -644,7 +644,6 @@ async fn bwrap_keeps_a_protected_dir_and_a_child_program_in_place_under_a_home_e
     }
 }
 
-/// Returns early without `python3`.
 #[tokio::test]
 async fn bwrap_offers_no_kernel_keyring_and_no_further_user_namespace() {
     if !Path::new("/usr/bin/python3").exists() {

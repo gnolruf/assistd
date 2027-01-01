@@ -51,7 +51,7 @@ struct RequestLine {
 }
 
 impl Request {
-    /// The request's line, then its file's bytes, which are not copied.
+    /// The request's line, then its file's bytes.
     pub(crate) fn into_parts(self) -> [Vec<u8>; 2] {
         let Self {
             id,

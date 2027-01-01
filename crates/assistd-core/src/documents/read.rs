@@ -16,7 +16,6 @@ use thiserror::Error;
 
 use super::walk::IndexRoot;
 
-/// Why a file under an index root was not read.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(super) enum Unread {
     #[error("reading it would need the user's confirmation")]
@@ -46,7 +45,6 @@ impl DocumentFiles {
         Self { roots, sandbox }
     }
 
-    /// The contents of the file at `path`, as [`read_document`] reads it from its root.
     pub(super) async fn read(&self, path: &Path) -> Result<Vec<u8>, Unread> {
         let root = self.roots.iter().find(|root| path.starts_with(root.path()));
         let Some(root) = root.map(Arc::clone) else {

@@ -228,8 +228,6 @@ pub(super) fn host_path(path_env: &OsStr) -> Vec<PathBuf> {
     }
 }
 
-/// The [`host_path`] of `path_env`, then where each of `programs` lies. Reads the symlinks
-/// that lead to them.
 fn program_dirs(path_env: &OsStr, programs: &[PathBuf]) -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").and_then(|home| std::fs::canonicalize(home).ok());
     let located = programs

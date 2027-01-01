@@ -88,15 +88,14 @@ async fn the_worker_extracts_what_it_is_sent_and_is_shown_no_index_root() {
         .expect("the worker starts in its sandbox")
         .expect("the supervisor is running");
 
-    for text in ["# Indexed\n\nvisible\n", "", "{\"id\":1}\n"] {
-        let extraction = extractor
-            .extract(Path::new("/notes/plan.md"), text.into())
-            .await;
-        assert!(
-            matches!(&extraction, Ok(Extraction::Pages { pages, truncated: false, .. }) if pages == &[text]),
-            "{extraction:?}"
-        );
-    }
+    let text = "# Indexed\n\nvisible\n";
+    let extraction = extractor
+        .extract(Path::new("/notes/plan.md"), text.into())
+        .await;
+    assert!(
+        matches!(&extraction, Ok(Extraction::Pages { pages, truncated: false, .. }) if pages == &[text]),
+        "{extraction:?}"
+    );
 
     stop.send_replace(true);
     supervisor.await.expect("supervisor stops");

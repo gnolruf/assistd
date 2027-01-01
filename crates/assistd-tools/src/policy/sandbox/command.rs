@@ -184,7 +184,7 @@ pub(super) fn scoped_bwrap(programs: &SandboxPrograms) -> ProcCommand {
 }
 
 /// Keep what `cmd`'s bwrap runs from making a user namespace, unless `bwrap` is setuid,
-/// which cannot forbid it. Stats `bwrap`.
+/// which cannot forbid it.
 pub(super) fn forbid_user_namespaces(cmd: &mut ProcCommand, programs: &SandboxPrograms) {
     if !is_setuid(&programs.bwrap) {
         cmd.arg("--disable-userns");

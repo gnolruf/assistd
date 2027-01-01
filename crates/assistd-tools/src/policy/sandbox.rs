@@ -238,11 +238,9 @@ impl SandboxInfo {
         }
     }
 
-    /// The path guards for commands run under this configuration: its
-    /// `$HOME`, XDG directories and working directory, with the directories
-    /// programs run from outside it (the host `PATH`, `~/bin`, every visible
-    /// `~/<entry>/bin`, those of [`Protected::programs`]) and the user unit path
-    /// sensitive, and with what a script sees of the host. Resolves symlinks, so it blocks on the filesystem.
+    /// The path guards for commands run under this configuration, with the directories
+    /// programs run from outside it and the user unit path sensitive. Resolves symlinks, so
+    /// it blocks on the filesystem.
     pub fn path_guards(&self) -> PathGuards {
         let host_home = std::env::var("HOME").ok();
         let home_dirs = SandboxHome::read(host_home.clone())

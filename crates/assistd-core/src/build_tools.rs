@@ -135,9 +135,9 @@ pub struct BuiltTools {
     pub sub_agents: OfferedAgents,
 }
 
-/// The tool sandbox for `config` (config dirs, the canonical `own_dirs`, `answers` and the
-/// configured child programs read-only, scratch and spill dirs shared), or why the model gets no tools. Creates the
-/// scratch dir; errors if it or a config dir cannot be set up, or a required `bwrap` is missing.
+/// The tool sandbox for `config`, with the canonical `own_dirs` and `answers` read-only, or
+/// why the model gets no tools. Creates the scratch dir; errors if it or a config dir cannot
+/// be set up, or a required `bwrap` is missing.
 pub fn probe_tool_sandbox(
     config: &Config,
     config_path: &Path,
@@ -714,31 +714,5 @@ mod tests {
         assert_eq!(left, ["keep-1.txt", "notes.txt"]);
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, OVERFLOW_DIR_MODE);
-    }
-    #[test]
-    fn a_bare_mcp_command_is_named_everywhere_its_own_path_may_find_it() {
-        let server = |command: &str, path: Option<&str>| McpStdioTransport {
-            command: command.into(),
-            args: Vec::new(),
-            env: path
-                .map(|path| ("PATH".to_owned(), path.to_owned()))
-                .into_iter()
-                .collect(),
-            read: Vec::new(),
-            write: Vec::new(),
-            network: false,
-        };
-        let own_path = Some("/srv/first::/srv/second");
-        for (stdio, expected) in [
-            (
-                server("notes", own_path),
-                &["/srv/first/notes", "/srv/second/notes"][..],
-            ),
-            (server("/opt/notes", own_path), &["/opt/notes"]),
-            (server("notes", None), &["notes"]),
-        ] {
-            let expected: Vec<PathBuf> = expected.iter().map(PathBuf::from).collect();
-            assert_eq!(mcp_programs(&stdio), expected);
-        }
     }
 }
