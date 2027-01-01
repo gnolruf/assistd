@@ -89,8 +89,8 @@ impl PipeWorker for VoiceWorker {
         self.link.connect(outgoing)
     }
 
-    fn encode(message: &ToWorker) -> String {
-        encode(message)
+    fn encode(message: ToWorker) -> impl Iterator<Item = Vec<u8>> + Send {
+        std::iter::once(encode(&message).into_bytes())
     }
 
     fn receive(&self, line: &[u8]) {

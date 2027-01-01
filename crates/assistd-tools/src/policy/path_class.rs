@@ -4,8 +4,9 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{DirEntry, FileType, Metadata};
+use std::fs::{DirEntry, File, FileType, Metadata};
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -106,7 +107,7 @@ pub struct GuardRoots {
     /// `$XDG_DATA_HOME`; `~/.local/share` is guarded as well.
     pub data_home: Option<PathBuf>,
     pub cwd: Option<PathBuf>,
-    /// Directories shells look programs up in.
+    /// Directories programs run from outside the sandbox, or such a program itself.
     pub command_dirs: Vec<PathBuf>,
     /// Directories systemd loads user units from, as it reports them.
     pub unit_dirs: Vec<PathBuf>,
@@ -198,7 +199,7 @@ impl fmt::Display for Guarded {
             Self::OwnerOnly => "a file only its owner may read",
             Self::Startup => "a startup file",
             Self::ShellProfile => "a shell profile",
-            Self::CommandDir => "a directory on PATH",
+            Self::CommandDir => "a directory programs run from",
         })
     }
 }
@@ -311,6 +312,16 @@ impl PathGuards {
             reach: Reach::Named,
         };
         Some(describe(&effect, &real, guard))
+    }
+
+    /// Whether [`PathGuards::sensitive_read`] would ask for the open `file`, judged by the
+    /// file itself whatever has its name by now. Errors when it cannot be inspected.
+    pub fn is_sensitive_file(&self, file: &File) -> io::Result<bool> {
+        let path = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        let is_credential = self.sensitive_tree(Action::Read, &path, false).is_some();
+        let is_private =
+            self.counts_owner_only(&path, Reader::Daemon) && is_owner_only(&file.metadata()?);
+        Ok(is_credential || is_private)
     }
 
     /// Why the daemon's read of the absolute `path` and of all below it asks: as
@@ -1213,6 +1224,22 @@ mod tests {
         let guards = home.guards();
         assert!(guards.sensitive_read(&key).is_some());
         assert!(guards.sensitive_tree_read(runtime.path()).is_some());
+    }
+
+    #[test]
+    fn an_open_file_is_judged_by_itself_once_another_has_its_name() {
+        let home = Home::new();
+        let guards = home.guards();
+        let at = |below: &str| home.dir.path().join("Documents").join(below);
+        for (name, mode) in [("held", 0o600), ("decoy", 0o644)] {
+            fs::write(at(name), "x").expect(name);
+            fs::set_permissions(at(name), fs::Permissions::from_mode(mode)).expect("chmod");
+        }
+        let held = File::open(at("held")).expect("open");
+        let decoy = File::open(at("decoy")).expect("open");
+        fs::rename(at("decoy"), at("held")).expect("rename");
+        assert!(guards.is_sensitive_file(&held).expect("inspected"));
+        assert!(!guards.is_sensitive_file(&decoy).expect("inspected"));
     }
 
     #[test]

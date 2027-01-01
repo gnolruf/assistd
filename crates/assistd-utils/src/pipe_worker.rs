@@ -1,5 +1,5 @@
-//! Supervises a child process that speaks line-delimited messages over its
-//! stdin and stdout, and matches the replies it sends to the calls awaiting them.
+//! Supervises a child process that takes messages on its stdin and writes one a
+//! line on its stdout, and matches the replies it sends to the calls awaiting them.
 
 use std::collections::HashMap;
 use std::io;
@@ -62,8 +62,8 @@ pub trait PipeWorker: Send + Sync + 'static {
     /// receiver resolves once that worker is to be killed as unresponsive.
     fn connect(&self, outgoing: mpsc::Sender<Self::Outgoing>) -> oneshot::Receiver<()>;
 
-    /// `message` as one line, newline included.
-    fn encode(message: &Self::Outgoing) -> String;
+    /// `message` as the bytes the worker reads it from, in parts written one after another.
+    fn encode(message: Self::Outgoing) -> impl Iterator<Item = Vec<u8>> + Send;
 
     /// Act on one line the worker wrote, line ending included.
     fn receive(&self, line: &[u8]);
@@ -409,9 +409,11 @@ async fn write_messages<W: PipeWorker>(
     mut messages: mpsc::Receiver<W::Outgoing>,
 ) {
     while let Some(message) = messages.recv().await {
-        let line = W::encode(&message);
+        let parts = W::encode(message);
         let written = async {
-            stdin.write_all(line.as_bytes()).await?;
+            for part in parts {
+                stdin.write_all(&part).await?;
+            }
             stdin.flush().await
         };
         if let Err(e) = written.await {

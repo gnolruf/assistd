@@ -68,8 +68,9 @@ pub enum McpTransport {
 /// count and env var names, never their values.
 #[derive(Clone, Serialize, PartialEq, Eq)]
 pub struct McpStdioTransport {
-    /// Command to spawn; a bare name is resolved via `$PATH`. It must lie
-    /// under `/usr` or a path in `read` or `write`.
+    /// Command to spawn; a bare name is resolved via `env`'s `PATH`, else the daemon's.
+    /// It must lie under `/usr` or a path in `read` or `write`. Its directory and that of any
+    /// symlink on the way are read-only to the model's commands, or just the file in `$HOME`.
     pub command: PathBuf,
     /// Arguments passed to `command`. Logs show only their count; still,
     /// put tokens and keys in `env` rather than here.

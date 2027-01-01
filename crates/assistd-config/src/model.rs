@@ -23,7 +23,8 @@ pub struct ModelConfig {
     /// task runs and a plan's sub-agents one at a time on the conversation's lane.
     pub parallel: Bounded<1, 64>,
     /// Server binary path, or a name on `$PATH`; the embedding server runs
-    /// it too.
+    /// it too. Its directory and that of any symlink on the way are read-only to
+    /// the model's commands, or just the file when that is `$HOME`.
     pub server_binary: NonBlankString,
     /// Port the server binds on `127.0.0.1`; loopback because the per-launch
     /// API key travels over plain HTTP.

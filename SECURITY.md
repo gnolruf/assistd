@@ -57,8 +57,13 @@ the patched release is out.
 - **Sandbox.** Every command runs under bubblewrap, with a read-only
   root, no network unless configured, and assistd's own config, data and
   state, the paths tasks watch and the program directories (those on
-  `PATH`, `~/bin`, `~/.local/bin` and any existing `~/*/bin`) read-only,
-  also inside a configured extra bind or overlay. Such a bind also keeps
+  `PATH`, `~/bin`, `~/.local/bin`, any existing `~/*/bin`, and those of the
+  configured model server, search and MCP server programs, with the
+  directory of every symlink on the way to one) read-only,
+  also inside a configured extra bind or overlay. What such a program loads
+  from another directory is not covered, nor is a symlink on the way to a
+  `PATH` directory. No command reaches the kernel keyring or makes a user
+  namespace; an MCP server can make one. Such a bind also keeps
   login startup entries, systemd user configuration and existing shell
   profiles read-only, but a symlink inside it can still be replaced and a
   missing shell profile created.

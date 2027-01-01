@@ -1,7 +1,6 @@
-//! Document indexing: the extraction worker's launch in a reader sandbox over the
-//! index roots, the passes that walk those roots into the index, the watches that
-//! have changed files indexed between them, and the transcription of pages that
-//! have no text.
+//! Document indexing: the extraction worker's launch in a reader sandbox, the passes
+//! that walk the index roots, the watches that have changed files indexed between
+//! them, and the transcription of pages that have no text.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,6 +12,7 @@ use assistd_tools::{ReaderProgram, ReaderSandbox, ReaderSandboxError, SandboxInf
 
 mod indexer;
 mod pass;
+mod read;
 mod transcribe;
 mod walk;
 mod watch;
@@ -21,6 +21,7 @@ pub(crate) use walk::root_unavailable;
 
 pub use indexer::{DocumentIndex, IndexPasses, IndexProgress, PassProgress, remove_dropped_roots};
 pub use pass::{IndexDeps, MAX_DOCUMENT_CHUNKS, PassCounts, PassEnd, RootPass, SkipCause};
+pub use read::DocumentFiles;
 pub use transcribe::{
     PageTranscription, TranscriptionDeps, TranscriptionRun, transcribe_while_permitted,
 };
@@ -51,8 +52,8 @@ pub enum DocumentsUnavailable {
 }
 
 /// What indexing `documents.roots` runs: the command that starts `executable` with
-/// `subcommand` as an extraction worker in a reader sandbox showing the roots and the
-/// program's own directories, and the passes that feed it. Blocks on the filesystem.
+/// `subcommand` as an extraction worker in a reader sandbox showing only the program's
+/// own directories, and the passes that feed it. Blocks on the filesystem.
 pub fn document_indexing(
     documents: &DocumentsConfig,
     sandbox: Result<&Arc<SandboxInfo>, &ToolsDisabled>,
@@ -67,14 +68,13 @@ pub fn document_indexing(
     }
     let sandbox = sandbox.map_err(|disabled| DocumentsUnavailable::NoSandbox(disabled.clone()))?;
     let passes = IndexPasses::new(documents, Arc::clone(sandbox))?;
-    let worker = extract_worker_command(documents, sandbox, executable, subcommand)?;
+    let worker = extract_worker_command(sandbox, executable, subcommand)?;
     Ok((worker, passes))
 }
 
 /// The command that starts `executable` with `subcommand` as an extraction worker
-/// in a reader sandbox over `documents.roots`. Blocks on the filesystem.
+/// in a reader sandbox. Blocks on the filesystem.
 fn extract_worker_command(
-    documents: &DocumentsConfig,
     sandbox: &SandboxInfo,
     executable: &Path,
     subcommand: &'static str,
@@ -84,13 +84,7 @@ fn extract_worker_command(
             executable: executable.to_path_buf(),
             source,
         })?;
-    let read_only = documents
-        .roots
-        .iter()
-        .map(|root| root.as_path().to_path_buf())
-        .chain(program_dirs(&path))
-        .collect();
-    let reader = ReaderSandbox::over(sandbox, read_only)?;
+    let reader = ReaderSandbox::over(sandbox, program_dirs(&path))?;
     let program = ReaderProgram {
         image: executable.to_path_buf(),
         path,

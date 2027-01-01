@@ -601,6 +601,96 @@ async fn bwrap_keeps_protected_dirs_read_only_under_an_extra_writable_bind() {
     assert!(root.join("beside").exists(), "{out:?}");
 }
 
+/// Returns early when nothing under the test directory is writable in the sandbox, as when
+/// it lies outside `$HOME`.
+#[tokio::test]
+async fn bwrap_keeps_a_protected_dir_and_a_child_program_in_place_under_a_home_entry() {
+    let host = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = host.path().canonicalize().unwrap();
+    let (config, build) = (root.join("cfg/assistd"), root.join("llama/build"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(config.join("config.toml"), "kept").unwrap();
+    std::fs::write(build.join("server"), "kept").unwrap();
+    let released = root.join("whisper/current/server");
+    std::fs::create_dir_all(root.join("whisper/v2")).unwrap();
+    std::os::unix::fs::symlink("v2", root.join("whisper/current")).unwrap();
+    std::fs::write(&released, "kept").unwrap();
+    let protected = Protected {
+        dirs: vec![config.clone()],
+        programs: vec![build.join("server"), released.clone()],
+        ..Protected::default()
+    };
+    let Some(sandbox) = bwrap_protecting(protected, Vec::new()) else {
+        return;
+    };
+    let script = format!(
+        "cd {} && echo ok > beside; \
+         mv cfg moved && mkdir -p cfg/assistd && echo changed > cfg/assistd/config.toml; \
+         echo changed > llama/build/server; \
+         mv llama moved && mkdir -p llama/build && echo changed > llama/build/server; \
+         rm whisper/current; mkdir -p whisper/current && echo changed > whisper/current/server",
+        root.display()
+    );
+
+    let cmd = bash_with(Arc::new(AlwaysAllowGate), sandbox);
+    let out = run_rendered(&cmd, input(&script)).await;
+
+    if !root.join("beside").exists() {
+        return;
+    }
+    for kept in [config.join("config.toml"), build.join("server"), released] {
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "kept", "{out:?}");
+    }
+}
+
+/// Returns early without `python3`.
+#[tokio::test]
+async fn bwrap_offers_no_kernel_keyring_and_no_further_user_namespace() {
+    if !Path::new("/usr/bin/python3").exists() {
+        return;
+    }
+    let Some(sandbox) = bwrap_or_none() else {
+        return;
+    };
+    let call = |name: &str, number: i64, args: &str| {
+        format!(
+            "ctypes.set_errno(0); libc.syscall({number}, {args}); \
+             print(\"{name}\", errno.errorcode.get(ctypes.get_errno()))"
+        )
+    };
+    let (add_key, request_key, keyctl) = if cfg!(target_arch = "aarch64") {
+        (217, 218, 219)
+    } else {
+        (248, 249, 250)
+    };
+    let probe = [
+        "import ctypes, errno, os; libc = ctypes.CDLL(None, use_errno=True)".to_string(),
+        call(
+            "add_key",
+            add_key,
+            "b\"user\", b\"assistd-test\", b\"x\", 1, -2",
+        ),
+        call(
+            "request_key",
+            request_key,
+            "b\"user\", b\"assistd-test\", None, 0",
+        ),
+        call("keyctl", keyctl, "0, -3, 0"),
+        "print(\"unshare\", libc.unshare(os.CLONE_NEWUSER))".to_string(),
+    ]
+    .join("; ");
+
+    let cmd = bash_with(Arc::new(AlwaysAllowGate), sandbox);
+    let out = run_rendered(&cmd, input(&format!("python3 -I -c '{probe}'"))).await;
+
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "add_key ENOSYS\nrequest_key ENOSYS\nkeyctl ENOSYS\nunshare -1\n",
+        "{out:?}"
+    );
+}
+
 #[tokio::test]
 async fn bwrap_locks_an_overlay_without_hiding_its_lower_layer() {
     let host = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();

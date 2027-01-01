@@ -1,13 +1,13 @@
-//! The extraction worker in its sandbox: what it reads, what it cannot, and the index
+//! The extraction worker in its sandbox: what it extracts, what it is shown, and the index
 //! passes and watch through it. Returns early when the bwrap sandbox cannot start.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use assistd_config::DocumentsConfig;
 use assistd_core::{DocumentIndex, IndexDeps, PassEnd, RootPass, SkipCause};
-use assistd_documents::{Extraction, Extractor, SkipReason, supervise};
+use assistd_documents::{Extraction, Extractor, supervise};
 use assistd_memory::{DocumentStore, RecallStore, SqliteHandle, SqliteSemanticStore};
 use assistd_tools::{
     Protected, SandboxInfo, SandboxRequest, SharedDirs, ToolSandbox, probe_sandbox,
@@ -16,7 +16,6 @@ use tokio::sync::watch;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_assistd");
 const WORKER_SUBCOMMAND: &str = "extract-worker";
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const STARTUP_LIMIT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -54,19 +53,11 @@ async fn is_stored(store: &SqliteSemanticStore, path: &Path) -> bool {
 }
 
 #[tokio::test]
-async fn the_worker_reads_files_under_its_roots_and_none_outside_them() {
+async fn the_worker_extracts_what_it_is_sent_and_is_shown_no_index_root() {
     let Some(sandbox) = bwrap_sandbox() else {
         return;
     };
     let root = tempfile::tempdir().expect("index root");
-    let outside = tempfile::tempdir().expect("directory outside the roots");
-    std::fs::write(root.path().join("notes.md"), "# Indexed\n\nvisible\n").expect("document");
-    std::fs::write(outside.path().join("secret.txt"), "hidden").expect("outside file");
-    std::os::unix::fs::symlink(
-        outside.path().join("secret.txt"),
-        root.path().join("link.txt"),
-    )
-    .expect("symlink out of the root");
     let documents = DocumentsConfig {
         enabled: true,
         roots: vec![root.path().to_str().expect("utf-8").parse().expect("root")],
@@ -79,6 +70,15 @@ async fn the_worker_reads_files_under_its_roots_and_none_outside_them() {
         WORKER_SUBCOMMAND,
     )
     .expect("worker command");
+    let launched = command().expect("command");
+    let root_path = root.path().to_str().expect("utf-8");
+    assert!(
+        !launched
+            .as_std()
+            .get_args()
+            .any(|arg| arg.to_string_lossy().contains(root_path)),
+        "{launched:?}"
+    );
     let extractor = Arc::new(Extractor::starting());
     let (stop, shutdown) = watch::channel(false);
     let supervisor = tokio::spawn(supervise(command, Arc::clone(&extractor), shutdown));
@@ -88,32 +88,13 @@ async fn the_worker_reads_files_under_its_roots_and_none_outside_them() {
         .expect("the worker starts in its sandbox")
         .expect("the supervisor is running");
 
-    let indexed = extractor
-        .extract(&root.path().join("notes.md"), MAX_FILE_BYTES)
-        .await;
-    let Ok(Extraction::Pages {
-        pages, truncated, ..
-    }) = indexed
-    else {
-        panic!("a file under a root is read: {indexed:?}");
-    };
-    assert_eq!(pages, ["# Indexed\n\nvisible\n"]);
-    assert!(!truncated);
-    for hidden in [
-        outside.path().join("secret.txt"),
-        root.path().join("link.txt"),
-        PathBuf::from("/etc/passwd"),
-    ] {
-        let extraction = extractor.extract(&hidden, MAX_FILE_BYTES).await;
+    for text in ["# Indexed\n\nvisible\n", "", "{\"id\":1}\n"] {
+        let extraction = extractor
+            .extract(Path::new("/notes/plan.md"), text.into())
+            .await;
         assert!(
-            matches!(
-                extraction,
-                Ok(Extraction::Skipped {
-                    reason: SkipReason::Unreadable { .. }
-                })
-            ),
-            "{}: {extraction:?}",
-            hidden.display()
+            matches!(&extraction, Ok(Extraction::Pages { pages, truncated: false, .. }) if pages == &[text]),
+            "{extraction:?}"
         );
     }
 

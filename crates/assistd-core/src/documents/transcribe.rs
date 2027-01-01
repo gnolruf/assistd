@@ -5,7 +5,7 @@ use std::fmt::Display;
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistd_documents::{Extractor, ExtractorError, RenderedPage};
+use assistd_documents::{Extractor, ExtractorError, RenderedPage, SkipReason};
 use assistd_llm::{LlamaServerControl, PageTranscriber, TranscribeError, Transcription};
 use assistd_memory::{
     DocumentId, DocumentStore, MemoryError, PageReader, PageReading, WaitingPage,
@@ -20,6 +20,7 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use super::indexer::DocumentIndex;
+use super::read::{DocumentFiles, Unread};
 use crate::presence::{BorrowedModel, PresenceError, PresenceManager};
 
 /// How long a run that stopped early is left alone before the next one starts,
@@ -98,8 +99,8 @@ pub struct TranscriptionDeps {
     pub transcriber: PageTranscriber,
     /// Says whether the server still has the OCR model loaded.
     pub control: LlamaServerControl,
-    /// The largest file a page is rendered from, in bytes.
-    pub max_file_bytes: u64,
+    /// The files pages are rendered from.
+    pub files: DocumentFiles,
 }
 
 impl TranscriptionDeps {
@@ -120,8 +121,8 @@ impl TranscriptionDeps {
         }
     }
 
-    /// What `page` reads as: nothing when it is blank, and failed when it cannot be
-    /// rendered or the model's reply is not its text.
+    /// What `page` reads as: nothing when it is blank, and failed when its file cannot be
+    /// read, it cannot be rendered or the model's reply is not its text.
     async fn read(
         &self,
         page: &WaitingPage,
@@ -145,9 +146,11 @@ impl TranscriptionDeps {
         let mut worker_exits = 0;
         while worker_exits < WORKER_EXITS_PER_PAGE {
             worker_started(&mut worker).await?;
-            let rendering = self
-                .extractor
-                .render_page(&page.path, self.max_file_bytes, number);
+            let contents = match self.files.read(&page.path).await {
+                Ok(contents) => contents,
+                Err(unread) => return Ok(Some(unrendered(unread))),
+            };
+            let rendering = self.extractor.render_page(&page.path, contents, number);
             match rendering.await {
                 Ok(rendered) => return Ok(Some(rendered)),
                 Err(ExtractorError::NotReady(_)) => {}
@@ -344,6 +347,16 @@ async fn worker_started(
         Ok(Err(not_ready)) => Err(RunStopped::Worker(not_ready.clone())),
         Err(_) => Err(RunStopped::Worker(NotReady::Starting)),
     }
+}
+
+fn unrendered(unread: Unread) -> RenderedPage {
+    let reason = match unread {
+        Unread::Skipped(reason) => reason,
+        Unread::Sensitive => SkipReason::Unreadable {
+            message: unread.to_string(),
+        },
+    };
+    RenderedPage::Failed { reason }
 }
 
 /// `page` as failed, saying `why` in the log.

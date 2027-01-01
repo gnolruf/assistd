@@ -1621,7 +1621,7 @@ from bash's `/dev/tcp` or `/dev/udp`). The path guards
 then resolve every target: destroying `$HOME`, a personal folder or a
 git work tree is refused in every mode, and touching credentials, an
 owner-only file, a startup file, a shell profile or a
-directory on `PATH` always asks. An owner-only file is one of the daemon's
+directory programs run from always asks. An owner-only file is one of the daemon's
 user's that no one else may read; for a script it counts in `$HOME` and
 wherever the sandbox's mounts show the host's files, so not in its private
 `/tmp`, `/run`, `/dev` and `/proc`. A program that reads a whole tree
@@ -1963,8 +1963,9 @@ Indexing a file starts with turning it into text, which means parsing files
 the user did not necessarily write. That never happens in the daemon: with
 `documents.enabled` and at least one root, the daemon runs an extraction
 worker, the hidden `assistd extract-worker` subcommand, and asks it for one
-file at a time over line-delimited JSON on its stdin and stdout. A request
-names a file and the largest size to read; the reply is the file's text page
+file at a time over its stdin and stdout, in line-delimited JSON. A request
+is a line that names the file, then the file's bytes, which the daemon has
+read: the worker can open no file the user indexes. The reply is the file's text page
 by page, cut at 4 MiB with a flag saying so, or a `SkipReason`: an unsupported type (a
 recognised binary format, with its MIME type), binary, too large (the file, or
 what an archive expands to), not decodable, needs a password, no text layer,
@@ -2018,9 +2019,9 @@ no network, so sending a page to a model is the daemon's job.
 The worker runs in `ReaderSandbox`, a bwrap profile that `assistd-tools`
 builds from the tool sandbox's programs: read-only `/usr`, the merged-`/usr`
 links and the few `/etc` entries a relay's quarantine has, fresh `/tmp`, `/dev` and `/proc`,
-`documents.roots` bound read-only at their own paths, and nothing else of
-`$HOME`, with every namespace unshared, the network included, and the
-seccomp filter that refuses `AF_UNIX` sockets. The daemon's own image is
+and nothing of `documents.roots`, with every namespace unshared, the network
+included, and the tool sandbox's seccomp filter. A file that takes over the
+worker through a parser bug has its own bytes to return and no other file's. The daemon's own image is
 bound from a descriptor of `/proc/self/exe` over the path it was started
 from, beside the directories its shared libraries load from. It runs in the
 same capped systemd scope and under the same `prlimit` and `choom` wrappers
@@ -2048,7 +2049,9 @@ A pass brings the index in step with one root of `documents.roots`. It walks
 the root with the `ignore` crate, asks the store which of the files it found
 have a changed stamp, sends those to the extraction worker one at a time,
 stores each file's pages, which wakes the embedding worker, and finishes by removing
-the root's documents it did not see. A file the worker skips is recorded in
+the root's documents it did not see. The daemon opens each file beneath its root,
+through no symlink, and puts the file it opened through the path guards again, since a script
+may have replaced it after the walk; page transcription reads its PDFs the same way. A file the worker skips is recorded in
 `skipped_files` with its stamp and the cause, and while its stamp matches,
 later passes count it under that cause without reading it. Only
 `assistd documents reindex` forgets those rows. A file none of whose pages has text is
@@ -3105,8 +3108,13 @@ A walk through "what files changed this week?" typed into `assistd chat`:
    `bwrap_extra_args` read-only for it too, with any `--dev-bind` left
    out, so a misclassified one fails with `EROFS` rather than
    writing), assistd's config, data and state directories and the
-   program directories (those on `PATH`, `~/bin` and `~/<entry>/bin`)
-   read-only (locked again after each writable `bwrap_extra_args` bind
+   program directories (those on `PATH`, `~/bin`, `~/<entry>/bin`, and
+   those of `model.server_binary`, `search.command` and each MCP server's
+   `command`, looked up on the server's own `PATH` when its `env` sets one,
+   with the directory of every symlink on the way to the program, except
+   one directly in `$HOME`, which is read-only already)
+   read-only, each directory between one of them and its `$HOME` entry
+   bound onto itself so it cannot be renamed and rebuilt (locked again after each writable `bwrap_extra_args` bind
    that shows them, along with the startup directories and shell
    profiles, since a later mount covers an earlier one), fresh `/tmp`,
    `/dev`, `/proc` and `/run`, unshared user/pid/ipc/uts/network namespaces,
@@ -3124,7 +3132,12 @@ A walk through "what files changed this week?" typed into `assistd chat`:
    socket: the read-only `$HOME` still holds pathname sockets, such as an
    ssh `ControlMaster` under `~/.ssh` or gpg-agent's under `~/.gnupg`,
    that would otherwise reach the network or the user's keys, with or
-   without `--share-net`. With
+   without `--share-net`. The filter also refuses the kernel keyring calls
+   (`keyctl`, `add_key`, `request_key`), since no namespace separates a
+   command from the daemon's session keyring, and `--disable-userns` keeps
+   a command from making a user namespace of its own, except under a
+   setuid `bwrap`, which does not support the flag. MCP servers go without
+   it, since a browser one runs sets up its own sandbox with them. With
    `--share-net` in `bwrap_extra_args`, `bwrap` is spawned from a thread
    Landlock bars from abstract Unix sockets, such as the X server's, that
    the shared network namespace would otherwise expose; kernels without
@@ -3198,9 +3211,9 @@ A walk through `~/papers/lease.pdf`, saved into a folder that
    ([index passes](#document-index-passes-assistd-core)).
 
 3. **Extraction** ([`crates/assistd-documents/src/extract.rs`](../crates/assistd-documents/src/extract.rs)).
-   The daemon never parses the file. It sends the path to the
-   extraction worker, which runs in a reader sandbox that shows the
-   roots read-only and has no network, at idle CPU and IO priority. The
+   The daemon never parses the file. It sends the file's bytes to the
+   extraction worker, which runs in a reader sandbox that shows none of
+   the roots and has no network, at idle CPU and IO priority. The
    worker answers with the file's text page by page, or a `SkipReason`
    the pass counts and records
    ([extraction](#document-extraction-assistd-documents)).

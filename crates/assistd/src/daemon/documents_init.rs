@@ -1,5 +1,5 @@
 //! Document indexing for the daemon: the extraction worker runs under supervision
-//! from the daemon's own binary, sandboxed over the index roots, its readiness is
+//! from the daemon's own binary, sandboxed away from the index roots, its readiness is
 //! published whenever it changes, passes over the roots feed it, what the index
 //! is doing is broadcast, and an OCR model reads the pages that have no text.
 
@@ -157,7 +157,7 @@ async fn run(startup: DocumentsStartup, state: Arc<AppState>, shutdown: watch::R
         reader: ocr.reader,
         transcriber: ocr.transcriber,
         control: ocr.control,
-        max_file_bytes: state.config.documents.max_file_bytes(),
+        files: passes.files(),
     });
     if let Some(transcription) = &transcription {
         transcription.adopt_reader().await;

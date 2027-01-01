@@ -1,10 +1,12 @@
 //! Line-delimited JSON spoken between the daemon and its extraction worker over
-//! the worker's stdin and stdout.
+//! the worker's stdin and stdout, each request's line followed by its file's bytes.
 
 use std::convert::Infallible;
+use std::io;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 
 /// Most bytes of text one file yields; a longer text is cut there.
 pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
@@ -30,13 +32,73 @@ pub(crate) struct ProtocolError(#[from] serde_json::Error);
 
 /// Daemon → worker: one task on one file, answered with the [`FromWorker`]
 /// message of the same id that the task names.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Request {
     pub(crate) id: u64,
+    /// The file's path, whose extension names its format. The worker cannot open it.
     pub(crate) path: String,
-    /// The largest file read, in bytes; a larger one is skipped.
-    pub(crate) max_file_bytes: u64,
+    pub(crate) contents: Vec<u8>,
     pub(crate) task: Task,
+}
+
+/// The line that starts a [`Request`]; `contents_bytes` bytes of the file follow it.
+#[derive(Debug, Serialize, Deserialize)]
+struct RequestLine {
+    id: u64,
+    path: String,
+    contents_bytes: u64,
+    task: Task,
+}
+
+impl Request {
+    /// The request's line, then its file's bytes, which are not copied.
+    pub(crate) fn into_parts(self) -> [Vec<u8>; 2] {
+        let Self {
+            id,
+            path,
+            contents,
+            task,
+        } = self;
+        let line = RequestLine {
+            id,
+            path,
+            contents_bytes: contents.len() as u64,
+            task,
+        };
+        [encode(&line).into_bytes(), contents]
+    }
+
+    /// The next request on `input`, or `None` where it ends. Errors on a malformed line,
+    /// since where the request after it starts is then unknown.
+    pub(crate) async fn read_from<R>(input: &mut R) -> io::Result<Option<Self>>
+    where
+        R: AsyncBufRead + Unpin,
+    {
+        let mut line = Vec::new();
+        if input.read_until(b'\n', &mut line).await? == 0 {
+            return Ok(None);
+        }
+        let RequestLine {
+            id,
+            path,
+            contents_bytes,
+            task,
+        } = decode(&line).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let mut contents = Vec::with_capacity(usize::try_from(contents_bytes).unwrap_or_default());
+        let read = input
+            .take(contents_bytes)
+            .read_to_end(&mut contents)
+            .await?;
+        if (read as u64) < contents_bytes {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(Some(Self {
+            id,
+            path,
+            contents,
+            task,
+        }))
+    }
 }
 
 /// What the worker does with a request's file.
@@ -255,18 +317,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_message_round_trips_as_one_line() {
-        let request = |task| Request {
+    #[tokio::test]
+    async fn requests_are_read_back_to_back_whatever_bytes_their_files_hold() {
+        let request = |contents: &[u8], task| Request {
             id: u64::MAX,
             path: "/home/someone/notes/Line \"one\"\nline two.md".into(),
-            max_file_bytes: 20 * 1024 * 1024,
+            contents: contents.to_vec(),
             task,
         };
-        round_trips(&[
-            request(Task::Extract),
-            request(Task::RenderPage { page: u32::MAX }),
-        ]);
+        let sent = [
+            request(b"{\"id\":1}\n\0\xff\n", Task::Extract),
+            request(b"", Task::Extract),
+            request(b"no newline", Task::RenderPage { page: u32::MAX }),
+        ];
+        let stream: Vec<u8> = sent
+            .iter()
+            .cloned()
+            .flat_map(Request::into_parts)
+            .flatten()
+            .collect();
+        let mut input = stream.as_slice();
+        for request in sent {
+            let read = Request::read_from(&mut input).await.expect("a request");
+            assert_eq!(read, Some(request));
+        }
+        assert_eq!(Request::read_from(&mut input).await.expect("the end"), None);
+
+        let mut cut_short = &stream[..stream.len() - 1];
+        for _ in 0..2 {
+            Request::read_from(&mut cut_short).await.expect("whole");
+        }
+        Request::read_from(&mut cut_short)
+            .await
+            .expect_err("a file cut short is no file");
+    }
+
+    #[test]
+    fn every_answer_round_trips_as_one_line() {
         let reasons = [
             SkipReason::Unsupported {
                 mime: "application/zip".into(),

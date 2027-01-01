@@ -51,17 +51,17 @@ pub(super) struct KeptPaths {
 }
 
 impl KeptPaths {
-    /// The directories of `host_path`, `home`'s `bin` directories, `startup`, `protected` and
+    /// `program_dirs`, `home`'s `bin` directories, `startup`, `protected` and
     /// `watched`. Blocks on the filesystem.
     pub(super) fn read(
         home: Option<&SandboxHome>,
-        host_path: &[PathBuf],
+        program_dirs: &[PathBuf],
         startup: &StartupPaths,
         protected: &Protected,
         watched: &LockedPaths,
     ) -> Self {
         let login_dirs = home.map_or_default(SandboxHome::login_command_dirs);
-        let run_from = [host_path, &startup.dirs, &login_dirs].concat();
+        let run_from = [program_dirs, &startup.dirs, &login_dirs].concat();
         let mut run_unasked = home.map_or_else(
             || existing_paths(&run_from),
             |home| home.all_command_dirs(&run_from),
@@ -429,10 +429,10 @@ mod tests {
             dirs: vec![root.join("local/share/answers")],
             ..Protected::default()
         };
-        let host_path = [root.join("local/bin"), root.join("local/opt/bin")];
+        let program_dirs = [root.join("local/bin"), root.join("local/opt/bin")];
         let kept = KeptPaths::read(
             None,
-            &host_path,
+            &program_dirs,
             &StartupPaths::default(),
             &protected,
             &LockedPaths::default(),

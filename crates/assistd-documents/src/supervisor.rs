@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tracing::warn;
 
 use crate::extractor::Extractor;
-use crate::protocol::{FromWorker, MAX_REPLY_LINE_BYTES, Request, decode, encode};
+use crate::protocol::{FromWorker, MAX_REPLY_LINE_BYTES, Request, decode};
 
 /// How long the worker has to say it is ready, its first line, once spawned.
 const STARTUP_DEADLINE: Duration = Duration::from_secs(30);
@@ -43,8 +43,8 @@ impl PipeWorker for ExtractionWorker {
         self.extractor.connect(outgoing)
     }
 
-    fn encode(message: &Request) -> String {
-        encode(message)
+    fn encode(request: Request) -> impl Iterator<Item = Vec<u8>> + Send {
+        request.into_parts().into_iter()
     }
 
     fn receive(&self, line: &[u8]) {

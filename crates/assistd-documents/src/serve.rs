@@ -2,18 +2,17 @@
 //! at a time, until stdin closes.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::Path;
 
 use assistd_utils::text::panic_message;
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Stdout};
+use tokio::io::{AsyncWriteExt, BufReader, Stdout};
 use tokio::task::JoinError;
-use tracing::{error, warn};
+use tracing::error;
 
-use crate::extract::{extract_text, render_page};
-use crate::protocol::{
-    Extraction, FromWorker, RenderedPage, Request, SkipReason, Task, decode, encode,
-};
+use crate::extract::extract_text;
+use crate::pdf::render_page;
+use crate::protocol::{Extraction, FromWorker, RenderedPage, Request, SkipReason, Task, encode};
 
 /// Why the worker stopped before stdin closed.
 #[derive(Debug, Error)]
@@ -21,16 +20,13 @@ use crate::protocol::{
 pub struct ServeError(#[from] io::Error);
 
 /// Run the extraction worker over this process's stdin and stdout; returns
-/// once stdin closes.
+/// once stdin closes, and errors on input that is no request.
 pub async fn serve() -> Result<(), ServeError> {
     let mut stdout = tokio::io::stdout();
     send(&mut stdout, &FromWorker::Ready).await?;
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Some(line) = lines.next_line().await? {
-        match decode::<Request>(line.as_bytes()) {
-            Ok(request) => send(&mut stdout, &answer(request).await).await?,
-            Err(e) => warn!("extraction worker: {e}; line ignored"),
-        }
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    while let Some(request) = Request::read_from(&mut stdin).await? {
+        send(&mut stdout, &answer(request).await).await?;
     }
     Ok(())
 }
@@ -41,14 +37,13 @@ async fn answer(request: Request) -> FromWorker {
     let Request {
         id,
         path,
-        max_file_bytes,
+        contents,
         task,
     } = request;
-    let path = PathBuf::from(path);
     match task {
         Task::Extract => {
             let extracting =
-                tokio::task::spawn_blocking(move || extract_text(&path, max_file_bytes));
+                tokio::task::spawn_blocking(move || extract_text(Path::new(&path), contents));
             let extraction = extracting
                 .await
                 .unwrap_or_else(|failure| Extraction::Skipped {
@@ -57,8 +52,7 @@ async fn answer(request: Request) -> FromWorker {
             FromWorker::Reply { id, extraction }
         }
         Task::RenderPage { page } => {
-            let rendering =
-                tokio::task::spawn_blocking(move || render_page(&path, max_file_bytes, page));
+            let rendering = tokio::task::spawn_blocking(move || render_page(contents, page));
             let page = rendering
                 .await
                 .unwrap_or_else(|failure| RenderedPage::Failed {

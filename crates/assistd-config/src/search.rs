@@ -21,7 +21,9 @@ pub struct SearchConfig {
     /// The entry point to run. It must honour the `SEARXNG_*` variables assistd
     /// sets, serve `127.0.0.1:port` from its own process group in the foreground,
     /// and answer `GET /healthz` with 200. Containers cannot: their socket is
-    /// held outside that group, so the instance never becomes ready.
+    /// held outside that group, so the instance never becomes ready. The
+    /// program's directory is read-only to the model's commands, or just the
+    /// file when that is `$HOME`; what the program loads from elsewhere is not.
     pub command: SearchCommand,
     /// Port the instance binds on `127.0.0.1`; loopback because it has no
     /// authentication. When enabled, must differ from `model.port` and from

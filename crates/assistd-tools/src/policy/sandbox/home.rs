@@ -60,27 +60,31 @@ impl SandboxHome {
     pub(super) fn locked_command_dirs(
         &self,
         access: HomeAccess,
-        host_path: &[PathBuf],
+        program_dirs: &[PathBuf],
         protected: &[PathBuf],
     ) -> CommandDirs {
         match access {
-            HomeAccess::Writable => self.command_dirs(host_path, protected),
+            HomeAccess::Writable => self.command_dirs(program_dirs, protected),
             HomeAccess::ReadOnly => CommandDirs::default(),
         }
     }
 
-    /// The directories under visible entries that host shells look programs
-    /// up in, and the ancestors that keep them in place; ancestors inside a
-    /// `protected` directory are left out.
-    fn command_dirs(&self, host_path: &[PathBuf], protected: &[PathBuf]) -> CommandDirs {
-        let existing = self.existing_command_dirs(host_path);
-        let placeholders = command_dir_placeholders(host_path, &existing, |real_dir| {
+    /// What programs outside the sandbox run from under visible entries, and the ancestors
+    /// that keep it and the `protected` paths in writable entries in place; ancestors inside
+    /// either are left out.
+    fn command_dirs(&self, program_dirs: &[PathBuf], protected: &[PathBuf]) -> CommandDirs {
+        let existing = self.existing_command_dirs(program_dirs);
+        let placeholders = command_dir_placeholders(program_dirs, &existing, |real_dir| {
             self.is_in_writable_entry(real_dir)
         });
         let real_protected = existing_paths(protected);
         let locked = [&existing[..], &placeholders[..]].concat();
+        let pinned = real_protected
+            .iter()
+            .filter(|path| self.is_in_writable_entry(path));
         let mut rename_guards: Vec<PathBuf> = locked
             .iter()
+            .chain(pinned)
             .flat_map(|dir| self.ancestors_below_entry(dir))
             .filter(|ancestor| {
                 !locked
@@ -111,25 +115,24 @@ impl SandboxHome {
         ancestors_between(dir, &entry)
     }
 
-    /// The existing directories of `host_path`, `~/bin` and every
-    /// `~/<entry>/bin`, symlinks resolved, that are home or lie under a
-    /// visible entry.
-    pub(super) fn existing_command_dirs(&self, host_path: &[PathBuf]) -> Vec<PathBuf> {
+    /// What exists of `program_dirs`, `~/bin` and every `~/<entry>/bin`, symlinks
+    /// resolved, that is home or lies under a visible entry.
+    pub(super) fn existing_command_dirs(&self, program_dirs: &[PathBuf]) -> Vec<PathBuf> {
         let entries = self.visible.iter().map(|entry| entry.path.clone());
-        let mut dirs = self.real_command_dirs(host_path, entries);
+        let mut dirs = self.real_command_dirs(program_dirs, entries);
         dirs.retain(|dir| is_within_visible_home_entry(dir, &self.real));
         dirs
     }
 
-    /// The existing directories of `host_path`, `~/bin` and every `~/<entry>/bin`, dot entries
+    /// What exists of `program_dirs`, `~/bin` and every `~/<entry>/bin`, dot entries
     /// included, symlinks resolved, wherever they lie.
-    pub(super) fn all_command_dirs(&self, host_path: &[PathBuf]) -> Vec<PathBuf> {
+    pub(super) fn all_command_dirs(&self, program_dirs: &[PathBuf]) -> Vec<PathBuf> {
         let entries = std::fs::read_dir(&self.dir)
             .into_iter()
             .flatten()
             .filter_map(Result::ok)
             .map(|entry| entry.path());
-        self.real_command_dirs(host_path, entries)
+        self.real_command_dirs(program_dirs, entries)
     }
 
     /// [`LOGIN_COMMAND_DIRS`] in this home, existing or not.
@@ -141,15 +144,15 @@ impl SandboxHome {
 
     fn real_command_dirs(
         &self,
-        host_path: &[PathBuf],
+        program_dirs: &[PathBuf],
         entries: impl Iterator<Item = PathBuf>,
     ) -> Vec<PathBuf> {
         let home_bins = std::iter::once(PathBuf::from(&self.dir))
             .chain(entries)
-            .map(|parent| parent.join("bin"));
-        let candidates: Vec<PathBuf> = host_path.iter().cloned().chain(home_bins).collect();
+            .map(|parent| parent.join("bin"))
+            .filter(|bin| bin.is_dir());
+        let candidates: Vec<PathBuf> = program_dirs.iter().cloned().chain(home_bins).collect();
         let mut dirs = existing_paths(&candidates);
-        dirs.retain(|dir| dir.is_dir());
         dirs.sort();
         dirs.dedup();
         dirs
@@ -167,8 +170,8 @@ impl SandboxHome {
     }
 }
 
-/// Directories host shells look programs up in, kept read-only inside the
-/// sandbox, with all paths resolved through symlinks.
+/// What programs outside the sandbox run from, kept read-only inside it, with all
+/// paths resolved through symlinks.
 #[derive(Debug, Default)]
 pub(super) struct CommandDirs {
     existing: Vec<PathBuf>,
@@ -233,14 +236,14 @@ pub(super) fn ancestors_between(path: &Path, outer: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The first missing components of the `host_path` directories a command could create where
+/// The first missing components of the `program_dirs` a command could create where
 /// `is_writable` holds, except those under one of `existing` or one another.
 pub(super) fn command_dir_placeholders(
-    host_path: &[PathBuf],
+    program_dirs: &[PathBuf],
     existing: &[PathBuf],
     is_writable: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
-    let mut missing: Vec<PathBuf> = host_path
+    let mut missing: Vec<PathBuf> = program_dirs
         .iter()
         .filter_map(|dir| placeholder_for(dir, &is_writable))
         .collect();
@@ -308,8 +311,10 @@ mod tests {
         SandboxHome::read(Some(dir.to_string_lossy().into_owned())).expect("usable home")
     }
 
-    fn lock_flags_for(home: &Path, host_path: &[PathBuf]) -> Vec<PathBuf> {
-        sandbox_home(home).command_dirs(host_path, &[]).lock_flags()
+    fn lock_flags_for(home: &Path, program_dirs: &[PathBuf]) -> Vec<PathBuf> {
+        sandbox_home(home)
+            .command_dirs(program_dirs, &[])
+            .lock_flags()
     }
 
     fn read_only_binds_in(home: &Path, dirs: &[&str]) -> Vec<PathBuf> {
@@ -322,14 +327,14 @@ mod tests {
     }
 
     #[test]
-    fn home_command_dirs_on_the_host_path_stay_read_only() {
+    fn program_dirs_under_visible_entries_stay_read_only() {
         let home_dir = tempfile::tempdir().expect("tempdir");
         let home = std::fs::canonicalize(home_dir.path()).expect("canonical home");
         let elsewhere = tempfile::tempdir().expect("tempdir");
         for dir in ["bin", "go/bin", "projects/tools/bin", ".local/bin", "docs"] {
             std::fs::create_dir_all(home.join(dir)).expect(dir);
         }
-        let host_path = [
+        let program_dirs = [
             home.join("go/bin"),
             home.join("projects/tools/bin"),
             home.join(".local/bin"),
@@ -339,7 +344,7 @@ mod tests {
             home.join("go/bin"),
         ];
         assert_eq!(
-            lock_flags_for(&home, &host_path),
+            lock_flags_for(&home, &program_dirs),
             read_only_binds_in(&home, &["bin", "go/bin", "projects/tools/bin"])
         );
         assert_eq!(
@@ -385,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_host_path_dirs_under_writable_entries_get_empty_read_only_mounts() {
+    fn missing_program_dirs_under_writable_entries_get_empty_read_only_mounts() {
         let home_dir = tempfile::tempdir().expect("tempdir");
         let home = std::fs::canonicalize(home_dir.path()).expect("canonical home");
         let elsewhere = tempfile::tempdir().expect("tempdir");
@@ -399,7 +404,7 @@ mod tests {
         symlink(elsewhere.path(), "away");
         symlink(&home.join("src"), "alias");
         symlink(&home.join("go/nowhere"), "go/dangling");
-        let host_path = [
+        let program_dirs = [
             "go/bin",
             "go/bin/nested",
             "projects/tool/bin",
@@ -414,13 +419,13 @@ mod tests {
             "go/bin",
         ]
         .map(|dir| home.join(dir));
-        let host_path = [&host_path[..], &[elsewhere.path().join("bin")]].concat();
+        let program_dirs = [&program_dirs[..], &[elsewhere.path().join("bin")]].concat();
         let expected = [
             read_only_binds_in(&home, &["tools/bin"]),
             empty_read_only_mounts_in(&home, &["go/bin", "projects/tool", "src/bin"]),
         ]
         .concat();
-        assert_eq!(lock_flags_for(&home, &host_path), expected);
+        assert_eq!(lock_flags_for(&home, &program_dirs), expected);
     }
 
     fn paths_in(home: &Path, dirs: &[&str]) -> Vec<PathBuf> {
@@ -428,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn rename_guards_pin_every_ancestor_between_an_entry_and_a_locked_dir() {
+    fn rename_guards_pin_every_ancestor_between_an_entry_and_a_locked_or_protected_dir() {
         let home_dir = tempfile::tempdir().expect("tempdir");
         let home = std::fs::canonicalize(home_dir.path()).expect("canonical home");
         for dir in [
@@ -438,10 +443,12 @@ mod tests {
             "projects/.venv/bin",
             "go/bin",
             "work/conf/x/bin",
+            "notes/app/conf",
+            ".local/share/app",
         ] {
             std::fs::create_dir_all(home.join(dir)).expect(dir);
         }
-        let host_path = paths_in(
+        let program_dirs = paths_in(
             &home,
             &[
                 "projects/tools/bin",
@@ -456,12 +463,14 @@ mod tests {
                 "work/conf/x/bin",
             ],
         );
-        let dirs = sandbox_home(&home).command_dirs(&host_path, &[home.join("work/conf")]);
+        let protected = ["work/conf", "notes/app/conf", ".local/share/app"];
+        let dirs = sandbox_home(&home).command_dirs(&program_dirs, &paths_in(&home, &protected));
         assert_eq!(
             dirs.rename_guards,
             paths_in(
                 &home,
                 &[
+                    "notes/app",
                     "projects/.venv",
                     "projects/a",
                     "projects/a/b",
