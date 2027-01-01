@@ -10,7 +10,10 @@ use html2text::{Handle, RcDom};
 use reqwest::Url;
 use reqwest::header::CONTENT_TYPE;
 
+mod bounded;
 mod readable;
+
+pub(super) use bounded::TooComplex;
 
 /// Columns HTML pages are wrapped to once rendered as text.
 const TEXT_WIDTH: usize = 100;
@@ -60,13 +63,20 @@ impl HtmlPage {
     }
 
     /// `body` decoded and rendered as text, with the page's title when it has one; `body`
-    /// comes back unchanged and untitled if it cannot be parsed.
-    pub(super) fn render(&self, body: Vec<u8>) -> (Vec<u8>, Option<String>) {
-        let html = decode(&body, self.declared);
-        match page_text(&html, &self.url, self.extent) {
+    /// comes back unchanged and untitled if it cannot be rendered. Fails on a page whose
+    /// markup would take too much time or memory to render.
+    pub(super) fn render(&self, body: Vec<u8>) -> Result<(Vec<u8>, Option<String>), TooComplex> {
+        let dom = bounded::parse(&decode(&body, self.declared))?;
+        let title = title_element(&dom);
+        let root = match self.extent {
+            Extent::Article => readable::main_content(&dom),
+            Extent::Whole => dom.document.clone(),
+        };
+        bounded::check_nesting(&root)?;
+        Ok(match page_text(root, title, &self.url) {
             Ok(page) => (page.rendered().into_bytes(), page.title),
             Err(_) => (body, None),
-        }
+        })
     }
 }
 
@@ -196,18 +206,16 @@ impl PageText {
     }
 }
 
-/// `html` as text, with links resolved against `page`.
-fn page_text(html: &str, page: &Url, extent: Extent) -> Result<PageText, html2text::Error> {
+/// `root` as text under the text of `title`, with links resolved against `page`.
+fn page_text(
+    root: Handle,
+    title: Option<Handle>,
+    page: &Url,
+) -> Result<PageText, html2text::Error> {
     let config = html2text::config::with_decorator(LinkDecorator::new(page))
         .allow_width_overflow()
         .no_link_wrapping()
         .no_table_borders();
-    let dom = config.parse_html(html.as_bytes())?;
-    let title = title_element(&dom);
-    let root = match extent {
-        Extent::Article => readable::main_content(&dom),
-        Extent::Whole => dom.document.clone(),
-    };
     let body = node_text(&config, root)?;
     let title = match title {
         Some(title) => Some(node_text(&config, title)?.trim().to_string()),

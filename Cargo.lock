@@ -458,6 +458,7 @@ dependencies = [
  "futures-util",
  "glob",
  "html2text",
+ "html5ever",
  "image",
  "infer",
  "landlock",

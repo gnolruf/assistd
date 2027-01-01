@@ -567,3 +567,30 @@ async fn table_laid_out_page_renders_its_enclosing_table() {
         .unwrap();
     assert!(text.contains("black cape"), "{text}");
 }
+
+#[tokio::test]
+async fn page_too_complex_to_render_is_an_error() {
+    let distinct_tags: String = (0..1_000).map(|at| format!("<b a{at}>")).collect();
+    let cases = [
+        ("<b></b>".repeat(300_000), "HTML elements"),
+        (
+            format!("<p>{distinct_tags}{}", "<p>x".repeat(1_000)),
+            "HTML elements",
+        ),
+        (
+            format!("{}deep", "<blockquote>".repeat(500)),
+            "in each other",
+        ),
+    ];
+    for (page, reason) in cases {
+        let html = response(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html",
+            page.as_bytes(),
+        );
+        let (addr, server) = serve(vec![html]).await;
+        let out = fetch(&allowing(), &format!("http://{addr}/")).await;
+        server.await.unwrap();
+        assert_eq!(out.exit_code, 1);
+        assert!(stderr(&out).contains(reason), "{}", stderr(&out));
+    }
+}

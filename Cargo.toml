@@ -79,6 +79,7 @@ base64 = "0.23"
 infer = "0.22"
 shlex = "2"
 html2text = "0.17.4"
+html5ever = "0.40.1"
 encoding_rs = "0.8.42"
 pdf_oxide = { version = "0.3.78", features = ["rendering"] }
 office_oxide = { version = "0.1.17", default-features = false }

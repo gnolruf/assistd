@@ -30,6 +30,7 @@ regex = { workspace = true }
 shlex = { workspace = true }
 glob = { workspace = true }
 html2text = { workspace = true }
+html5ever = { workspace = true }
 image = { workspace = true }
 encoding_rs = { workspace = true }
 futures-util = { workspace = true }
