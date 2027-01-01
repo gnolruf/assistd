@@ -581,6 +581,35 @@ async fn page_too_complex_to_render_is_an_error() {
             format!("{}deep", "<blockquote>".repeat(500)),
             "in each other",
         ),
+        (
+            format!(
+                "<p><a href=/{}>x{}",
+                "a".repeat(100_000),
+                "<p>x".repeat(1_000)
+            ),
+            "HTML attributes",
+        ),
+        (
+            format!(
+                "<table><tr>{}{}",
+                "<td>".repeat(1_000),
+                "<tr><td>a".repeat(1_000)
+            ),
+            "cells",
+        ),
+        (
+            format!("<table>{}", "<tr><td rowspan=2000>a".repeat(2_000)),
+            "cells",
+        ),
+        (
+            format!(
+                "{}<pre>{}",
+                "<ol start=-9000000000000000000><li>".repeat(25),
+                "x\n".repeat(100_000)
+            ),
+            "MB of text",
+        ),
+        ("<pre>\n\n\n\n</pre>".repeat(20_000), "blank lines"),
     ];
     for (page, reason) in cases {
         let html = response(

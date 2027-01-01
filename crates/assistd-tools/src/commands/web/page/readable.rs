@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
-use html2text::{Comment, Document, Element, Handle, RcDom};
+use html2text::{Element, Handle};
+
+use super::bounded::ParsedPage;
 
 /// Elements that only ever hold page chrome.
 const CHROME_TAGS: [&str; 5] = ["nav", "aside", "footer", "header", "form"];
@@ -105,13 +107,14 @@ impl TextStats {
 struct TextIndex(HashMap<*const (), TextStats>);
 
 impl TextIndex {
-    fn of(root: &Handle) -> Self {
+    fn of(page: &ParsedPage) -> Self {
         let mut index = Self(HashMap::new());
-        for node in descendants(root).iter().rev() {
-            if tag(node).is_some() {
-                let stats = index.measure(node);
-                index.0.insert(node_key(node), stats);
-            }
+        for node in descendants(page.document()).iter().rev() {
+            let stats = match page.text_of(node) {
+                Some(text) => TextStats::of_text(text),
+                None => index.measure(node),
+            };
+            index.0.insert(node_key(node), stats);
         }
         index
     }
@@ -133,10 +136,7 @@ impl TextIndex {
     }
 
     fn get(&self, node: &Handle) -> TextStats {
-        match text_of(node) {
-            Some(text) => TextStats::of_text(&text),
-            None => self.0.get(&node_key(node)).copied().unwrap_or_default(),
-        }
+        self.0.get(&node_key(node)).copied().unwrap_or_default()
     }
 }
 
@@ -167,13 +167,13 @@ impl Candidates {
     }
 }
 
-/// The node to render for `dom`: its main content when one stands out,
-/// otherwise the whole document. Page chrome is pruned from `dom` either way.
-pub(super) fn main_content(dom: &RcDom) -> Handle {
-    prune(&dom.document);
-    sole_landmark(&dom.document)
-        .or_else(|| best_container(&dom.document))
-        .unwrap_or_else(|| dom.document.clone())
+/// The node to render for `page`: its main content when one stands out,
+/// otherwise the whole document. Page chrome is pruned from `page` either way.
+pub(super) fn main_content(page: &ParsedPage) -> Handle {
+    prune(page.document());
+    sole_landmark(page.document())
+        .or_else(|| best_container(page))
+        .unwrap_or_else(|| page.document().clone())
 }
 
 fn prune(root: &Handle) {
@@ -220,9 +220,9 @@ fn sole_landmark(root: &Handle) -> Option<Handle> {
 }
 
 /// The top-scoring container, unless its score or text is too slight to be an article.
-fn best_container(root: &Handle) -> Option<Handle> {
-    let text = TextIndex::of(root);
-    scored_candidates(root, &text)
+fn best_container(page: &ParsedPage) -> Option<Handle> {
+    let text = TextIndex::of(page);
+    scored_candidates(page.document(), &text)
         .into_iter()
         .map(|candidate| {
             let stats = text.get(&candidate.node);
@@ -258,7 +258,7 @@ fn scored_candidates(root: &Handle, text: &TextIndex) -> Vec<Candidate> {
 }
 
 /// The identity of `node`, for indexing by node.
-fn node_key(node: &Handle) -> *const () {
+pub(super) fn node_key(node: &Handle) -> *const () {
     Rc::as_ptr(node).cast()
 }
 
@@ -288,14 +288,14 @@ fn element_parent(node: &Handle) -> Option<Handle> {
     node.get_parent().filter(|parent| tag(parent).is_some())
 }
 
-fn tag(node: &Handle) -> Option<&str> {
+pub(super) fn tag(node: &Handle) -> Option<&str> {
     let Element { name, .. } = &node.data else {
         return None;
     };
     Some(&name.local)
 }
 
-fn attribute(node: &Handle, name: &str) -> Option<String> {
+pub(super) fn attribute(node: &Handle, name: &str) -> Option<String> {
     let Element { attrs, .. } = &node.data else {
         return None;
     };
@@ -304,16 +304,4 @@ fn attribute(node: &Handle, name: &str) -> Option<String> {
         .iter()
         .find(|attr| &*attr.name.local == name)
         .map(|attr| attr.value.to_string())
-}
-
-/// The text `node` holds when it is a text node, HTML-escaped. html2text does
-/// not export its `Text` variant, so below `<html>` any node that is not an
-/// element or comment is text, read back through the serializer.
-fn text_of(node: &Handle) -> Option<String> {
-    if matches!(node.data, Element { .. } | Comment { .. } | Document) {
-        return None;
-    }
-    let mut serialized = Vec::new();
-    node.serialize(&mut serialized).ok()?;
-    String::from_utf8(serialized).ok()
 }
