@@ -11,7 +11,9 @@ use command_fds::CommandFdExt;
 use rustix::fs::{Mode, OFlags};
 use tokio::process::Command as ProcCommand;
 
-use super::command::{load_seccomp_filter, run_limited, scoped_bwrap, system_flags};
+use super::command::{
+    forbid_user_namespaces, load_seccomp_filter, run_limited, scoped_bwrap, system_flags,
+};
 use super::{SANDBOX_PATH, SandboxInfo, SandboxPrograms};
 
 /// The `chrt` arguments that put a command in the idle scheduling class, which
@@ -75,6 +77,7 @@ impl ReaderSandbox {
         S: AsRef<OsStr>,
     {
         let mut cmd = scoped_bwrap(&self.programs);
+        forbid_user_namespaces(&mut cmd, &self.programs);
         cmd.args(system_flags()).args(["--chdir", "/"]);
         for dir in &self.read_only {
             cmd.arg("--ro-bind-try").arg(dir).arg(dir);

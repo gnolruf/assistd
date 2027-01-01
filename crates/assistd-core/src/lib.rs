@@ -39,7 +39,7 @@ pub use build_tools::{
 };
 pub use bus::{BusSubscription, ClientGone, EventBus, EventSink};
 pub use documents::{
-    DocumentIndex, DocumentsUnavailable, IndexDeps, IndexPasses, IndexProgress,
+    DocumentFiles, DocumentIndex, DocumentsUnavailable, IndexDeps, IndexPasses, IndexProgress,
     MAX_DOCUMENT_CHUNKS, PageTranscription, PassCounts, PassEnd, PassProgress, RootPass, SkipCause,
     TranscriptionDeps, TranscriptionRun, document_indexing, remove_dropped_roots,
     transcribe_while_permitted,

@@ -15,6 +15,7 @@ use tracing::{debug, info, warn};
 
 use super::DocumentsUnavailable;
 use super::pass::{IndexDeps, PassCounts, PassEnd, RootPass, SkipCause, index_root};
+use super::read::DocumentFiles;
 use super::transcribe::PageTranscription;
 use super::walk::{IndexRoot, WalkScope};
 use super::watch::RootWatches;
@@ -168,6 +169,11 @@ impl IndexPasses {
             .collect::<Result<_, _>>()
             .map_err(DocumentsUnavailable::Exclude)?;
         Ok(Self { roots, sandbox })
+    }
+
+    /// The files of these passes' roots, held to the same path guards.
+    pub fn files(&self) -> DocumentFiles {
+        DocumentFiles::new(self.roots.clone(), Arc::clone(&self.sandbox))
     }
 
     /// Watch the roots, then until `shutdown` flips run a pass over every root each

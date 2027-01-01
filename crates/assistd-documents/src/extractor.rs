@@ -97,13 +97,13 @@ impl Extractor {
         self.readiness.subscribe()
     }
 
-    /// The text of the file at `path` page by page, or why it was skipped; a file
-    /// larger than `max_file_bytes` is. Requests are answered one at a time. A
-    /// worker that misses the deadline skips the file as timed out and is restarted.
+    /// The text of a file of `contents` page by page, or why it was skipped; `path`
+    /// names its format. Requests are answered one at a time. A worker that misses
+    /// the deadline skips the file as timed out and is restarted.
     pub async fn extract(
         &self,
         path: &Path,
-        max_file_bytes: u64,
+        contents: Vec<u8>,
     ) -> Result<Extraction, ExtractorError> {
         let skipped = |reason| Extraction::Skipped { reason };
         let Some(path) = path.to_str() else {
@@ -112,7 +112,7 @@ impl Extractor {
         let (reply_tx, reply) = oneshot::channel();
         let request = PendingRequest {
             path: path.to_owned(),
-            max_file_bytes,
+            contents,
             task: Task::Extract,
             awaited: Awaited::Extraction(reply_tx),
         };
@@ -120,13 +120,13 @@ impl Extractor {
         Ok(answered.unwrap_or_else(|| skipped(SkipReason::TimedOut)))
     }
 
-    /// Page `page` of the PDF at `path`, counted from zero, as an image, under the
-    /// limits and the deadline of [`Self::extract`]; a page the worker does not
+    /// Page `page` of the PDF of `contents` at `path`, counted from zero, as an
+    /// image, under the deadline of [`Self::extract`]; a page the worker does not
     /// render in time is a failed one.
     pub async fn render_page(
         &self,
         path: &Path,
-        max_file_bytes: u64,
+        contents: Vec<u8>,
         page: u32,
     ) -> Result<RenderedPage, ExtractorError> {
         let failed = |reason| RenderedPage::Failed { reason };
@@ -136,7 +136,7 @@ impl Extractor {
         let (reply_tx, reply) = oneshot::channel();
         let request = PendingRequest {
             path: path.to_owned(),
-            max_file_bytes,
+            contents,
             task: Task::RenderPage { page },
             awaited: Awaited::Page(reply_tx),
         };
@@ -155,7 +155,7 @@ impl Extractor {
         self.readiness()?;
         let PendingRequest {
             path,
-            max_file_bytes,
+            contents,
             task,
             awaited,
         } = request;
@@ -163,7 +163,7 @@ impl Extractor {
         let request = |id| Request {
             id,
             path,
-            max_file_bytes,
+            contents,
             task,
         };
         let answered = self
@@ -231,7 +231,7 @@ impl Extractor {
 /// One request on its way to the worker, and where its answer goes.
 struct PendingRequest {
     path: String,
-    max_file_bytes: u64,
+    contents: Vec<u8>,
     task: Task,
     awaited: Awaited,
 }
@@ -256,7 +256,8 @@ mod tests {
             requests.recv().await.expect("the request is sent");
             extractor.disconnect()
         };
-        let (extraction, blame) = tokio::join!(extractor.extract(Path::new(path), 1), dying);
+        let (extraction, blame) =
+            tokio::join!(extractor.extract(Path::new(path), Vec::new()), dying);
         assert_eq!(extraction, Err(ExtractorError::Exited));
         blame
     }

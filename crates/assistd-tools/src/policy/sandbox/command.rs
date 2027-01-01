@@ -14,6 +14,7 @@ use tracing::warn;
 use super::extra_args::{KeptPaths, guarded_extra_args, read_only_extra_args};
 use super::home::SandboxHome;
 use super::mounts::Mounts;
+use super::probe::is_setuid;
 use super::{
     HomeAccess, InputBind, Protected, QuarantineProfile, SANDBOX_PATH, SandboxInfo,
     SandboxPrograms, SharedDirs, scope, seccomp,
@@ -82,7 +83,10 @@ impl Layout {
     ) -> Self {
         let home = SandboxHome::read(home);
         let command_dirs = home.as_ref().map_or_default(|home| {
-            home.locked_command_dirs(access, &info.host_path, &info.protected.dirs)
+            let watched = locked.paths().map(Path::to_path_buf);
+            let read_only: Vec<PathBuf> =
+                info.protected.dirs.iter().cloned().chain(watched).collect();
+            home.locked_command_dirs(access, &info.program_dirs, &read_only)
         });
         let writable: Vec<PathBuf> = home.iter().map(|home| PathBuf::from(&home.dir)).collect();
         let mut flags = os_strings(default_bwrap_flags_for(home.as_ref(), access));
@@ -96,7 +100,7 @@ impl Layout {
             HomeAccess::Writable => {
                 let kept = KeptPaths::read(
                     home.as_ref(),
-                    &info.host_path,
+                    &info.program_dirs,
                     &startup_paths(home.as_ref(), &info.unit_dirs),
                     &info.protected,
                     locked,
@@ -153,6 +157,7 @@ where
     S: AsRef<OsStr>,
 {
     let mut cmd = scoped_bwrap(programs);
+    forbid_user_namespaces(&mut cmd, programs);
     cmd.args(&layout.flags);
     let mut fds = bind_inputs(&mut cmd, &layout.inputs)?;
     fds.push(load_seccomp_filter(&mut cmd)?);
@@ -176,6 +181,14 @@ pub(super) fn scoped_bwrap(programs: &SandboxPrograms) -> ProcCommand {
     let mut cmd = ProcCommand::from(programs.scope.command(&programs.bwrap));
     cmd.envs(inherited_env(std::env::vars_os(), &[]));
     cmd
+}
+
+/// Keep what `cmd`'s bwrap runs from making a user namespace, unless `bwrap` is setuid,
+/// which cannot forbid it.
+pub(super) fn forbid_user_namespaces(cmd: &mut ProcCommand, programs: &SandboxPrograms) {
+    if !is_setuid(&programs.bwrap) {
+        cmd.arg("--disable-userns");
+    }
 }
 
 /// Have bwrap load the seccomp filter that keeps the command off every Unix
@@ -394,7 +407,7 @@ mod tests {
             protected: Protected::default(),
             shared: SharedDirs::default(),
             watched: Arc::default(),
-            host_path: Vec::new(),
+            program_dirs: Vec::new(),
             unit_dirs: Vec::new(),
             confined: None,
             profile: Profile::Host,
@@ -467,7 +480,7 @@ mod tests {
             .into_iter()
             .chain(["--expand-environment=no", "--property=MemoryMax=4G"])
             .chain(["--property=MemorySwapMax=0", "--property=TasksMax=512"])
-            .chain(["/usr/bin/bwrap"])
+            .chain(["/usr/bin/bwrap", "--disable-userns"])
             .map(String::from)
             .collect();
         let filter_fd = argv
@@ -627,6 +640,7 @@ mod tests {
             dirs: vec![config.clone(), scratch.path().join("missing")],
             host_free: Vec::new(),
             sockets: vec![socket.clone(), PathBuf::from("/nonexistent/assistd.sock")],
+            programs: Vec::new(),
         };
         let writable = [scratch.path().to_path_buf()];
         assert_eq!(
@@ -687,7 +701,7 @@ mod tests {
                 scratch_cap: None,
                 read_only: Vec::new(),
             },
-            host_path: vec![tools_bin, home.join("go/bin")],
+            program_dirs: vec![tools_bin, home.join("go/bin")],
             ..bwrap_info(
                 ["--bind", "/srv/data", "/srv/data"]
                     .map(String::from)
@@ -730,7 +744,7 @@ mod tests {
                 scratch_cap: None,
                 read_only: Vec::new(),
             },
-            host_path: vec![go_bin.clone(), tools_bin.clone()],
+            program_dirs: vec![go_bin.clone(), tools_bin.clone()],
             unit_dirs: Vec::new(),
             ..bwrap_info(Vec::new())
         };
@@ -784,15 +798,14 @@ mod tests {
         let info = SandboxInfo {
             protected: Protected {
                 dirs: vec![home.join("projects/tools/conf")],
-                host_free: Vec::new(),
-                sockets: Vec::new(),
+                ..Protected::default()
             },
             shared: SharedDirs {
                 scratch: Some(home.join("projects/tools/scratch")),
                 scratch_cap: None,
                 read_only: Vec::new(),
             },
-            host_path: vec![home.join("projects/tools/bin")],
+            program_dirs: vec![home.join("projects/tools/bin")],
             unit_dirs: Vec::new(),
             ..bwrap_info(Vec::new())
         };

@@ -90,7 +90,7 @@ A pass leaves these out without reading them:
   whether or not the folder is a git repository,
 - anything a `documents.exclude` pattern matches,
 - symlinks, and anything that is not a regular file,
-- files over `documents.max_file_mb` (20 by default),
+- files over `documents.max_file_mb` (20 by default, at most 1024),
 - files the model would have to ask before reading with `cat`: anything
   under `~/.ssh` or `~/.gnupg`, `~/.netrc`, and any file in your home
   directory that no one but you may read or write (mode `600` or

@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, watch};
 use tracing::{debug, warn};
 
 use super::indexer::DocumentIndex;
+use super::read::{Unread, read_document};
 use super::walk::{IndexRoot, WalkScope, Walked, root_unavailable};
 
 /// Most chunks the stored documents are cut into. A search scans every document
@@ -142,10 +143,9 @@ enum PassStopped {
 struct RunningPass<'a> {
     deps: &'a IndexDeps,
     index: &'a DocumentIndex,
-    root: &'a Path,
+    root: &'a Arc<IndexRoot>,
+    guards: Arc<PathGuards>,
     pass: IndexPass,
-    max_file_bytes: u64,
-    keeps_scans: bool,
     counts: &'a mut PassCounts,
     /// The first part of the root the walk could not list.
     unlisted: Option<String>,
@@ -180,7 +180,7 @@ impl RunningPass<'_> {
                 _ => to_read.push(file),
             }
         }
-        self.index.report_progress(self.root, self.counts);
+        self.index.report_progress(self.root.path(), self.counts);
         if to_read.is_empty() {
             return Ok(());
         }
@@ -191,7 +191,7 @@ impl RunningPass<'_> {
             } else {
                 chunks += self.index_file(path, stamp).await?;
             }
-            self.index.report_progress(self.root, self.counts);
+            self.index.report_progress(self.root.path(), self.counts);
         }
         Ok(())
     }
@@ -199,7 +199,7 @@ impl RunningPass<'_> {
     /// Whether the unchanged file at `path`, `skipped` when it was last read, is read
     /// again: only a scan skipped for its missing text that would now be kept.
     fn reads_again(&self, path: &Path, skipped: SkippedRead) -> bool {
-        skipped == SkippedRead::NoTextLayer && self.keeps_scans && renders_pages(path)
+        skipped == SkippedRead::NoTextLayer && self.root.keeps_scans() && renders_pages(path)
     }
 
     /// Extract and store the file at `path`, returning how many chunks that added,
@@ -207,10 +207,14 @@ impl RunningPass<'_> {
     /// when they can be rendered and were not read from the same bytes before.
     async fn index_file(&mut self, path: PathBuf, stamp: FileStamp) -> Result<u64, PassStopped> {
         let renders = renders_pages(&path);
-        let keeps_textless = self.keeps_scans && renders;
+        let keeps_textless = self.root.keeps_scans() && renders;
         let ReadFile { pages, hash } = match self.extract(&path, keeps_textless).await? {
             Ok(read) => read,
-            Err(reason) => {
+            Err(Unread::Sensitive) => {
+                self.counts.skip(SkipCause::Sensitive);
+                return Ok(0);
+            }
+            Err(Unread::Skipped(reason)) => {
                 debug!(target: "assistd::documents", "skipped {}: {reason}", path.display());
                 let skipped = skipped_read(&reason);
                 let store = &self.deps.store;
@@ -239,24 +243,36 @@ impl RunningPass<'_> {
         &mut self,
         path: &Path,
         keeps_textless: bool,
-    ) -> Result<Result<ReadFile, SkipReason>, PassStopped> {
+    ) -> Result<Result<ReadFile, Unread>, PassStopped> {
         let mut worker_exits = 0;
         loop {
             self.worker_ready().await?;
-            let extractor = &self.deps.extractor;
-            match extractor.extract(path, self.max_file_bytes).await {
-                Ok(extraction) => return Ok(indexable_pages(extraction, keeps_textless)),
+            let contents = match self.read(path).await {
+                Ok(contents) => contents,
+                Err(unread) => return Ok(Err(unread)),
+            };
+            match self.deps.extractor.extract(path, contents).await {
+                Ok(extraction) => {
+                    return Ok(indexable_pages(extraction, keeps_textless).map_err(Unread::from));
+                }
                 Err(ExtractorError::NotReady(_)) => {}
                 Err(ExtractorError::Exited) => {
                     worker_exits += 1;
                     if worker_exits == WORKER_EXITS_PER_FILE {
                         return Ok(Err(SkipReason::ExtractorFailed {
                             message: "the extraction worker exited while reading it".into(),
-                        }));
+                        }
+                        .into()));
                     }
                 }
             }
         }
+    }
+
+    async fn read(&self, path: &Path) -> Result<Vec<u8>, Unread> {
+        let (root, guards) = (Arc::clone(self.root), Arc::clone(&self.guards));
+        let path = path.to_path_buf();
+        on_blocking_pool(move || read_document(&root, &path, &guards)).await
     }
 
     /// Wait out a worker that is starting, or unavailable between the slow retries
@@ -266,7 +282,7 @@ impl RunningPass<'_> {
             warn!(
                 target: "assistd::documents",
                 "the pass over {} waits for the extraction worker: {why}",
-                self.root.display()
+                self.root.path().display()
             );
         }
         tokio::select! {
@@ -329,10 +345,9 @@ async fn walk_and_store(
     let mut running = RunningPass {
         deps,
         index,
-        root: root.path(),
+        root,
+        guards: Arc::clone(&guards),
         pass,
-        max_file_bytes: root.max_file_bytes(),
-        keeps_scans: root.keeps_scans(),
         counts,
         unlisted: None,
         shutdown: shutdown.clone(),

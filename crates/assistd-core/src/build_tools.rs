@@ -11,7 +11,10 @@ use tokio::sync::watch;
 use tracing::warn;
 
 use assistd_accessibility::AccessibilityClient;
-use assistd_config::{AgentSpec, BashSandboxMode, Config, NoDefaultDirError, WritablePath};
+use assistd_config::{
+    AgentSpec, BashSandboxMode, Config, McpStdioTransport, McpTransport, NoDefaultDirError,
+    WritablePath,
+};
 use assistd_embed::EmbedderHandle;
 use assistd_memory::{SemanticStore, SessionId};
 use assistd_search::{SearchError, SearxngClient};
@@ -132,9 +135,9 @@ pub struct BuiltTools {
     pub sub_agents: OfferedAgents,
 }
 
-/// The tool sandbox for `config` (config dirs, the canonical `own_dirs` and `answers`
-/// read-only, scratch and spill dirs shared), or why the model gets no tools. Creates the
-/// scratch dir; errors if it or a config dir cannot be set up, or a required `bwrap` is missing.
+/// The tool sandbox for `config`, with the canonical `own_dirs` and `answers` read-only, or
+/// why the model gets no tools. Creates the scratch dir; errors if it or a config dir cannot
+/// be set up, or a required `bwrap` is missing.
 pub fn probe_tool_sandbox(
     config: &Config,
     config_path: &Path,
@@ -155,6 +158,7 @@ pub fn probe_tool_sandbox(
             .concat(),
             host_free: vec![answers.host_free.clone()],
             sockets: vec![assistd_ipc::socket_path()],
+            programs: child_programs(config),
         },
         SharedDirs {
             scratch: Some(scratch.dir),
@@ -162,6 +166,42 @@ pub fn probe_tool_sandbox(
             read_only: vec![config.tools.output.resolved_overflow_dir()?],
         },
     )?)
+}
+
+/// The programs `config` names for the daemon to start, those of disabled features included,
+/// since enabling one later starts what is there by then.
+fn child_programs(config: &Config) -> Vec<PathBuf> {
+    let servers = [
+        config.model.server_binary.as_str(),
+        config.search.command.program(),
+    ];
+    let mcp_servers = config
+        .mcp
+        .servers
+        .iter()
+        .filter_map(|server| match &server.transport {
+            McpTransport::Stdio(stdio) => Some(mcp_programs(stdio)),
+            McpTransport::Http(_) => None,
+        })
+        .flatten();
+    servers
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(mcp_servers)
+        .collect()
+}
+
+/// The command of `stdio`, or, for a bare name looked up on a `PATH` of the server's own, every
+/// path there it may be found at, since a program put in an earlier directory would win.
+fn mcp_programs(stdio: &McpStdioTransport) -> Vec<PathBuf> {
+    let is_bare_name = stdio.command.components().count() == 1;
+    match stdio.env.get("PATH").filter(|_| is_bare_name) {
+        Some(server_path) => std::env::split_paths(server_path)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| dir.join(&stdio.command))
+            .collect(),
+        None => vec![stdio.command.clone()],
+    }
 }
 
 /// The MCP tools approved with "always allow", kept beside the config file. Errors when

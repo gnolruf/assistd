@@ -116,8 +116,9 @@ pub struct SandboxInfo {
     pub shared: SharedDirs,
     /// The paths saved tasks watch, read-only to every command but a run of their task's.
     pub watched: Arc<WatchedPaths>,
-    /// Absolute directories host shells look programs up in.
-    host_path: Vec<PathBuf>,
+    /// Absolute directories programs run from outside the sandbox: those host shells look
+    /// them up in, and those of [`Protected::programs`], or such a program itself.
+    program_dirs: Vec<PathBuf>,
     /// Directories systemd loads user units from, as `systemd-analyze`
     /// reported them at startup.
     unit_dirs: Vec<PathBuf>,
@@ -177,6 +178,10 @@ pub struct Protected {
     /// Sockets hidden from sandboxed commands, such as the daemon's IPC
     /// socket, through which a command could answer its own prompts.
     pub sockets: Vec<PathBuf>,
+    /// Programs the daemon starts outside this sandbox, as configured: a path, or a name on
+    /// `PATH`. The directory of each, and of every symlink on the way to it, is read-only, or
+    /// just the file where that is `$HOME`.
+    pub programs: Vec<PathBuf>,
 }
 
 /// Host directories sandboxed commands see at their own paths, over the
@@ -212,7 +217,7 @@ impl SandboxInfo {
                 read_only,
             },
             watched: Arc::default(),
-            host_path: self.host_path.clone(),
+            program_dirs: self.program_dirs.clone(),
             unit_dirs: self.unit_dirs.clone(),
             confined: None,
             profile: Profile::Quarantine(QuarantineProfile { home, root }),
@@ -233,17 +238,15 @@ impl SandboxInfo {
         }
     }
 
-    /// The path guards for commands run under this configuration: its
-    /// `$HOME`, XDG directories and working directory, with the directories
-    /// host shells look programs up in (the host `PATH`, `~/bin`, every
-    /// visible `~/<entry>/bin`) and the user unit path sensitive, and with
-    /// what a script sees of the host. Resolves symlinks, so it blocks on the filesystem.
+    /// The path guards for commands run under this configuration, with the directories
+    /// programs run from outside it and the user unit path sensitive. Resolves symlinks, so
+    /// it blocks on the filesystem.
     pub fn path_guards(&self) -> PathGuards {
         let host_home = std::env::var("HOME").ok();
         let home_dirs = SandboxHome::read(host_home.clone())
             .map_or_default(|home| home.existing_command_dirs(&[]));
         let command_dirs = self
-            .host_path
+            .program_dirs
             .iter()
             .filter_map(|dir| std::fs::canonicalize(dir).ok())
             .chain(home_dirs)

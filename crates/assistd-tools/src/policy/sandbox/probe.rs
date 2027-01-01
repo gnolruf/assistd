@@ -1,13 +1,16 @@
 //! Resolving the requested sandbox at startup: the programs it needs, a scope the user's
 //! systemd manager accepts, and the host's program and unit directories.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{self, Component, Path, PathBuf};
 use std::sync::Arc;
 
 use assistd_utils::program::{ProgramError, find_program};
+use rustix::fs::Access;
+use rustix::process::geteuid;
 use tracing::{info, warn};
 
 use super::confined::ConfinedSpawner;
@@ -16,6 +19,9 @@ use super::{
     Profile, Protected, SANDBOX_PATH, SandboxInfo, SandboxPrograms, SandboxRequest, SharedDirs,
     ToolSandbox, ToolsDisabled,
 };
+
+/// Most symlinks followed from a program's name to its file, as many as the kernel follows.
+const MAX_PROGRAM_LINKS: usize = 40;
 
 /// Why [`probe_sandbox`] could not satisfy the requested sandbox.
 #[derive(Debug, thiserror::Error)]
@@ -105,13 +111,14 @@ fn probe_sandbox_with_path(
             match confined_spawner(&programs.bwrap, &extra_args) {
                 Ok(confined) => {
                     announce_bwrap(&programs.bwrap);
+                    let program_dirs = program_dirs(path_env, &protected.programs);
                     return Ok(ToolSandbox::Bwrap(Arc::new(SandboxInfo {
                         programs,
                         extra_args,
                         protected,
                         shared,
                         watched: Arc::default(),
-                        host_path: host_path(path_env),
+                        program_dirs,
                         unit_dirs: user_unit_dirs(path_env),
                         confined,
                         profile: Profile::Host,
@@ -221,18 +228,98 @@ pub(super) fn host_path(path_env: &OsStr) -> Vec<PathBuf> {
     }
 }
 
+fn program_dirs(path_env: &OsStr, programs: &[PathBuf]) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").and_then(|home| std::fs::canonicalize(home).ok());
+    let located = programs
+        .iter()
+        .flat_map(|program| program_places(program, path_env, home.as_deref()));
+    host_path(path_env).into_iter().chain(located).collect()
+}
+
+/// The directory of `program`'s file, or the file alone where that is `home`, and of every
+/// symlink on the way to it, among its directories too, that this user could replace. Empty
+/// for a bare name that is not on `path_env`.
+fn program_places(program: &Path, path_env: &OsStr, home: Option<&Path>) -> Vec<PathBuf> {
+    let is_bare_name = program.components().count() == 1;
+    let named = match find_program(program, path_env) {
+        Ok(found) => found,
+        Err(_) if is_bare_name => return Vec::new(),
+        Err(_) => program.to_path_buf(),
+    };
+    let Ok(named) = path::absolute(named) else {
+        return Vec::new();
+    };
+    let FollowedPath { file, link_dirs } = FollowedPath::of(&named);
+    let holds_home = |dir: &Path| home.is_some_and(|home| home.starts_with(dir));
+    let file_place = match file.parent() {
+        Some(dir) if home != Some(dir) => dir.to_path_buf(),
+        _ => file,
+    };
+    link_dirs
+        .into_iter()
+        .filter(|dir| !holds_home(dir) && is_changeable(dir))
+        .chain([file_place])
+        .collect()
+}
+
+/// Where an absolute path leads once every symlink in it is followed.
+#[derive(Debug)]
+struct FollowedPath {
+    file: PathBuf,
+    /// The directory of each symlink followed, itself free of symlinks.
+    link_dirs: Vec<PathBuf>,
+}
+
+impl FollowedPath {
+    /// Follows at most [`MAX_PROGRAM_LINKS`] symlinks; what is missing is taken as written.
+    fn of(path: &Path) -> Self {
+        let mut file = PathBuf::new();
+        let mut link_dirs = Vec::new();
+        let mut pending = reversed_components(path);
+        while let Some(component) = pending.pop() {
+            if component == ".." {
+                file.pop();
+                continue;
+            }
+            let next = file.join(&component);
+            match std::fs::read_link(&next) {
+                Ok(target) if link_dirs.len() < MAX_PROGRAM_LINKS => {
+                    link_dirs.push(file.clone());
+                    pending.extend(reversed_components(&target));
+                }
+                _ => file = next,
+            }
+        }
+        Self { file, link_dirs }
+    }
+}
+
+fn reversed_components(path: &Path) -> Vec<OsString> {
+    path.components()
+        .rev()
+        .filter(|component| *component != Component::CurDir)
+        .map(|component| component.as_os_str().to_os_string())
+        .collect()
+}
+
+/// Whether this user can change what `dir` holds, or the mode that keeps them from it.
+fn is_changeable(dir: &Path) -> bool {
+    rustix::fs::access(dir, Access::WRITE_OK).is_ok()
+        || std::fs::metadata(dir).is_ok_and(|meta| meta.uid() == geteuid().as_raw())
+}
+
 /// Whether `extra_args` share the host's network namespace with commands.
 fn shares_network(extra_args: &[String]) -> bool {
     extra_args.iter().any(|arg| arg == "--share-net")
 }
 
 #[cfg(unix)]
-fn is_setuid(path: &Path) -> bool {
+pub(super) fn is_setuid(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|md| md.permissions().mode() & 0o4000 != 0)
 }
 
 #[cfg(not(unix))]
-fn is_setuid(_path: &Path) -> bool {
+pub(super) fn is_setuid(_path: &Path) -> bool {
     false
 }
 
@@ -250,6 +337,52 @@ mod tests {
             host_path(OsStr::new(".:")),
             std::env::split_paths(SANDBOX_PATH).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_program_lies_where_it_is_named_and_where_each_symlink_to_it_leads() {
+        let home_dir = tempfile::tempdir().expect("tempdir");
+        let home = std::fs::canonicalize(home_dir.path()).expect("canonical home");
+        for dir in ["bin", "llama/build", "links"] {
+            std::fs::create_dir_all(home.join(dir)).expect(dir);
+        }
+        for file in ["llama/build/server", "loose"] {
+            std::fs::write(home.join(file), "").expect(file);
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(home.join(file), mode).expect("chmod");
+        }
+        let symlink = |target: &str, link: &str| {
+            std::os::unix::fs::symlink(target, home.join(link)).expect(link);
+        };
+        symlink("../llama/build/server", "links/server");
+        symlink("../links/server", "bin/server");
+        let path_env = home.join("bin").into_os_string();
+        let places = |program: &Path| -> Vec<PathBuf> {
+            program_places(program, &path_env, Some(&home))
+                .iter()
+                .map(|place| std::fs::canonicalize(place).unwrap_or_else(|_| place.clone()))
+                .collect()
+        };
+
+        let linked = [
+            home.join("bin"),
+            home.join("links"),
+            home.join("llama/build"),
+        ];
+        assert_eq!(places(Path::new("server")), linked);
+        assert_eq!(places(&home.join("bin/server")), linked);
+        assert_eq!(places(&home.join("loose")), [home.join("loose")]);
+        let unbuilt = home.join("whisper/build/server");
+        assert_eq!(places(&unbuilt), [home.join("whisper/build")]);
+        assert!(places(Path::new("absent")).is_empty());
+
+        std::fs::create_dir_all(home.join("llama/v2/build")).expect("release");
+        symlink("v2", "llama/current");
+        symlink("llama", "alias");
+        let released = [home.join("llama"), home.join("llama/v2/build")];
+        for named in ["llama/current/build/server", "alias/current/build/server"] {
+            assert_eq!(places(&home.join(named)), released, "{named}");
+        }
     }
 
     #[test]

@@ -1,15 +1,12 @@
-//! Turns one file into text, or one of its pages into an image: the format its
-//! extension names and the limit on what is read.
+//! Turns one file's bytes into text, by the format its extension names.
 
 use std::ffi::OsStr;
-use std::io::{self, Read};
 use std::path::Path;
 
-use assistd_utils::fs::open_regular;
 use sha2::{Digest, Sha256};
 
 use crate::office::{self, OfficeFormat};
-use crate::protocol::{Extraction, PageTexts, RenderedPage, SkipReason};
+use crate::protocol::{Extraction, PageTexts, SkipReason};
 use crate::text::{decode, html_text};
 use crate::{epub, opendocument, pdf};
 
@@ -69,50 +66,18 @@ pub fn renders_pages(path: &Path) -> bool {
     Format::of(path) == Format::Pdf
 }
 
-/// The text of the regular file at `path` page by page, or why it has none; a
-/// file larger than `max_file_bytes` is not read. Blocks on the filesystem.
-pub(crate) fn extract_text(path: &Path, max_file_bytes: u64) -> Extraction {
-    let extracted = read_file(path, max_file_bytes).and_then(|bytes| {
-        let file_hash = Sha256::digest(&bytes).into();
-        let texts = Format::of(path).extract(bytes)?;
-        Ok((texts, file_hash))
-    });
-    match extracted {
-        Ok((PageTexts { pages, truncated }, file_hash)) => Extraction::Pages {
+/// The text of a file of `contents` page by page, in the format `path` names, or why
+/// it has none.
+pub(crate) fn extract_text(path: &Path, contents: Vec<u8>) -> Extraction {
+    let file_hash = Sha256::digest(&contents).into();
+    match Format::of(path).extract(contents) {
+        Ok(PageTexts { pages, truncated }) => Extraction::Pages {
             pages,
             truncated,
             file_hash,
         },
         Err(reason) => Extraction::Skipped { reason },
     }
-}
-
-/// Page `page` of the PDF at `path`, counted from zero, as an image; a file
-/// larger than `max_file_bytes` is not read. Blocks on the filesystem.
-pub(crate) fn render_page(path: &Path, max_file_bytes: u64, page: u32) -> RenderedPage {
-    match read_file(path, max_file_bytes) {
-        Ok(bytes) => pdf::render_page(bytes, page),
-        Err(reason) => RenderedPage::Failed { reason },
-    }
-}
-
-fn read_file(path: &Path, max_file_bytes: u64) -> Result<Vec<u8>, SkipReason> {
-    let unreadable = |error: io::Error| SkipReason::Unreadable {
-        message: error.to_string(),
-    };
-    let (file, size) = open_regular(path).map_err(unreadable)?;
-    if size > max_file_bytes {
-        return Err(SkipReason::TooLarge);
-    }
-    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or_default());
-    let read = file
-        .take(max_file_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    if read as u64 > max_file_bytes {
-        return Err(SkipReason::TooLarge);
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -125,11 +90,9 @@ mod tests {
 
     use super::*;
     use crate::archive::{MAX_ENTRIES, MAX_ENTRY_BYTES};
-    use crate::protocol::MAX_TEXT_BYTES;
+    use crate::protocol::{MAX_TEXT_BYTES, RenderedPage};
     use crate::sample_archive::archive_of;
     use crate::sample_pdf::{EMPTY_PAGE, IMAGE_PAGE, pdf_of, text_page};
-
-    const MEBIBYTE: u64 = 1024 * 1024;
 
     const OPENDOCUMENT_MANIFEST: &str = r#"<manifest:manifest><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>"#;
 
@@ -219,15 +182,8 @@ mod tests {
     const PNG_MAGIC_BASE64: &str = "iVBORw0K";
 
     /// What the worker makes of a file of `contents`, checked to carry their hash.
-    fn extraction_of(
-        name: &str,
-        contents: &[u8],
-        max_file_bytes: u64,
-    ) -> Result<PageTexts, SkipReason> {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join(name);
-        std::fs::write(&path, contents).expect("file");
-        match extract_text(&path, max_file_bytes) {
+    fn extraction_of(name: &str, contents: &[u8]) -> Result<PageTexts, SkipReason> {
+        match extract_text(Path::new(name), contents.to_vec()) {
             Extraction::Pages {
                 pages,
                 truncated,
@@ -295,7 +251,7 @@ mod tests {
             ("picture.txt", PNG_MAGIC, skipped(unsupported)),
         ];
         for (name, contents, expected) in cases {
-            assert_eq!(extraction_of(name, contents, 1024), expected, "{name}");
+            assert_eq!(extraction_of(name, contents), expected, "{name}");
         }
     }
 
@@ -306,7 +262,7 @@ mod tests {
             </body></html>";
         for name in ["page.html", "PAGE.HTM"] {
             assert_eq!(
-                extraction_of(name, page, 1024),
+                extraction_of(name, page),
                 text("# Guide\n\nRead [this] first.\n"),
                 "{name}"
             );
@@ -315,7 +271,7 @@ mod tests {
 
     #[test]
     fn a_pdf_yields_each_pages_text_and_an_empty_page_where_there_is_none() {
-        let scanned = extraction_of("scan.PDF", &pdf_of(&[IMAGE_PAGE, IMAGE_PAGE]), 4096);
+        let scanned = extraction_of("scan.PDF", &pdf_of(&[IMAGE_PAGE, IMAGE_PAGE]));
         assert_eq!(
             scanned,
             Ok(PageTexts {
@@ -325,7 +281,7 @@ mod tests {
         );
 
         let pages = [&text_page("Minutes"), IMAGE_PAGE, &text_page("Appendix")];
-        let mixed = extraction_of("minutes.pdf", &pdf_of(&pages), 4096);
+        let mixed = extraction_of("minutes.pdf", &pdf_of(&pages));
         let Ok(PageTexts { pages, truncated }) = &mixed else {
             panic!("a PDF comes back as pages: {mixed:?}");
         };
@@ -340,21 +296,13 @@ mod tests {
 
     #[test]
     fn a_pdf_page_is_rendered_to_a_png_unless_it_shows_nothing() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("scan.pdf");
-        std::fs::write(&path, pdf_of(&[IMAGE_PAGE, EMPTY_PAGE])).expect("file");
+        let scan = pdf_of(&[IMAGE_PAGE, EMPTY_PAGE]);
 
-        let RenderedPage::Image { png_base64 } = render_page(&path, 4096, 0) else {
+        let RenderedPage::Image { png_base64 } = pdf::render_page(scan.clone(), 0) else {
             panic!("a page with marks is an image");
         };
         assert!(png_base64.starts_with(PNG_MAGIC_BASE64), "{png_base64}");
-        assert_eq!(render_page(&path, 4096, 1), RenderedPage::Blank);
-        assert_eq!(
-            render_page(&path, 16, 0),
-            RenderedPage::Failed {
-                reason: SkipReason::TooLarge
-            }
-        );
+        assert_eq!(pdf::render_page(scan, 1), RenderedPage::Blank);
     }
 
     #[test]
@@ -385,11 +333,11 @@ mod tests {
         ];
         for (name, body, expected) in cases {
             let file = opendocument_of(OPENDOCUMENT_MANIFEST, body);
-            assert_eq!(extraction_of(name, &file, MEBIBYTE), expected, "{name}");
+            assert_eq!(extraction_of(name, &file), expected, "{name}");
         }
         let locked = opendocument_of(ENCRYPTED_MANIFEST, TEXT_BODY);
         assert_eq!(
-            extraction_of("locked.odt", &locked, MEBIBYTE),
+            extraction_of("locked.odt", &locked),
             skipped(SkipReason::PasswordProtected)
         );
     }
@@ -397,7 +345,7 @@ mod tests {
     #[test]
     fn a_repeat_count_expands_a_spreadsheet_no_further_than_the_text_kept() {
         let file = opendocument_of(OPENDOCUMENT_MANIFEST, REPEATED_PAST_ANY_LIMIT_BODY);
-        let Ok(PageTexts { pages, truncated }) = extraction_of("again.ods", &file, MEBIBYTE) else {
+        let Ok(PageTexts { pages, truncated }) = extraction_of("again.ods", &file) else {
             panic!("the rows that fit are kept");
         };
         assert!(truncated);
@@ -417,7 +365,7 @@ mod tests {
             ("end.xhtml", chapter("Last.").as_bytes()),
         ]);
         assert_eq!(
-            extraction_of("book.epub", &book, MEBIBYTE),
+            extraction_of("book.epub", &book),
             pages(&["# One\n\nFirst\nchapter.\n", "Second.\n", "Last.\n"])
         );
     }
@@ -430,7 +378,7 @@ mod tests {
             .add_paragraph("Renewal terms.")
             .write_to(&mut letter)
             .expect("docx");
-        let letter = extraction_of("lease.DOCX", letter.get_ref(), MEBIBYTE);
+        let letter = extraction_of("lease.DOCX", letter.get_ref());
         let [text] = page_texts(&letter) else {
             panic!("a DOCX is one page: {letter:?}");
         };
@@ -441,7 +389,7 @@ mod tests {
         deck.add_slide().add_text("Questions");
         let mut slides = Cursor::new(Vec::new());
         deck.write_to(&mut slides).expect("pptx");
-        let slides = extraction_of("plan.pptx", slides.get_ref(), MEBIBYTE);
+        let slides = extraction_of("plan.pptx", slides.get_ref());
         let [plan, questions] = page_texts(&slides) else {
             panic!("a slide is a page: {slides:?}");
         };
@@ -456,7 +404,7 @@ mod tests {
         workbook.add_sheet("Unused");
         let mut sheets = Cursor::new(Vec::new());
         workbook.write_to(&mut sheets).expect("xlsx");
-        let sheets = extraction_of("costs.xlsx", sheets.get_ref(), MEBIBYTE);
+        let sheets = extraction_of("costs.xlsx", sheets.get_ref());
         let [costs, unused] = page_texts(&sheets) else {
             panic!("a sheet is a page: {sheets:?}");
         };
@@ -467,11 +415,7 @@ mod tests {
         assert_eq!(unused, "");
 
         assert_eq!(
-            extraction_of(
-                "locked.xlsx",
-                b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1....",
-                MEBIBYTE
-            ),
+            extraction_of("locked.xlsx", b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1...."),
             skipped(SkipReason::PasswordProtected)
         );
     }
@@ -486,7 +430,7 @@ mod tests {
             "a.docx", "a.pptx", "a.xlsx", "a.odt", "a.ods", "a.odp", "a.epub",
         ] {
             assert_eq!(
-                extraction_of(name, &crowded, MEBIBYTE),
+                extraction_of(name, &crowded),
                 skipped(SkipReason::TooLarge),
                 "{name}"
             );
@@ -500,23 +444,8 @@ mod tests {
             .expect("docx");
         assert!(bomb.get_ref().len() < filler.len() / 100);
         assert_eq!(
-            extraction_of("bomb.docx", bomb.get_ref(), MEBIBYTE),
+            extraction_of("bomb.docx", bomb.get_ref()),
             skipped(SkipReason::TooLarge)
         );
-    }
-
-    #[test]
-    fn a_file_over_the_limit_or_not_a_regular_file_is_never_read() {
-        assert_eq!(
-            extraction_of("big.txt", b"12345", 4),
-            skipped(SkipReason::TooLarge)
-        );
-        assert_eq!(extraction_of("fits.txt", b"1234", 4), text("1234"));
-        assert!(matches!(
-            extract_text(Path::new("/dev/zero"), 4),
-            Extraction::Skipped {
-                reason: SkipReason::Unreadable { .. }
-            }
-        ));
     }
 }

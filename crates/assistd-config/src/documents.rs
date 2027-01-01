@@ -1,13 +1,11 @@
 //! Document-search configuration: the directories indexed, which of their files are
 //! left out, when their text is embedded, and the model that reads scanned pages.
 
-use std::num::NonZeroU32;
-
 use serde::{Deserialize, Serialize};
 
-use crate::defaults::nz32;
+use crate::defaults::bounded;
 use crate::settings::{DescribeSettings, describe_fields};
-use crate::values::{AbsoluteDir, NonBlankString};
+use crate::values::{AbsoluteDir, Bounded, NonBlankString};
 
 const BYTES_PER_MB: u64 = 1024 * 1024;
 
@@ -25,9 +23,9 @@ pub struct DocumentsConfig {
     /// Patterns in `.gitignore` syntax, matched against a path relative to its
     /// root; a file or directory one matches is not indexed.
     pub exclude: Vec<String>,
-    /// Largest file indexed, in MB of 1024 × 1024 bytes; a larger one is
-    /// skipped.
-    pub max_file_mb: NonZeroU32,
+    /// Largest file indexed, in MB of 1024 × 1024 bytes, from 1 to 1024; a larger one
+    /// is skipped. The daemon holds a file this large in memory while it is indexed.
+    pub max_file_mb: Bounded<1, 1024>,
     /// Embed document text while the user's interaction is open: from a message's
     /// arrival until `tasks.resume_after_idle_secs` after its reply. When `false`,
     /// it waits for the interaction to end, at most one batch into a turn.
@@ -82,7 +80,7 @@ impl Default for DocumentsConfig {
             enabled: false,
             roots: Vec::new(),
             exclude: Vec::new(),
-            max_file_mb: nz32(20),
+            max_file_mb: bounded(20),
             embed_during_interaction: false,
             embed_during_tasks: false,
             embed_during_gpu_sleep: false,
