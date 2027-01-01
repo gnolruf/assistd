@@ -16,7 +16,6 @@ use super::grid::{MAX_TABLE_CELLS, TooManyCells};
 use super::layout::MAX_RENDERED_BYTES;
 use super::readable::node_key;
 
-/// Elements and comments a page may hold.
 const MAX_NODES: usize = 200_000;
 
 /// Memory the attributes of a page may take. The parser copies a tag's attributes each time it
@@ -29,7 +28,6 @@ const MIB: usize = 1024 * 1024;
 /// it holds, so nesting multiplies the rendered text.
 const MAX_INDENTS: usize = 25;
 
-/// Elements html2text renders indented or in columns.
 const INDENTING_TAGS: [&str; 11] = [
     "blockquote",
     "ul",
@@ -49,7 +47,6 @@ const PARSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Most bytes parsed between two checks of the limits.
 const PIECE_MAX: usize = 1024;
 
-/// A page was given up on before it was rendered.
 #[derive(Debug, thiserror::Error)]
 pub(in crate::commands::web) enum TooComplex {
     #[error("page holds more than {MAX_NODES} HTML elements")]
@@ -81,10 +78,8 @@ struct TextNode {
     _node: Handle,
 }
 
-/// The text of every text node, by node.
 type Texts = HashMap<*const (), TextNode>;
 
-/// A page's document tree, with its text within reach.
 pub(super) struct ParsedPage {
     dom: RcDom,
     texts: Texts,
@@ -95,14 +90,12 @@ impl ParsedPage {
         &self.dom.document
     }
 
-    /// The text `node` holds, or `None` when it is not a text node.
     pub(super) fn text_of(&self, node: &Handle) -> Option<&str> {
         let found = self.texts.get(&node_key(node))?;
         Some(&found.text)
     }
 }
 
-/// `html` as a document tree, or why it is too complex to be one.
 pub(super) fn parse(html: &str) -> Result<ParsedPage, TooComplex> {
     let options = ParseOpts {
         tree_builder: TreeBuilderOpts {
@@ -126,7 +119,6 @@ pub(super) fn parse(html: &str) -> Result<ParsedPage, TooComplex> {
     Ok(parser.finish())
 }
 
-/// Fails when elements that indent their text are nested too deeply below `root`.
 pub(super) fn check_nesting(root: &Handle) -> Result<(), TooComplex> {
     let mut pending = vec![(root.clone(), 0)];
     while let Some((node, outer)) = pending.pop() {
@@ -172,7 +164,6 @@ fn attribute_bytes(attribute: &Attribute) -> usize {
     size_of::<Attribute>() + attribute.value.len()
 }
 
-/// An [`RcDom`] under construction that counts the elements, comments and attributes created for it.
 #[derive(Default)]
 struct CountingDom {
     dom: RcDom,

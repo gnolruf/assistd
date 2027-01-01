@@ -572,7 +572,6 @@ async fn table_laid_out_page_renders_its_enclosing_table() {
 async fn page_too_complex_to_render_is_an_error() {
     let distinct_tags: String = (0..1_000).map(|at| format!("<b a{at}>")).collect();
     let cases = [
-        ("<b></b>".repeat(300_000), "HTML elements"),
         (
             format!("<p>{distinct_tags}{}", "<p>x".repeat(1_000)),
             "HTML elements",

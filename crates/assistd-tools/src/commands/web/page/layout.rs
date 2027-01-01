@@ -20,10 +20,8 @@ const LINE_COST: usize = 32;
 /// lines that open the text around it.
 const MAX_BLANK_LINE_STEPS: usize = 1_000_000_000;
 
-/// Elements html2text leaves out with everything in them.
 const UNRENDERED_TAGS: [&str; 6] = ["head", "script", "style", "link", "meta", "hr"];
 
-/// Columns a tab in preformatted text can take.
 const TAB_WIDTH: usize = 8;
 
 /// Columns html2text keeps free for text, however narrow its place is.
@@ -32,8 +30,6 @@ const MIN_TEXT_WIDTH: usize = 3;
 /// Columns html2text reserves for a link besides its text.
 const LINK_WIDTH: usize = 5;
 
-/// Fails when laying out `root`, a node of `page`, with the links `links` prints would take too
-/// much time or memory.
 pub(super) fn check_rendered_size(
     page: &ParsedPage,
     root: &Handle,
@@ -78,7 +74,6 @@ impl Needs {
     }
 }
 
-/// Text that flows between the edges of one area.
 #[derive(Debug, Default)]
 struct Flow {
     bytes: usize,
@@ -86,7 +81,6 @@ struct Flow {
     breaks: usize,
 }
 
-/// Rendered lines, and the bytes of text and of padding on them.
 #[derive(Clone, Copy, Debug, Default)]
 struct Rendered {
     lines: usize,
@@ -147,7 +141,6 @@ impl Area {
         }
     }
 
-    /// Adds `text`, struck out `strikes` times over.
     fn add_text(&mut self, text: &str, strikes: usize, preformatted: bool) {
         let size = collapsed_width(text);
         self.needs.add(Needs {
@@ -166,7 +159,6 @@ impl Area {
         }
     }
 
-    /// Adds the URL printed after a link, when it has one.
     fn add_link(&mut self, url: Option<&str>) {
         self.needs.add(Needs {
             size: LINK_WIDTH,
@@ -189,7 +181,6 @@ impl Area {
     }
 }
 
-/// The blank lines of a page, and the blocks that may have to look through them.
 #[derive(Debug, Default)]
 struct BlankLines {
     run: usize,
@@ -203,7 +194,6 @@ impl BlankLines {
         self.longest_run = self.longest_run.max(self.run);
     }
 
-    /// Ends the run at `text` unless that is blank too.
     fn pass_text(&mut self, text: &str, preformatted: bool) {
         if !text.trim().is_empty() {
             self.run = 0;
@@ -218,7 +208,6 @@ impl BlankLines {
     }
 }
 
-/// A node still to be added to a [`Layout`], and what applies to the text in it.
 struct Unplaced {
     node: Handle,
     area: usize,
@@ -354,7 +343,6 @@ impl Layout {
         Ok(())
     }
 
-    /// The cells of each row of `table`.
     fn table_cells(&self, table: usize) -> Vec<Vec<usize>> {
         let AreaKind::Table { rows, .. } = &self.areas[table].kind else {
             return Vec::new();
@@ -436,7 +424,6 @@ impl Layout {
     }
 }
 
-/// How html2text divides a table's width.
 enum ColumnWidths {
     /// Each row's cells stand under each other, as wide as the table.
     Stacked(usize),
@@ -481,13 +468,10 @@ impl ColumnWidths {
     }
 }
 
-/// `width` with the column html2text leaves between each two of `columns`.
 fn with_separators(width: usize, columns: usize) -> usize {
     width + columns.saturating_sub(1)
 }
 
-/// The area an element opens inside one of kind `around`. Table parts outside their table open
-/// none.
 fn area_kind(node: &Handle, tag: &str, around: &AreaKind) -> Option<AreaKind> {
     Some(match (tag, around) {
         ("blockquote" | "ul" | "dd", _) => AreaKind::Indented(2),
@@ -512,7 +496,6 @@ fn area_kind(node: &Handle, tag: &str, around: &AreaKind) -> Option<AreaKind> {
     })
 }
 
-/// Columns the widest number of an `<ol>` takes, with the `. ` after it.
 fn ordered_prefix_width(list: &Handle) -> usize {
     let first: i64 = attribute(list, "start")
         .and_then(|start| start.parse().ok())
@@ -531,7 +514,6 @@ fn line_breaks(tag: &str) -> usize {
     }
 }
 
-/// The columns of `text` with each run of whitespace as one.
 fn collapsed_width(text: &str) -> usize {
     text.split_ascii_whitespace()
         .map(|word| word.width() + 1)

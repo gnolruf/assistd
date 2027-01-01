@@ -9,7 +9,6 @@ pub(super) const MAX_TABLE_CELLS: usize = 500_000;
 /// Columns or rows html2text lets one cell span.
 const MAX_SPAN: usize = 1_048_576;
 
-/// How many columns and rows a cell covers.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Span {
     columns: usize,
@@ -30,11 +29,9 @@ impl Span {
     }
 }
 
-/// A page's tables hold more than [`MAX_TABLE_CELLS`].
 #[derive(Debug)]
 pub(super) struct TooManyCells;
 
-/// The cells a page's tables may still use.
 #[derive(Debug)]
 pub(super) struct CellBudget(usize);
 
