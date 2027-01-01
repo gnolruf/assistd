@@ -131,8 +131,7 @@ pub async fn expand_args(
 }
 
 /// The paths the glob `pattern` names in `scope`, in name order: none when nothing
-/// matches it or it holds no wildcard. Spends `entries` on the directories it reads, so
-/// call it on the blocking pool.
+/// matches it or it holds no wildcard. Reads directories, so call it on the blocking pool.
 pub fn glob_paths(
     pattern: &str,
     scope: &FileScope,

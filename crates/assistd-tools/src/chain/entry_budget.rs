@@ -20,7 +20,6 @@ pub struct EntriesSpent;
 pub struct EntryBudget(Arc<AtomicUsize>);
 
 impl EntryBudget {
-    /// Count one more entry as read. Fails once [`MAX_DIR_ENTRIES`] have been.
     pub(crate) fn spend_one(&self) -> Result<(), EntriesSpent> {
         if self.0.fetch_add(1, Ordering::Relaxed) < MAX_DIR_ENTRIES {
             Ok(())

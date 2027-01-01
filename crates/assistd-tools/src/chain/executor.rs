@@ -77,7 +77,6 @@ impl AttachmentBudget {
     }
 }
 
-/// What the commands of one line share.
 #[derive(Debug)]
 struct LineBudget {
     attachments: AttachmentBudget,
@@ -95,8 +94,7 @@ enum Stdout {
 
 /// Execute a parsed chain, piping stages in sequence with `pipefail` exit status and stderr lines
 /// prefixed `[name]\t`. Output past [`OUTPUT_MAX`] fails with an overflow; attachments past the
-/// first four or 32 MiB in all are dropped and their stage exits 141. Its globs and listings
-/// share one [`EntryBudget`].
+/// first four or 32 MiB in all are dropped and their stage exits 141.
 pub async fn execute(
     chain: &Chain,
     registry: &CommandRegistry,
