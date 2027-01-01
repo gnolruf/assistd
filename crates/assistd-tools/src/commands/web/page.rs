@@ -2,6 +2,7 @@
 //! with their absolute URLs, page chrome dropped unless the whole page is asked for.
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use encoding_rs::{Encoding, UTF_8};
 use html2text::config::Config;
@@ -10,7 +11,12 @@ use html2text::{Handle, RcDom};
 use reqwest::Url;
 use reqwest::header::CONTENT_TYPE;
 
+mod bounded;
+mod grid;
+mod layout;
 mod readable;
+
+pub(super) use bounded::TooComplex;
 
 /// Columns HTML pages are wrapped to once rendered as text.
 const TEXT_WIDTH: usize = 100;
@@ -60,20 +66,29 @@ impl HtmlPage {
     }
 
     /// `body` decoded and rendered as text, with the page's title when it has one; `body`
-    /// comes back unchanged and untitled if it cannot be parsed.
-    pub(super) fn render(&self, body: Vec<u8>) -> (Vec<u8>, Option<String>) {
-        let html = decode(&body, self.declared);
-        match page_text(&html, &self.url, self.extent) {
-            Ok(page) => (page.rendered().into_bytes(), page.title),
+    /// comes back unchanged and untitled if it cannot be rendered. Fails on a page whose
+    /// markup would take too much time or memory to render.
+    pub(super) fn render(&self, body: Vec<u8>) -> Result<(Vec<u8>, Option<String>), TooComplex> {
+        let page = bounded::parse(&decode(&body, self.declared))?;
+        let title = title_element(page.document());
+        let root = match self.extent {
+            Extent::Article => readable::main_content(&page),
+            Extent::Whole => page.document().clone(),
+        };
+        bounded::check_nesting(&root)?;
+        let links = LinkDecorator::new(&self.url);
+        layout::check_rendered_size(&page, &root, &links)?;
+        Ok(match page_text(root, title, links) {
+            Ok(text) => (text.rendered().into_bytes(), text.title),
             Err(_) => (body, None),
-        }
+        })
     }
 }
 
 /// Plain-text rendering that prints each followable link as `text (url)`.
 #[derive(Clone, Debug)]
 struct LinkDecorator {
-    page: Url,
+    page: Rc<Url>,
     plain: PlainDecorator,
     open_links: Vec<Option<Url>>,
 }
@@ -83,7 +98,7 @@ impl LinkDecorator {
         let mut page = page.clone();
         page.set_fragment(None);
         Self {
-            page,
+            page: Rc::new(page),
             plain: PlainDecorator::new(),
             open_links: Vec::new(),
         }
@@ -99,7 +114,7 @@ impl LinkDecorator {
             .filter(|url| matches!(url.scheme(), "http" | "https"))?;
         let mut without_fragment = target.clone();
         without_fragment.set_fragment(None);
-        (without_fragment != self.page).then_some(target)
+        (without_fragment != *self.page).then_some(target)
     }
 }
 
@@ -176,7 +191,10 @@ impl TextDecorator for LinkDecorator {
     }
 
     fn make_subblock_decorator(&self) -> Self {
-        self.clone()
+        Self {
+            open_links: Vec::new(),
+            ..self.clone()
+        }
     }
 }
 
@@ -196,18 +214,16 @@ impl PageText {
     }
 }
 
-/// `html` as text, with links resolved against `page`.
-fn page_text(html: &str, page: &Url, extent: Extent) -> Result<PageText, html2text::Error> {
-    let config = html2text::config::with_decorator(LinkDecorator::new(page))
+/// `root` as text under the text of `title`, with links printed by `links`.
+fn page_text(
+    root: Handle,
+    title: Option<Handle>,
+    links: LinkDecorator,
+) -> Result<PageText, html2text::Error> {
+    let config = html2text::config::with_decorator(links)
         .allow_width_overflow()
         .no_link_wrapping()
         .no_table_borders();
-    let dom = config.parse_html(html.as_bytes())?;
-    let title = title_element(&dom);
-    let root = match extent {
-        Extent::Article => readable::main_content(&dom),
-        Extent::Whole => dom.document.clone(),
-    };
     let body = node_text(&config, root)?;
     let title = match title {
         Some(title) => Some(node_text(&config, title)?.trim().to_string()),
@@ -260,8 +276,8 @@ fn charset_label(rest: &[u8]) -> Option<&'static Encoding> {
     Encoding::for_label(&value[..end])
 }
 
-fn title_element(dom: &RcDom) -> Option<Handle> {
-    let html = child_element(&dom.document, "html")?;
+fn title_element(document: &Handle) -> Option<Handle> {
+    let html = child_element(document, "html")?;
     let head = child_element(&html, "head")?;
     child_element(&head, "title")
 }
