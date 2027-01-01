@@ -8,13 +8,11 @@ use thiserror::Error;
 use tokio::task::JoinError;
 
 use super::Word;
+use super::entry_budget::{EntriesSpent, EntryBudget};
 use crate::policy::FileScope;
 
 /// Most paths a single glob may expand to.
 pub const MAX_GLOB_MATCHES: usize = 1_000;
-
-/// Most directory entries a single glob may read while expanding.
-pub const MAX_GLOB_ENTRIES: usize = 100_000;
 
 /// Bash's glob defaults: a leading dot must be matched literally, so `cat *`
 /// never pulls hidden files into the model's context.
@@ -24,13 +22,16 @@ const MATCH_OPTIONS: MatchOptions = MatchOptions {
     require_literal_leading_dot: true,
 };
 
-/// A glob that outgrew its budget, or an expansion that never finished.
+/// A glob that outgrew a limit, or an expansion that never finished.
 #[derive(Debug, Error)]
 pub enum ExpandError {
     #[error("{pattern}: glob matches more than {MAX_GLOB_MATCHES} paths")]
     TooManyMatches { pattern: String },
-    #[error("{pattern}: glob reads more than {MAX_GLOB_ENTRIES} directory entries")]
-    TooManyEntries { pattern: String },
+    #[error("{pattern}: glob reads {spent}")]
+    TooManyEntries {
+        pattern: String,
+        spent: EntriesSpent,
+    },
     #[error("glob expansion stopped before finishing: {0}")]
     Interrupted(#[from] JoinError),
     #[error("'$' expansion inside double quotes is not supported")]
@@ -53,11 +54,11 @@ impl Component {
 }
 
 /// A glob expanded one component at a time, counting every directory entry
-/// it reads against [`MAX_GLOB_ENTRIES`].
+/// it reads against `entries`.
 struct GlobWalk<'a> {
     pattern: &'a str,
     scope: &'a FileScope,
-    entries_read: usize,
+    entries: &'a EntryBudget,
 }
 
 impl GlobWalk<'_> {
@@ -98,12 +99,12 @@ impl GlobWalk<'_> {
         };
         let mut names = Vec::new();
         for entry in entries.flatten() {
-            self.entries_read += 1;
-            if self.entries_read > MAX_GLOB_ENTRIES {
-                return Err(ExpandError::TooManyEntries {
+            self.entries
+                .spend_one()
+                .map_err(|spent| ExpandError::TooManyEntries {
                     pattern: self.pattern.to_owned(),
-                });
-            }
+                    spent,
+                })?;
             if let Ok(name) = entry.file_name().into_string()
                 && pattern.matches_with(&name, MATCH_OPTIONS)
             {
@@ -117,29 +118,47 @@ impl GlobWalk<'_> {
 
 /// Expand a `~` outside quotes and the globs of unquoted words into a command's arguments,
 /// reading `scope`; an unmatched glob stays as written. Fails on a `$` that double quotes
-/// would expand, and when a glob passes [`MAX_GLOB_MATCHES`] or [`MAX_GLOB_ENTRIES`].
-pub async fn expand_args(words: &[Word], scope: &FileScope) -> Result<Vec<Word>, ExpandError> {
+/// would expand, and when a glob passes [`MAX_GLOB_MATCHES`] or spends `entries`.
+pub async fn expand_args(
+    words: &[Word],
+    scope: &FileScope,
+    entries: &EntryBudget,
+) -> Result<Vec<Word>, ExpandError> {
     let words = words.to_vec();
     let scope = scope.clone();
-    tokio::task::spawn_blocking(move || expand_words(&words, &scope)).await?
+    let entries = entries.clone();
+    tokio::task::spawn_blocking(move || expand_words(&words, &scope, &entries)).await?
 }
 
 /// The paths the glob `pattern` names in `scope`, in name order: none when nothing
-/// matches it or it holds no wildcard. Reads directories, so call it on the blocking pool.
-pub fn glob_paths(pattern: &str, scope: &FileScope) -> Result<Vec<PathBuf>, ExpandError> {
-    let matched = expand_glob(pattern, scope)?.unwrap_or_default();
+/// matches it or it holds no wildcard. Spends `entries` on the directories it reads, so
+/// call it on the blocking pool.
+pub fn glob_paths(
+    pattern: &str,
+    scope: &FileScope,
+    entries: &EntryBudget,
+) -> Result<Vec<PathBuf>, ExpandError> {
+    let matched = expand_glob(pattern, scope, entries)?.unwrap_or_default();
     Ok(matched.into_iter().map(PathBuf::from).collect())
 }
 
-fn expand_words(words: &[Word], scope: &FileScope) -> Result<Vec<Word>, ExpandError> {
+fn expand_words(
+    words: &[Word],
+    scope: &FileScope,
+    entries: &EntryBudget,
+) -> Result<Vec<Word>, ExpandError> {
     let mut args = Vec::with_capacity(words.len());
     for word in words {
-        args.extend(expand_word(word, scope)?);
+        args.extend(expand_word(word, scope, entries)?);
     }
     Ok(args)
 }
 
-fn expand_word(word: &Word, scope: &FileScope) -> Result<Vec<Word>, ExpandError> {
+fn expand_word(
+    word: &Word,
+    scope: &FileScope,
+    entries: &EntryBudget,
+) -> Result<Vec<Word>, ExpandError> {
     if word.quoted_dollar {
         return Err(ExpandError::QuotedDollar);
     }
@@ -154,11 +173,15 @@ fn expand_word(word: &Word, scope: &FileScope) -> Result<Vec<Word>, ExpandError>
     if word.quoted {
         return Ok(vec![Word::quoted(tilde)]);
     }
-    let expanded = expand_glob(&tilde, scope)?.unwrap_or_else(|| vec![tilde]);
+    let expanded = expand_glob(&tilde, scope, entries)?.unwrap_or_else(|| vec![tilde]);
     Ok(expanded.into_iter().map(Word::bare).collect())
 }
 
-fn expand_glob(pattern: &str, scope: &FileScope) -> Result<Option<Vec<String>>, ExpandError> {
+fn expand_glob(
+    pattern: &str,
+    scope: &FileScope,
+    entries: &EntryBudget,
+) -> Result<Option<Vec<String>>, ExpandError> {
     if !pattern.contains(['*', '?', '[']) {
         return Ok(None);
     }
@@ -168,7 +191,7 @@ fn expand_glob(pattern: &str, scope: &FileScope) -> Result<Option<Vec<String>>, 
     let mut walk = GlobWalk {
         pattern,
         scope,
-        entries_read: 0,
+        entries,
     };
     let (start, matched) = walk_start(pattern, &components);
     let mut paths = vec![start];
@@ -255,7 +278,7 @@ mod tests {
     }
 
     fn expanded(word: Word) -> Vec<String> {
-        expand_words(&[word], &FileScope::Host)
+        expand_words(&[word], &FileScope::Host, &EntryBudget::default())
             .expect("expansion within budget")
             .into_iter()
             .map(|word| word.text)
@@ -291,7 +314,7 @@ mod tests {
         let confined = ConfinedRoot::open(root.clone(), root.join("sub")).expect("open root");
         let scope = FileScope::Confined(Arc::new(confined));
         let pattern = Word::bare(root.join("*.toml").to_string_lossy());
-        let matched: Vec<String> = expand_words(&[pattern], &scope)
+        let matched: Vec<String> = expand_words(&[pattern], &scope, &EntryBudget::default())
             .expect("expansion within budget")
             .into_iter()
             .map(|word| word.text)
@@ -326,7 +349,8 @@ mod tests {
             home_prefixed: true,
             ..Word::quoted("~/a *.toml")
         };
-        let expanded = expand_words(&[home_prefixed], &scope).expect("expansion within budget");
+        let expanded = expand_words(&[home_prefixed], &scope, &EntryBudget::default())
+            .expect("expansion within budget");
         let in_home = root.join("sub/a *.toml").to_string_lossy().into_owned();
         assert_eq!(expanded, [Word::quoted(in_home)]);
 
@@ -334,7 +358,8 @@ mod tests {
             quoted_dollar: true,
             ..Word::quoted("$HOME/a b")
         };
-        let err = expand_words(&[quoted_dollar], &scope).expect_err("refused");
+        let err =
+            expand_words(&[quoted_dollar], &scope, &EntryBudget::default()).expect_err("refused");
         assert!(matches!(err, ExpandError::QuotedDollar), "{err}");
     }
 
@@ -344,8 +369,12 @@ mod tests {
         for index in 0..=MAX_GLOB_MATCHES {
             fs::write(dir.path().join(index.to_string()), b"").expect("write fixture");
         }
-        let err = expand_words(&[Word::bare(joined(&dir, "*"))], &FileScope::Host)
-            .expect_err("over the cap");
+        let err = expand_words(
+            &[Word::bare(joined(&dir, "*"))],
+            &FileScope::Host,
+            &EntryBudget::default(),
+        )
+        .expect_err("over the cap");
         assert!(matches!(err, ExpandError::TooManyMatches { .. }), "{err}");
     }
 }

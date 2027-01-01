@@ -805,6 +805,11 @@ symlinks and anything outside it. They never connect to sockets. Relative
 paths start at `home/`, and `write` may only write under `home/`.
 `Quarantine::create` fails when the sandbox does not wrap.
 
+These reads run on the blocking pool, where cancelling a call cannot stop them,
+so one `EntryBudget` bounds the directory entries that every glob and `ls` of a
+command line reads in all. The globs of a map step's list share one too. A read
+past it fails rather than returning part of a directory.
+
 A quarantine's `bash` never reaches the network, so a sub-agent cannot
 `curl`, `git clone` or `pip download`. A quarantine created with an `Egress`
 also gets the in-process `web` command, which runs in the daemon and is the

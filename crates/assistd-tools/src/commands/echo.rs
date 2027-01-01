@@ -112,6 +112,7 @@ fn unescape(text: &str) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::TurnContext;
+    use crate::chain::EntryBudget;
     use crate::command::run_rendered;
 
     async fn run_echo(args: &[&str]) -> CommandOutput {
@@ -120,6 +121,7 @@ mod tests {
             stdin: None,
             scope: crate::FileScope::Host,
             turn: TurnContext::default(),
+            entries: EntryBudget::default(),
         };
         run_rendered(&EchoCommand, input).await
     }

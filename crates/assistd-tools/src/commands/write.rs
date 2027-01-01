@@ -652,6 +652,7 @@ mod tests {
 
     use super::*;
     use crate::TurnContext;
+    use crate::chain::EntryBudget;
     use crate::command::CommandRegistry;
     use crate::command::run_rendered;
     use crate::commands::test_support::{RecordingGate, RecordingParking, router_in, test_sandbox};
@@ -683,6 +684,7 @@ mod tests {
             stdin: None,
             scope: crate::FileScope::Host,
             turn: TurnContext::default(),
+            entries: EntryBudget::default(),
         }
     }
 
@@ -698,6 +700,7 @@ mod tests {
                 stdin: stdin.map(<[u8]>::to_vec),
                 scope: crate::FileScope::Host,
                 turn: TurnContext::default(),
+                entries: EntryBudget::default(),
             },
         )
         .await
@@ -892,6 +895,7 @@ mod tests {
                 stdin: None,
                 scope: crate::FileScope::Host,
                 turn: TurnContext::default(),
+                entries: EntryBudget::default(),
             },
         )
         .await;
@@ -1039,6 +1043,7 @@ mod tests {
                 stdin: None,
                 scope: crate::FileScope::Host,
                 turn: TurnContext::default(),
+                entries: EntryBudget::default(),
             },
         )
         .await;
@@ -1304,6 +1309,7 @@ mod tests {
                 stdin: None,
                 scope: crate::FileScope::Host,
                 turn: TurnContext::default(),
+                entries: EntryBudget::default(),
             },
         )
         .await;

@@ -6,6 +6,7 @@ use std::pin::Pin;
 
 use assistd_ipc::Attachment;
 
+use super::entry_budget::EntryBudget;
 use super::expand::{ExpandError, expand_args};
 use super::{Chain, Word};
 use crate::TurnContext;
@@ -76,6 +77,13 @@ impl AttachmentBudget {
     }
 }
 
+/// What the commands of one line share.
+#[derive(Debug)]
+struct LineBudget {
+    attachments: AttachmentBudget,
+    entries: EntryBudget,
+}
+
 /// Where a stage's stdout goes.
 #[derive(Debug, Clone, Copy)]
 enum Stdout {
@@ -87,14 +95,18 @@ enum Stdout {
 
 /// Execute a parsed chain, piping stages in sequence with `pipefail` exit status and stderr lines
 /// prefixed `[name]\t`. Output past [`OUTPUT_MAX`] fails with an overflow; attachments past the
-/// first four or 32 MiB in all are dropped and their stage exits 141.
+/// first four or 32 MiB in all are dropped and their stage exits 141. Its globs and listings
+/// share one [`EntryBudget`].
 pub async fn execute(
     chain: &Chain,
     registry: &CommandRegistry,
     turn: &TurnContext,
     room: ReadRoom,
 ) -> CommandOutput {
-    let mut budget = AttachmentBudget::new();
+    let mut budget = LineBudget {
+        attachments: AttachmentBudget::new(),
+        entries: EntryBudget::default(),
+    };
     execute_within(chain, registry, turn, &mut budget, Stdout::Result(room)).await
 }
 
@@ -102,7 +114,7 @@ fn execute_within<'a>(
     chain: &'a Chain,
     registry: &'a CommandRegistry,
     turn: &'a TurnContext,
-    budget: &'a mut AttachmentBudget,
+    budget: &'a mut LineBudget,
     stdout: Stdout,
 ) -> Pin<Box<dyn Future<Output = CommandOutput> + Send + 'a>> {
     Box::pin(async move {
@@ -114,13 +126,14 @@ fn execute_uncapped<'a>(
     chain: &'a Chain,
     registry: &'a CommandRegistry,
     turn: &'a TurnContext,
-    budget: &'a mut AttachmentBudget,
+    budget: &'a mut LineBudget,
     stdout: Stdout,
 ) -> Pin<Box<dyn Future<Output = CommandOutput> + Send + 'a>> {
     Box::pin(async move {
         match chain {
             Chain::Command(argv) => {
-                budget.admit(run_command(argv, registry, turn, None, stdout).await)
+                let out = run_command(argv, registry, turn, &budget.entries, None, stdout).await;
+                budget.attachments.admit(out)
             }
             Chain::Pipe(l, argv) => {
                 let mut left = execute_uncapped(l, registry, turn, budget, Stdout::Pipe).await;
@@ -128,8 +141,9 @@ fn execute_uncapped<'a>(
                 if piped.len() > OUTPUT_MAX {
                     return left.then(pipe_overflow());
                 }
-                let right = run_command(argv, registry, turn, Some(piped), stdout).await;
-                pipe_join(left, budget.admit(right))
+                let right =
+                    run_command(argv, registry, turn, &budget.entries, Some(piped), stdout).await;
+                pipe_join(left, budget.attachments.admit(right))
             }
             Chain::And(l, r) | Chain::Or(l, r) => {
                 let left = execute_within(l, registry, turn, budget, stdout).await;
@@ -220,6 +234,7 @@ async fn run_command(
     words: &[Word],
     registry: &CommandRegistry,
     turn: &TurnContext,
+    entries: &EntryBudget,
     stdin: Option<Vec<u8>>,
     stdout: Stdout,
 ) -> CommandOutput {
@@ -244,7 +259,7 @@ async fn run_command(
     };
 
     let args = if cmd.expands_args() {
-        match expand_args(&words[1..], registry.scope()).await {
+        match expand_args(&words[1..], registry.scope(), entries).await {
             Ok(args) => args,
             Err(err) => return expansion_failure(name, &err),
         }
@@ -260,6 +275,7 @@ async fn run_command(
         stdin,
         scope: registry.scope().clone(),
         turn: turn.clone(),
+        entries: entries.clone(),
     };
     let out = match stdout {
         Stdout::Result(room) => run_paged_rendered(cmd, input, room).await,
@@ -288,9 +304,12 @@ fn expansion_failure(name: &str, err: &ExpandError) -> CommandOutput {
             "single quotes to keep it literal, ~ before the quotes for $HOME, as in \
              ~/\"my file\", or bash \"...\" to expand it",
         ),
-        ExpandError::TooManyMatches { .. }
-        | ExpandError::TooManyEntries { .. }
-        | ExpandError::Interrupted(_) => (
+        ExpandError::TooManyEntries { .. } => (
+            1,
+            Hint::Try,
+            "narrow the pattern, or split the line into several calls",
+        ),
+        ExpandError::TooManyMatches { .. } | ExpandError::Interrupted(_) => (
             1,
             Hint::Try,
             "narrow the pattern, or ls the directory first",
@@ -332,6 +351,7 @@ mod tests {
     use crate::command::{
         Command, CommandError, CommandInput, CommandOutput, CommandRegistry, Usage,
     };
+    use crate::commands::{EchoCommand, LsCommand};
     use crate::presentation::PresentSpec;
 
     /// Emits fixed stdout, stderr and exit code, ignoring its input.
@@ -502,6 +522,33 @@ mod tests {
         let chain = parse_chain(line).unwrap();
         let room = ReadRoom::within(&PresentSpec::default());
         execute(&chain, registry, &TurnContext::default(), room).await
+    }
+
+    #[tokio::test]
+    async fn the_directory_reads_of_one_line_share_one_budget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for index in 0..245 {
+            std::fs::create_dir(dir.path().join(index.to_string())).expect("create subdirectory");
+        }
+        let dir = dir.path().display();
+        let sixty_thousand_reads = format!("echo {dir}/*/../nothing*");
+        let mut registry = CommandRegistry::new();
+        registry.register(EchoCommand);
+        registry.register(LsCommand);
+
+        let within = run_line(&format!("{sixty_thousand_reads}; ls {dir}"), &registry).await;
+        assert!(within.stderr.is_empty(), "{within:?}");
+
+        let line = format!("{sixty_thousand_reads}; {sixty_thousand_reads}; ls {dir}");
+        let over = run_line(&line, &registry).await;
+        let stderr = String::from_utf8_lossy(&over.stderr);
+        let failures: Vec<&str> = stderr.lines().collect();
+        let &[glob, listing] = failures.as_slice() else {
+            panic!("expected the second glob and the listing to fail: {stderr}");
+        };
+        assert!(glob.contains("echo: "), "{glob}");
+        assert!(listing.contains("ls: "), "{listing}");
+        assert_eq!(over.exit_code, 1);
     }
 
     #[tokio::test]

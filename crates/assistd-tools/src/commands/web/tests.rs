@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 use assistd_ipc::PermissionMode;
 
 use super::*;
+use crate::chain::EntryBudget;
 use crate::command::run_rendered;
 use crate::commands::test_support::{RecordingGate, router_in};
 use crate::policy::{
@@ -104,6 +105,7 @@ async fn fetch_in(cmd: &WebCommand, url: &str, turn: TurnContext) -> CommandOutp
             stdin: None,
             scope: FileScope::Host,
             turn,
+            entries: EntryBudget::default(),
         },
     )
     .await
@@ -153,6 +155,7 @@ async fn fetch_from_a_new_host_asks_even_in_auto_mode() {
             stdin: None,
             scope: FileScope::Host,
             turn: TurnContext::answered_by(router),
+            entries: EntryBudget::default(),
         },
     )
     .await;
@@ -463,6 +466,7 @@ async fn fetch_page(content_type: &str, page: &[u8], flag_sets: &[&[&str]]) -> V
                 stdin: None,
                 scope: FileScope::Host,
                 turn: TurnContext::default(),
+                entries: EntryBudget::default(),
             },
         )
         .await;

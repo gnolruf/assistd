@@ -11,7 +11,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 
-use assistd_tools::chain::Word;
+use assistd_tools::chain::{EntryBudget, Word};
 use assistd_tools::commands::{BashCommand, BashPolicyCfg, WriteCommand, WritePolicyCfg};
 use assistd_tools::policy::{ToolSandbox, probe_sandbox};
 use assistd_tools::test_support::{AlwaysAllowGate, DenyAllGate, bash_policy, inert_sandbox};
@@ -62,6 +62,7 @@ fn input(script: &str) -> CommandInput {
         stdin: None,
         scope: FileScope::Host,
         turn: TurnContext::default(),
+        entries: EntryBudget::default(),
     }
 }
 
@@ -299,6 +300,7 @@ async fn read_only_programs_are_let_through_without_asking() {
             stdin: Some(b"hi".to_vec()),
             scope: FileScope::Host,
             turn: TurnContext::default(),
+            entries: EntryBudget::default(),
         },
     )
     .await;
@@ -382,6 +384,7 @@ async fn scratch_dir_files_cross_between_write_and_bash_without_a_note() {
             stdin: None,
             scope: FileScope::Host,
             turn: TurnContext::default(),
+            entries: EntryBudget::default(),
         },
     )
     .await;

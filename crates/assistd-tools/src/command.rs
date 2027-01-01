@@ -12,7 +12,7 @@ use thiserror::Error;
 use assistd_ipc::{Access, Attachment};
 
 use crate::TurnContext;
-use crate::chain::Word;
+use crate::chain::{EntryBudget, Word};
 use crate::policy::{ConfinedRoot, FileScope};
 use crate::presentation::ReadRoom;
 
@@ -198,6 +198,9 @@ pub struct CommandInput {
     /// Where the paths in `args` resolve; a command that opens files must
     /// open them through it.
     pub scope: FileScope,
+    /// What is left of the directory entries the command line may read; a command that
+    /// lists directories must count each entry against it.
+    pub entries: EntryBudget,
     /// The turn the chain runs in, whose router answers the command's prompts.
     pub turn: TurnContext,
 }
@@ -440,6 +443,7 @@ mod tests {
                 stdin: None,
                 scope: FileScope::Host,
                 turn: TurnContext::default(),
+                entries: EntryBudget::default(),
             },
         )
         .await

@@ -7,6 +7,7 @@ use super::desktop_entry::{DesktopEntry, Executable};
 use super::open::{PreparedLaunch, Subject};
 use super::*;
 use crate::TurnContext;
+use crate::chain::EntryBudget;
 use crate::command::run_rendered;
 use crate::commands::test_support::router_in;
 use crate::commands::{RecordingGate, StubWm, test_wm};
@@ -24,6 +25,7 @@ async fn run_wm(abilities: Abilities, args: &[&str]) -> CommandOutput {
             stdin: None,
             scope: crate::FileScope::Host,
             turn: TurnContext::default(),
+            entries: EntryBudget::default(),
         },
     )
     .await

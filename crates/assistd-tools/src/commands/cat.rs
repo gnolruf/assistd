@@ -370,6 +370,7 @@ mod tests {
     use super::*;
     use crate::TurnContext;
     use crate::Unattended;
+    use crate::chain::EntryBudget;
     use crate::command::{run_paged_rendered, run_rendered};
     use crate::commands::{
         FILE_READ_MAX, RecordingGate, hold_fifo_open, make_fifo, test_cat, test_sandbox,
@@ -388,6 +389,7 @@ mod tests {
                 stdin: stdin.map(<[u8]>::to_vec),
                 scope: FileScope::Host,
                 turn: TurnContext::default(),
+                entries: EntryBudget::default(),
             },
         )
         .await
@@ -401,6 +403,7 @@ mod tests {
                 stdin: None,
                 scope: FileScope::Host,
                 turn: TurnContext::default(),
+                entries: EntryBudget::default(),
             },
             room,
         )

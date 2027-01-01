@@ -5,10 +5,12 @@ use std::fmt;
 
 use assistd_utils::path::tilde_remainder;
 
+pub mod entry_budget;
 pub mod executor;
 pub mod expand;
 pub mod parser;
 
+pub use entry_budget::{EntriesSpent, EntryBudget, MAX_DIR_ENTRIES};
 pub use executor::{OUTPUT_MAX, execute};
 pub use expand::{expand_args, glob_paths};
 pub use parser::{MAX_OPERATORS, ParseError, Redirection, parse_chain};
