@@ -49,6 +49,8 @@ const LOCALE_VARS: [&str; 3] = ["LC_ALL", "LC_MESSAGES", "LANG"];
 
 const UNREACHABLE: &str = "a different URL or check the endpoint is reachable";
 
+const RAW_RECOVERY: &str = "web fetch --raw for its markup, or a different URL";
+
 /// What a headless turn does instead of fetching from a host its user has not been asked about.
 const PLAN_FIRST_RECOVERY: &str = "enter_plan_mode, then `web search` for the sites worth \
      reading and list each one in the plan; a sub-agent answers from what it has and reports \
@@ -79,7 +81,8 @@ const FETCH_HELP: &str = "usage: web fetch [--raw | --full] <URL>\n\
     with #, list items with -, tables come out as aligned columns, and each \
     link as `text (absolute-url)`. --full returns the whole page's text when \
     the main content leaves out something you need; --raw returns the HTML \
-    markup instead. Other content types always come back as sent.\n\
+    markup instead. A page with too much markup to render is an error without \
+    --raw. Other content types always come back as sent.\n\
     \n\
     Non-2xx statuses exit 1 so `||` fallbacks fire; transport errors, \
     including a host resolving only to non-public addresses, also exit 1. \
@@ -548,7 +551,9 @@ async fn read_response(
             ),
         })?;
     let (text, title) = match html_page {
-        Some(page) => on_blocking_pool(move || page.render(body)).await,
+        Some(page) => on_blocking_pool(move || page.render(body))
+            .await
+            .map_err(|error| fetch_failed(format_args!("{error}: {url}"), RAW_RECOVERY))?,
         None => (body, None),
     };
     let fetched = Access::fetched(answered_from, title.as_deref());
