@@ -419,6 +419,7 @@ mod tests {
 
     use super::*;
     use crate::TurnContext;
+    use crate::chain::EntryBudget;
     use crate::command::run_rendered;
     use crate::policy::FileScope;
 
@@ -460,6 +461,7 @@ mod tests {
             stdin: None,
             scope: FileScope::Host,
             turn: TurnContext::default(),
+            entries: EntryBudget::default(),
         };
         run_rendered(docs, input).await
     }

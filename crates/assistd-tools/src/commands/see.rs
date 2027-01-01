@@ -145,6 +145,7 @@ mod tests {
 
     use super::*;
     use crate::TurnContext;
+    use crate::chain::EntryBudget;
     use crate::command::run_rendered;
     use crate::commands::{test_sandbox, test_see};
     use crate::fixtures::PNG_BYTES;
@@ -156,6 +157,7 @@ mod tests {
             stdin: None,
             scope: crate::FileScope::Host,
             turn: TurnContext::default(),
+            entries: EntryBudget::default(),
         };
         run_rendered(cmd, input).await
     }

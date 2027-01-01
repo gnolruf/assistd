@@ -771,6 +771,7 @@ mod tests {
 
     use super::*;
     use crate::TurnContext;
+    use crate::chain::EntryBudget;
     use crate::command::run_rendered;
     use crate::commands::FixedEmbedder;
     use crate::policy::FileScope;
@@ -924,6 +925,7 @@ mod tests {
             stdin: None,
             scope: FileScope::Host,
             turn: TurnContext::default(),
+            entries: EntryBudget::default(),
         };
         let out = run_rendered(search, input).await;
         (

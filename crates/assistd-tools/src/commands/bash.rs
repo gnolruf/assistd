@@ -241,7 +241,7 @@ mod tests {
     use parking_lot::Mutex;
 
     use super::*;
-    use crate::chain::{execute, parse_chain};
+    use crate::chain::{EntryBudget, execute, parse_chain};
     use crate::command::CommandRegistry;
     use crate::command::run_rendered;
     use crate::commands::test_support::{RecordingParking, test_bash};
@@ -267,6 +267,7 @@ mod tests {
                 stdin: None,
                 scope: crate::FileScope::Host,
                 turn: TurnContext::default(),
+                entries: EntryBudget::default(),
             },
         )
         .await
@@ -381,6 +382,7 @@ mod tests {
                 stdin: None,
                 scope: crate::FileScope::Host,
                 turn: TurnContext::answered_by(router),
+                entries: EntryBudget::default(),
             };
             let out = run_rendered(&cmd, input).await;
             assert_eq!(out.exit_code, exit_code, "{task}: {out:?}");

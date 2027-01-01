@@ -5,9 +5,10 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use thiserror::Error;
 
-use crate::chain::Word;
-use crate::command::{Command, CommandError, CommandInput, CommandOutput, Usage};
+use crate::chain::{EntriesSpent, EntryBudget, Word};
+use crate::command::{Command, CommandError, CommandInput, CommandOutput, Hint, Usage};
 use crate::policy::{FileScope, on_blocking_pool};
 
 /// `ls [-al] [PATH]...`: list each PATH (default CWD) as sorted
@@ -34,7 +35,8 @@ impl Command for LsCommand {
          A PATH that is not a directory prints one row for that path. \
          With several PATHs, non-directory rows come first, then each \
          directory under a `PATH:` header, each group sorted by path. \
-         Defaults to the daemon's CWD if PATH is omitted.\n\
+         Defaults to the daemon's CWD if PATH is omitted. \
+         A directory too large for the call's limit on entries read is an error.\n\
          \n\
          Flags:\n  \
            -a  include dot-entries (hidden by default)\n  \
@@ -52,10 +54,10 @@ impl Command for LsCommand {
             paths
         };
         let [path] = paths else {
-            return Ok(list_many(&input.scope, paths, show_hidden).await);
+            return Ok(list_many(&input, paths, show_hidden).await);
         };
         let (Listing::Directory(rows) | Listing::Single(rows)) =
-            list_path(&input.scope, path, show_hidden).await?;
+            list_path(&input, path, show_hidden).await?;
         Ok(CommandOutput::ok(rows.into_bytes()))
     }
 }
@@ -63,6 +65,28 @@ impl Command for LsCommand {
 enum Listing {
     Directory(String),
     Single(String),
+}
+
+#[derive(Debug, Error)]
+enum ListError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    EntriesSpent(#[from] EntriesSpent),
+}
+
+impl ListError {
+    fn into_command_error(self, path: &Word) -> CommandError {
+        match self {
+            Self::Io(error) => CommandError::io(path, &error),
+            Self::EntriesSpent(spent) => CommandError::failed(
+                format_args!("{path}: listing it reads {spent}"),
+                Hint::Try,
+                "bash \"ls -U DIR | head\" for some of its names, or a call of its own if this \
+                 one read other directories",
+            ),
+        }
+    }
 }
 
 /// Whether `-a` is among the leading flag words, and the paths after them.
@@ -97,12 +121,12 @@ fn kind_and_size(md: &Metadata) -> (&'static str, u64) {
     (kind, md.len())
 }
 
-async fn list_many(scope: &FileScope, paths: &[Word], show_hidden: bool) -> CommandOutput {
+async fn list_many(input: &CommandInput, paths: &[Word], show_hidden: bool) -> CommandOutput {
     let mut out = CommandOutput::ok(Vec::new());
     let mut files = Vec::new();
     let mut directories = Vec::new();
     for path in paths {
-        match list_path(scope, path, show_hidden).await {
+        match list_path(input, path, show_hidden).await {
             Ok(Listing::Single(row)) => files.push((path.as_str(), row)),
             Ok(Listing::Directory(rows)) => directories.push((path.as_str(), rows)),
             Err(error) => {
@@ -127,26 +151,32 @@ async fn list_many(scope: &FileScope, paths: &[Word], show_hidden: bool) -> Comm
 }
 
 async fn list_path(
-    scope: &FileScope,
+    input: &CommandInput,
     path: &Word,
     show_hidden: bool,
 ) -> Result<Listing, CommandError> {
-    let scope = scope.clone();
+    let scope = input.scope.clone();
+    let entries = input.entries.clone();
     let target = PathBuf::from(path.as_str());
-    on_blocking_pool(move || read_listing(&scope, &target, show_hidden))
+    on_blocking_pool(move || read_listing(&scope, &entries, &target, show_hidden))
         .await
-        .map_err(|e| CommandError::io(path, &e))
+        .map_err(|error| error.into_command_error(path))
 }
 
-fn read_listing(scope: &FileScope, path: &Path, show_hidden: bool) -> io::Result<Listing> {
+fn read_listing(
+    scope: &FileScope,
+    entries: &EntryBudget,
+    path: &Path,
+    show_hidden: bool,
+) -> Result<Listing, ListError> {
     let reader = match scope.read_dir(path) {
         Ok(reader) => reader,
         Err(e) if e.kind() == ErrorKind::NotADirectory => {
-            return file_row(scope, path).map(Listing::Single);
+            return Ok(Listing::Single(file_row(scope, path)?));
         }
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
-    let mut rows = read_rows(scope, path, reader, show_hidden)?;
+    let mut rows = read_rows(scope, entries, path, reader, show_hidden)?;
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Listing::Directory(
         rows.into_iter()
@@ -165,12 +195,14 @@ fn file_row(scope: &FileScope, path: &Path) -> io::Result<String> {
 /// resolves it, so that an input mounted there is what is measured.
 fn read_rows(
     scope: &FileScope,
+    entries: &EntryBudget,
     dir: &Path,
     reader: ReadDir,
     show_hidden: bool,
-) -> io::Result<Vec<(String, &'static str, u64)>> {
+) -> Result<Vec<(String, &'static str, u64)>, ListError> {
     let mut rows = Vec::new();
     for entry in reader {
+        entries.spend_one()?;
         let file_name = entry?.file_name();
         let name = file_name.to_string_lossy().into_owned();
         if !show_hidden && name.starts_with('.') {
@@ -207,6 +239,7 @@ mod tests {
                 stdin: None,
                 scope,
                 turn: TurnContext::default(),
+                entries: EntryBudget::default(),
             },
         )
         .await

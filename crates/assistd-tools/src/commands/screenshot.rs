@@ -187,6 +187,7 @@ fn parse_target(args: &[Word]) -> Result<Target, String> {
 mod tests {
     use super::*;
     use crate::TurnContext;
+    use crate::chain::EntryBudget;
     use crate::command::run_rendered;
 
     fn args(raw: &[&str]) -> Vec<Word> {
@@ -215,6 +216,7 @@ mod tests {
             stdin: None,
             scope: crate::FileScope::Host,
             turn: TurnContext::default(),
+            entries: EntryBudget::default(),
         };
         let out = run_rendered(&cmd, input).await;
         assert_eq!(out.exit_code, 1);

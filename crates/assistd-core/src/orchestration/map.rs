@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use assistd_ipc::{RelayMap, RelayStepPlan};
-use assistd_tools::chain::glob_paths;
+use assistd_tools::chain::{EntryBudget, glob_paths};
 use assistd_tools::{FileScope, MountedInput, Quarantine};
 use assistd_utils::path::{is_showable, lexical_clean};
 use assistd_utils::text::human_size;
@@ -159,12 +159,14 @@ impl Written {
     pub(super) fn items(&self, scope: &FileScope, max_items: usize) -> Result<Listing, String> {
         let mut items = Vec::new();
         let mut left_out = Vec::new();
+        let entries = EntryBudget::default();
         for entry in &self.0 {
             match entry {
                 Entry::Path(path) => items.push(Item::file(path.clone())),
                 Entry::Text(text) => items.push(Item::text(text.clone())),
                 Entry::Glob(pattern) => {
-                    let matched = glob_paths(pattern, scope).map_err(|error| error.to_string())?;
+                    let matched =
+                        glob_paths(pattern, scope, &entries).map_err(|error| error.to_string())?;
                     let (showable, disguised): (Vec<_>, Vec<_>) =
                         matched.into_iter().partition(|path| is_showable(path));
                     if showable.is_empty() {
