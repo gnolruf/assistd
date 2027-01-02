@@ -94,6 +94,10 @@ the agent closes or restarts none of your apps unless you tell it to.
   `GNOME_ACCESSIBILITY=1` and `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, so it
   publishes with the switch off. An app that is already running takes the
   launch into its running process, so close it first.
+- **Typing on KDE.** KWin takes the keys while its Overview is open, and can
+  be asked whether it is only once the session's switch has been on. Until
+  then the agent sends no key. KWin needs no restart after the switch is
+  turned on.
 - **Chromium-based apps.** Chrome needs `--force-renderer-accessibility` as
   well as the switch or the variable. On Arch its launcher reads flags from
   `~/.config/chrome-flags.conf`, one a line. The agent may offer to add

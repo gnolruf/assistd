@@ -54,7 +54,7 @@ use look::{ContentSize, ImagePoint, PointerOp, Pointing};
 use never::{KeysRefused, NeverTarget};
 use own_seat::{OwnSeatInput, OwnSendError};
 use seat::{Keys, PointError, Pointed, SeatInput, SendError, Sent};
-use setup::{NoTree, Offered, Survey, readable_frame};
+use setup::{NoTree, Offered, SWITCH_COST, SWITCH_ON, Survey, readable_frame};
 use texts::{HeldText, is_read_for_text};
 use windows::{
     AppFrames, WindowRow, WindowTarget, app_frames, names_processes, window_row, window_rows,
@@ -1396,6 +1396,19 @@ impl UiCommand {
                 Hint::Use,
                 "ui windows to see the ids",
             ),
+            SendError::CompositorOffBus { session_enabled } => {
+                compositor_off_bus(op, session_enabled)
+            }
+            SendError::CompositorUnidentified => CommandError::failed(
+                format_args!(
+                    "{op}: the compositor can take keys itself, as while its overview is open, \
+                     and its process could not be identified to ask whether it does, so nothing \
+                     was sent"
+                ),
+                Hint::Try,
+                "ui press or ui set, which send no keys",
+            ),
+            SendError::CompositorUnknown(error) => bus_error(op, &error),
             SendError::Unfocused {
                 told_compositor: true,
             } => CommandError::failed(
@@ -1754,6 +1767,29 @@ fn not_granted(op: &str) -> CommandError {
         format_args!("{op} cancelled by user"),
         Hint::Try,
         "a different approach",
+    )
+}
+
+fn compositor_off_bus(op: &str, session_enabled: Option<bool>) -> CommandError {
+    let problem = format!(
+        "{op}: the compositor can take keys itself, as while its overview is open, and is not on \
+         the accessibility bus to be asked whether it does, so nothing was sent"
+    );
+    if session_enabled == Some(true) {
+        return CommandError::failed(
+            problem,
+            Hint::Try,
+            "ui press or ui set, which send no keys; accessibility is already on for the session",
+        );
+    }
+    CommandError::failed(
+        problem,
+        Hint::Try,
+        format_args!(
+            "ui press or ui set, which send no keys, or tell whoever set your task that the user \
+             can turn accessibility on for the session until they log out, with no app to \
+             restart, by running `{SWITCH_ON}`; {SWITCH_COST}. The change is the user's to make"
+        ),
     )
 }
 

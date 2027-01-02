@@ -245,6 +245,18 @@ pub trait SendCheck: Send + Sync {
     async fn may_send(&self) -> bool;
 }
 
+/// The process that takes a keyboard's keys before any window does: a compositor, while one
+/// of its own windows is active, whatever an app's window says of its focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompositorProcess {
+    /// No compositor takes the keys unseen by the session's focus reports.
+    NotFirst,
+    /// The process with this id may take the keys.
+    Known(u32),
+    /// A compositor may take the keys, and which process it is could not be read.
+    Unidentified,
+}
+
 /// A keyboard on a seat. Each call releases every key it pressed before it returns or
 /// is dropped.
 #[async_trait]
@@ -256,11 +268,9 @@ pub trait Keyboard: fmt::Debug + Send + Sync + 'static {
 
     async fn strike(&self, chord: Chord) -> Result<(), InputError>;
 
-    /// The process the keyboard's keys reach before any window, where the keyboard can
-    /// name it: a compositor that takes keys itself while one of its own windows is
-    /// active, whatever an app's window says of its focus.
-    fn compositor_process(&self) -> Option<u32> {
-        None
+    /// The process the keyboard's keys reach before any window.
+    fn compositor_process(&self) -> CompositorProcess {
+        CompositorProcess::NotFirst
     }
 }
 
