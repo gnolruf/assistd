@@ -67,11 +67,10 @@ impl VirtualPointer {
     /// Press and release the left button where the pointer is.
     #[cfg(feature = "sway")]
     pub(crate) fn click(&self) -> WmResult<()> {
-        self.press(ButtonState::Pressed)?;
-        self.press(ButtonState::Released)
+        HeldButton::press(self)?.release()
     }
 
-    fn press(&self, state: ButtonState) -> WmResult<()> {
+    fn send_button(&self, state: ButtonState) -> WmResult<()> {
         self.pointer.button(self.time(), LEFT_BUTTON, state);
         self.pointer.frame();
         self.flushed()
@@ -107,9 +106,9 @@ impl Pointer for VirtualPointer {
         tokio::time::sleep(SETTLE).await;
         match action {
             PointerAction::Click => {
-                self.press(ButtonState::Pressed)?;
+                let button = HeldButton::press(self)?;
                 tokio::time::sleep(HOLD).await;
-                self.press(ButtonState::Released)
+                button.release()
             }
             PointerAction::Scroll(Scroll { direction, notches }) => {
                 for _ in 0..notches {
@@ -127,6 +126,40 @@ impl Drop for VirtualPointer {
         self.pointer.destroy();
         if let Err(error) = flush(&self.connection) {
             tracing::debug!(target: "assistd::wm", "virtual pointer not destroyed: {error}");
+        }
+    }
+}
+
+/// The left button, held down until this is released or dropped.
+#[derive(Debug)]
+struct HeldButton<'pointer> {
+    pointer: &'pointer VirtualPointer,
+    released: bool,
+}
+
+impl<'pointer> HeldButton<'pointer> {
+    fn press(pointer: &'pointer VirtualPointer) -> WmResult<Self> {
+        let held = Self {
+            pointer,
+            released: false,
+        };
+        pointer.send_button(ButtonState::Pressed)?;
+        Ok(held)
+    }
+
+    fn release(mut self) -> WmResult<()> {
+        self.released = true;
+        self.pointer.send_button(ButtonState::Released)
+    }
+}
+
+impl Drop for HeldButton<'_> {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        if let Err(error) = self.pointer.send_button(ButtonState::Released) {
+            tracing::debug!(target: "assistd::wm", "pointer button not released: {error}");
         }
     }
 }
