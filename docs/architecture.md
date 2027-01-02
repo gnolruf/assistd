@@ -2800,7 +2800,12 @@ therefore names the process at the other end of its socket
 nothing is sent while that process has an active window of its own on
 the accessibility bus, other than the target: gnome-shell's stage is
 one while its overview or a dialog of its own is open, and KWin's
-overview is one once the session's accessibility is switched on.
+overview is one. KWin joins the bus when the session's accessibility is
+switched on, without a restart, and stays on it if the switch goes off
+again; gnome-shell is always there. While the compositor is not on the
+bus it cannot be asked, so nothing is sent and the error gives the
+command that turns the switch on. Nothing is sent either when the
+process at the other end of the socket cannot be identified.
 These states follow the focus by a few milliseconds, so one key can
 still go astray. A text stops at the first key that would
 go elsewhere, and the result says how many were sent. And the focus is

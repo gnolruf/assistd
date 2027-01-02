@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use self::link::{Link, Press};
 use self::session::Session;
 use self::token::TokenFile;
-use crate::input::{Chord, InputError, Keyboard, Keyboards, SendCheck};
+use crate::input::{Chord, CompositorProcess, InputError, Keyboard, Keyboards, SendCheck};
 use crate::keysym::{key_keysym, text_keysyms};
 use crate::strokes;
 use crate::{WmError, WmResult};
@@ -81,7 +81,9 @@ impl Keyboards for PortalKeyboards {
         let Session { bus, socket, .. } = opened?;
         let link = Link::connect(socket).await?;
         Ok(Box::new(PortalKeyboard {
-            compositor: link.peer_process(),
+            compositor: link
+                .peer_process()
+                .map_or(CompositorProcess::Unidentified, CompositorProcess::Known),
             link: Mutex::new(link),
             _session: bus,
         }))
@@ -91,7 +93,7 @@ impl Keyboards for PortalKeyboards {
 #[derive(Debug)]
 struct PortalKeyboard {
     /// The process at the other end of the input socket.
-    compositor: Option<u32>,
+    compositor: CompositorProcess,
     /// Held for the whole of a call, so the keys of two calls never mix.
     link: Mutex<Link>,
     /// The portal ends the session when this connection closes, as it does on drop.
@@ -138,7 +140,7 @@ impl Keyboard for PortalKeyboard {
         Ok(link.send_at_rest(&Press::Key(stroke), settled).await?)
     }
 
-    fn compositor_process(&self) -> Option<u32> {
+    fn compositor_process(&self) -> CompositorProcess {
         self.compositor
     }
 }

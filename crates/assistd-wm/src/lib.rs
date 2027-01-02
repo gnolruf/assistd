@@ -41,8 +41,8 @@ mod x11;
 pub use display::DisplayServer;
 pub use error::{TransportError, WmError, WmResult};
 pub use input::{
-    Chord, InputError, Key, Keyboard, Keyboards, LayoutPoint, NamedKey, ParseChordError, Pointer,
-    PointerAction, Pointers, Scroll, ScrollDirection, SendCheck,
+    Chord, CompositorProcess, InputError, Key, Keyboard, Keyboards, LayoutPoint, NamedKey,
+    ParseChordError, Pointer, PointerAction, Pointers, Scroll, ScrollDirection, SendCheck,
 };
 pub use own::{HeadlessOutput, HeadlessOutputs, OwnSeat, SeatDevices, SeatError};
 pub use placement::{Placement, PlacementError, WindowPlacement};

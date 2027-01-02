@@ -8,8 +8,9 @@ use std::time::Duration;
 use assistd_accessibility::{AccessibilityClient, AccessibilityError, App, NodeRef, State};
 use assistd_ipc::ConfirmSource;
 use assistd_wm::{
-    Abilities, Chord, FocusReport, FocusedWindowContext, InputError, Keyboard, Keyboards,
-    LayoutPoint, Pointer, PointerAction, Pointers, SendCheck, WindowControl, WindowId, WmError,
+    Abilities, Chord, CompositorProcess, FocusReport, FocusedWindowContext, InputError, Keyboard,
+    Keyboards, LayoutPoint, Pointer, PointerAction, Pointers, SendCheck, WindowControl, WindowId,
+    WmError,
 };
 use async_trait::async_trait;
 use tokio::sync::Mutex;
@@ -18,6 +19,7 @@ use tokio::time::{Instant, sleep};
 use super::elements::ViewedWindow;
 use super::never::{KeysRefused, keys_miss_terminals};
 use super::once_no_prompt_is_open;
+use super::setup::session_enabled;
 use super::windows::WindowTarget;
 use crate::TurnContext;
 use crate::policy::{
@@ -133,6 +135,12 @@ pub(super) enum SendError {
     Declined,
     NoKeyboard(WmError),
     FocusRefused(WmError),
+    CompositorOffBus {
+        session_enabled: Option<bool>,
+    },
+    CompositorUnidentified,
+    /// The accessibility bus did not say whether the compositor is on it.
+    CompositorUnknown(AccessibilityError),
     /// The window did not have the focus in time; `told_compositor` when the
     /// compositor was told to give it.
     Unfocused {
@@ -287,7 +295,7 @@ impl SeatInput {
         taken: &mut Option<TakenFocus>,
         sent: Sent<'_>,
     ) -> Result<(), SendError> {
-        let compositor = self.compositor_app(keyboard).await;
+        let compositor = self.compositor_app(keyboard).await?;
         let while_focused = WhileFocused {
             keys: self,
             window: sent.window,
@@ -411,11 +419,22 @@ impl SeatInput {
     }
 
     /// The app on the accessibility bus that is the process `keyboard`'s keys reach
-    /// before any window; `None` where the keyboard names none or it is not on the bus.
-    async fn compositor_app(&self, keyboard: &dyn Keyboard) -> Option<App> {
-        let process = keyboard.compositor_process()?;
-        let apps = self.client.apps().await.ok()?;
-        apps.into_iter().find(|app| app.pid == process)
+    /// before any window; `None` where they reach no compositor first. Fails where they
+    /// reach one that cannot be asked whether it takes them.
+    async fn compositor_app(&self, keyboard: &dyn Keyboard) -> Result<Option<App>, SendError> {
+        let process = match keyboard.compositor_process() {
+            CompositorProcess::NotFirst => return Ok(None),
+            CompositorProcess::Known(process) => process,
+            CompositorProcess::Unidentified => return Err(SendError::CompositorUnidentified),
+        };
+        let apps = self.client.apps().await;
+        let mut apps = apps.map_err(SendError::CompositorUnknown)?.into_iter();
+        match apps.find(|app| app.pid == process) {
+            Some(compositor) => Ok(Some(compositor)),
+            None => Err(SendError::CompositorOffBus {
+                session_enabled: session_enabled(&self.client).await,
+            }),
+        }
     }
 
     /// Whether `app` has an active window that is not `window`, as a compositor has while

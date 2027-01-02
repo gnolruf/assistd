@@ -179,8 +179,10 @@ impl Link {
             && (!self.seat_has_text || self.devices.iter().any(Device::takes_text))
     }
 
+    /// `None` also for a process outside this pid namespace, whose id reads as 0.
     pub(super) fn peer_process(&self) -> Option<u32> {
-        u32::try_from(self.socket.peer_cred().ok()?.pid()?).ok()
+        let pid = u32::try_from(self.socket.peer_cred().ok()?.pid()?).ok()?;
+        (pid != 0).then_some(pid)
     }
 
     /// Whether characters can be sent as text, whatever the layout holds.

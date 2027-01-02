@@ -27,12 +27,11 @@ const BARE_FRAME_LIMITS: WalkLimits = WalkLimits {
 const PUBLISHING: &str = "An app publishes what its windows show only if accessibility was on, \
     for the session or for the app itself, when the app started.";
 
-const SESSION_CHANGE: &str = "  change: the user turns accessibility on for the session, then \
-    closes each app that is to be read and starts it again, because an app reads the switch \
-    only as it starts. This command turns it on until they log out:\n    \
-    busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true\n  \
-    cost: while it is on, any program the user runs can read what every app shows, over the \
-    accessibility bus.\n";
+pub(super) const SWITCH_ON: &str =
+    "busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true";
+
+pub(super) const SWITCH_COST: &str = "while it is on, any program the user runs can read what \
+    every app shows, over the accessibility bus";
 
 const SESSION_CHANGE_BY_OPEN: &str = "  or: once the user has closed such an app, `ui open \
     <app>` starts it with accessibility on for that app alone, and the session stays as it \
@@ -109,8 +108,8 @@ impl NoTree {
     /// agent can launch an app itself.
     fn change(self, open: bool) -> String {
         match self {
-            Self::SessionOff if open => format!("{SESSION_CHANGE}{SESSION_CHANGE_BY_OPEN}"),
-            Self::SessionOff => SESSION_CHANGE.to_owned(),
+            Self::SessionOff if open => format!("{}{SESSION_CHANGE_BY_OPEN}", session_change()),
+            Self::SessionOff => session_change(),
             Self::NotOnBus => RESTART_CHANGE.to_owned(),
             Self::RendererOff => RENDERER_CHANGE.to_owned(),
             Self::Unlisted => UNLISTED_NOTE.to_owned(),
@@ -233,6 +232,14 @@ impl Survey {
     }
 }
 
+fn session_change() -> String {
+    format!(
+        "  change: the user turns accessibility on for the session, then closes each app that is \
+         to be read and starts it again, because an app reads the switch only as it starts. \
+         This command turns it on until they log out:\n    {SWITCH_ON}\n  cost: {SWITCH_COST}.\n"
+    )
+}
+
 fn push_row(out: &mut String, row: &WindowRow) {
     let _ = writeln!(
         out,
@@ -271,7 +278,7 @@ async fn frame_or_cause<'a>(
 }
 
 /// `org.a11y.Status IsEnabled`; `None` when it could not be read.
-async fn session_enabled(client: &AccessibilityClient) -> Option<bool> {
+pub(super) async fn session_enabled(client: &AccessibilityClient) -> Option<bool> {
     match client.session_enabled().await {
         Ok(enabled) => Some(enabled),
         Err(error) => {
