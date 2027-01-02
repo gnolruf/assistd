@@ -130,8 +130,7 @@ impl Drop for VirtualPointer {
     }
 }
 
-/// The left button held down. Dropping it lets go of the button, so a click cut off
-/// while it holds still ends.
+/// The left button, held down until this is released or dropped.
 #[derive(Debug)]
 struct HeldButton<'pointer> {
     pointer: &'pointer VirtualPointer,
