@@ -1969,6 +1969,16 @@ fn element_error(
             Hint::Use,
             read_again(&element.window),
         ),
+        AccessibilityError::MaybeDone { .. } => CommandError::failed(
+            format_args!("{op}: {error}"),
+            Hint::Use,
+            format_args!(
+                "{} before anything else, and ui windows to see whether a dialog opened; \
+                 a window missing now may only be busy, so wait and read again before \
+                 repeating the action",
+                read_again(&element.window)
+            ),
+        ),
         error => bus_error(op, error),
     }
 }

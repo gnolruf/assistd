@@ -32,6 +32,11 @@ pub enum AccessibilityError {
     #[error("{op} was not answered within {after:?}")]
     Timeout { op: &'static str, after: Duration },
 
+    /// The acting call named by `op` was sent and not answered in time, so
+    /// the app may have done it.
+    #[error("{op} was not answered within {after:?} and may have been done")]
+    MaybeDone { op: &'static str, after: Duration },
+
     /// The call named by `op` failed on the bus.
     #[error("{op}: {source}")]
     Bus {
@@ -102,6 +107,15 @@ impl Failure {
                 _ => AccessibilityError::Bus { op, source },
             },
             Self::Transport(error) => error,
+        }
+    }
+
+    pub(crate) fn on_acting(self, op: &'static str) -> AccessibilityError {
+        match self.on_offered(op) {
+            AccessibilityError::Timeout { op, after } => {
+                AccessibilityError::MaybeDone { op, after }
+            }
+            error => error,
         }
     }
 }

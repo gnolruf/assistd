@@ -158,7 +158,7 @@ impl AccessibilityClient {
         const OP: &str = "DoAction";
         let index = i32::try_from(index).map_err(|_| AccessibilityError::Refused { op: OP })?;
         let action: ActionProxy<'_> = self.offered(node, ACTION, OP).await?;
-        let done = action.do_action(index).await.map_err(call_failed(OP))?;
+        let done = action.do_action(index).await.map_err(acting_failed(OP))?;
         accepted(done, OP)
     }
 
@@ -179,7 +179,7 @@ impl AccessibilityClient {
         let done = editable
             .set_text_contents(text)
             .await
-            .map_err(call_failed(OP))?;
+            .map_err(acting_failed(OP))?;
         accepted(done, OP)
     }
 
@@ -378,6 +378,10 @@ fn accepted(done: bool, op: &'static str) -> AccessibilityResult<()> {
 /// The error of a call on an interface its node offers.
 fn call_failed(op: &'static str) -> impl Fn(zbus::Error) -> AccessibilityError {
     move |error| Failure::of(op, error).on_offered(op)
+}
+
+fn acting_failed(op: &'static str) -> impl Fn(zbus::Error) -> AccessibilityError {
+    move |error| Failure::of(op, error).on_acting(op)
 }
 
 /// The error of a call that is not addressed to a node.
